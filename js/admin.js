@@ -3,23 +3,24 @@
 //  gate, the banners, and the close / save / open / re-open flows.
 //  Each tab lives in its own module; they share state through admin-state.js.
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-16";
+import { ORG_NAME } from "./config.js?v=voting-17";
 import {
   onPolls, onVotesFor, onRosterOverrides, onSettings, watchAuth, leaderSignIn, leaderSignOut, isLeader,
-  signInErrorText, gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
+  gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-} from "./db.js?v=voting-16";
-import { toast, icon, escapeHtml } from "./util.js?v=voting-16";
-import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-16";
-import { watchVersion } from "./version.js?v=voting-16";
-import { wireMotions } from "./admin-motions.js?v=voting-16";
-import { wireResults } from "./admin-results.js?v=voting-16";
-import { wireRoster } from "./admin-roster.js?v=voting-16";
-import { wireRecords } from "./records.js?v=voting-16";
-import { wireSettings } from "./admin-settings.js?v=voting-16";
-import { wireMeeting } from "./admin-meeting.js?v=voting-16";
+} from "./db.js?v=voting-17";
+import { toast, icon, escapeHtml } from "./util.js?v=voting-17";
+import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-17";
+import { watchVersion } from "./version.js?v=voting-17";
+import { signInGuard, holdButton, ADMIN_WORDS } from "./signin-guard.js?v=voting-17";
+import { wireMotions } from "./admin-motions.js?v=voting-17";
+import { wireResults } from "./admin-results.js?v=voting-17";
+import { wireRoster } from "./admin-roster.js?v=voting-17";
+import { wireRecords } from "./records.js?v=voting-17";
+import { wireSettings } from "./admin-settings.js?v=voting-17";
+import { wireMeeting } from "./admin-meeting.js?v=voting-17";
 
 document.title = ORG_NAME + " · Admin";
 // The code loaded: the "Starting..." line (there in case a browser mixes old
@@ -37,7 +38,7 @@ let booted = false;
 function unlock() {
   $("gate").classList.add("hide");
   $("console").classList.remove("hide");
-  if (!booted) { booted = true; boot(); }
+  if (!booted) { booted = true; boot(); gate.flush(); }   // failed sign-ins noted earlier on this device
   updateTabHint();
 }
 // A real form: Enter in the field and a tap on Continue both submit it.
@@ -47,16 +48,20 @@ $("gate-fields").disabled = false;
 // The Admin password is checked by Firebase itself (it is the password of
 // the Admin account, leadership@); nothing about it is stored in this public code, and
 // the console opens only on a real sign-in, so writes are always authorised.
+// Fewer wrong passwords reach Google (signin-guard.js): its own count, the Admin account's.
+const gate = signInGuard("leader", "admin");
+function sayGate(msg) {
+  const err = $("gate-err");
+  err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`;
+  err.classList.remove("hide");
+}
 async function tryEnter() {
   const typed = $("pass").value.trim(), err = $("gate-err");   // passwords never start or end with a space
-  if (!typed) return;
+  if (!typed || $("enter").disabled) return;
   $("enter").disabled = true; err.classList.add("hide");
-  try { await leaderSignIn(typed); unlock(); }
-  catch (e) {
-    const msg = escapeHtml(signInErrorText(e, "Incorrect password."));
-    err.innerHTML = icon("alert", 18) + `<span>${msg}</span>`;
-    err.classList.remove("hide");
-  } finally { $("enter").disabled = false; }
+  const msg = await gate.attempt(typed, leaderSignIn, ADMIN_WORDS);
+  if (msg === null) { $("enter").disabled = false; unlock(); return; }
+  sayGate(msg); holdButton($("enter"), gate, "Continue");
 }
 // After the database refused this sign-in (for example once a password change
 // ended old sessions), the page reloads logged out and says so. After Log out,
@@ -72,6 +77,8 @@ try {
   }
   sessionStorage.removeItem("mv_logged_out");
 } catch (e) { /* private mode */ }
+// A wait from an earlier try on this device still holds after a reload.
+{ const waiting = gate.pending(ADMIN_WORDS); if (waiting) { sayGate(waiting); holdButton($("enter"), gate, "Continue"); } }
 // Auto-unlock on reload if an Admin session is already persisted.
 watchAuth((user) => { if (isLeader(user)) unlock(); });
 

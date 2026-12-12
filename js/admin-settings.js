@@ -4,11 +4,11 @@
 // for the change history.
 import {
   getLogPage, setLogName, classify, rulesNeedUpdate, DB_UPDATE_MSG, currentSettings, saveSettings, DEFAULT_RULE,
-  keepYears, purgeOldHistory,
-} from "./db.js?v=voting-16";
-import { escapeHtml, toast } from "./util.js?v=voting-16";
-import { $, R } from "./admin-state.js?v=voting-16";
-import { logLine } from "./admin-results.js?v=voting-16";
+  keepYears, purgeOldHistory, getSignInReports, tsMillis,
+} from "./db.js?v=voting-17";
+import { escapeHtml, toast } from "./util.js?v=voting-17";
+import { $, R } from "./admin-state.js?v=voting-17";
+import { logLine } from "./admin-results.js?v=voting-17";
 
 const NAME_KEY = "mv_log_name", ASKED_KEY = "mv_log_name_asked";
 const store = {
@@ -26,6 +26,7 @@ export function wireSettings() {
   wireNameChip();
   $("history-load").addEventListener("click", () => loadHistory(false));
   $("history-more").addEventListener("click", () => loadHistory(true));
+  $("signins-load")?.addEventListener("click", loadSignIns);   // ?.: an older cached page has no card
   $("rules-form").addEventListener("submit", (e) => { e.preventDefault(); saveRules(); });
   $("history-purge").addEventListener("click", async () => {
     const n = keepYears();
@@ -138,6 +139,55 @@ async function loadHistory(more) {
     $("history-more").classList.toggle("hide", list.length < 50);
   } catch (e) {
     const why = classify(e) === "refused" && (await rulesNeedUpdate()) ? DB_UPDATE_MSG : "Could not load the change history. Check your connection and try again.";
+    box.innerHTML = `<li class="ed-muted">${escapeHtml(why)}</li>`;
+  }
+}
+
+// ---- sign-in problems (voting-17) ----------------------------------------------------
+// What devices noted about their failed sign-ins (signin-guard.js), one report per
+// device per sign-in, summed per page: "Voting page: 3 wrong passwords, 2 paused".
+const PAGE_NAMES = { vote: "Voting page", screen: "Projector", admin: "Admin console" };
+export function reasonName(code) {
+  const c = String(code);
+  if (/wrong-password|invalid-credential|user-not-found|invalid-login/.test(c)) return "wrong password";
+  if (c.includes("too-many-requests")) return "paused, too many tries";
+  if (/network-request-failed|timeout/.test(c)) return "no connection";
+  return c;
+}
+export function deviceName(ua) {
+  const u = String(ua || "");
+  const what = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) ? "iPad" : /Android/.test(u) ? "Android"
+    : /Macintosh/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : "Other device";
+  const app = /CriOS|Chrome\//.test(u) && !/Edg/.test(u) ? "Chrome" : /FxiOS|Firefox\//.test(u) ? "Firefox"
+    : /EdgiOS|Edg\//.test(u) ? "Edge" : /Safari\//.test(u) ? "Safari" : "an app's browser";
+  return `${what}, ${app}`;
+}
+export function signInReportText(r) {
+  const per = {};
+  for (const line of String(r.lines || "").split("\n")) {
+    const [, page, ...code] = line.trim().split(" ");
+    if (!page) continue;
+    const k = PAGE_NAMES[page] || page, why = reasonName(code.join(" "));
+    (per[k] = per[k] || {})[why] = (per[k][why] || 0) + 1;
+  }
+  const parts = Object.entries(per).map(([pg, whys]) =>
+    `${pg}: ${Object.entries(whys).map(([w, n]) => `${n} \u00d7 ${w}`).join(", ")}`);
+  const when = tsMillis(r.at) ? new Date(tsMillis(r.at)).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Sending";
+  return `${when}. ${deviceName(r.device)}${r.acct === "leader" ? " (Admin password)" : ""}. ${parts.join("; ")}`;
+}
+async function loadSignIns() {
+  const box = $("signins-list");
+  box.innerHTML = `<li class="ed-muted">Loading...</li>`;
+  try {
+    const list = await getSignInReports(30);
+    box.innerHTML = list.map((r) =>
+      `<li title="${escapeHtml(String(r.lines || "") + "\n" + String(r.device || ""))}">${escapeHtml(signInReportText(r))}</li>`).join("")
+      || `<li class="ed-muted">No sign-in problems reported.</li>`;
+  } catch (e) {
+    // Admin may read these once the voting-17 rules are published, so a refusal means they are not.
+    const why = classify(e) === "refused"
+      ? "This list needs a database update that has not been published yet. Everything else works."
+      : "Could not load the sign-in problems. Check your connection and try again.";
     box.innerHTML = `<li class="ed-muted">${escapeHtml(why)}</li>`;
   }
 }

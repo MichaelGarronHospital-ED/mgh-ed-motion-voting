@@ -43,7 +43,16 @@ service cloud.firestore {
         && request.auth.token.firebase.sign_in_provider == 'password';
     }
     function isLeader() { return isAccount('3eigCLaK0RQ5PmVhxfDgI0qoYzQ2'); }   // leadership@
-    function signedIn() { return isAccount('CXyo7yciWpc78J1TQYRzrPpu77C3') || isLeader(); }   // ed@ or leadership@
+    // The ED password opens any of twenty accounts (voting-17; js/config.js ED_ACCOUNTS,
+    // keep the two lists identical): ed@ and ed-1@ to ed-19@, so one account paused by
+    // wrong passwords does not lock out the room.
+    function isEdAccount() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'password'
+        && request.auth.uid in ['CXyo7yciWpc78J1TQYRzrPpu77C3', 'ed-pool-1', 'ed-pool-2', 'ed-pool-3',
+                                'ed-pool-4', 'ed-pool-5', 'ed-pool-6', 'ed-pool-7', 'ed-pool-8', 'ed-pool-9', 'ed-pool-10', 'ed-pool-11',
+                                'ed-pool-12', 'ed-pool-13', 'ed-pool-14', 'ed-pool-15', 'ed-pool-16', 'ed-pool-17', 'ed-pool-18', 'ed-pool-19'];
+    }
+    function signedIn() { return isEdAccount() || isLeader(); }   // an ED account or leadership@
     function pollPath(poll) { return /databases/$(database)/documents/polls/$(poll); }
     function pollIsOpen(poll) {
       return get(pollPath(poll)).data.status == 'open';
@@ -306,6 +315,23 @@ service cloud.firestore {
       allow read: if signedIn();
       allow write: if isLeader() && (doc != 'settings' || settingsOk(request.resource.data));
     }
+
+    // ---- sign-in problem reports (voting-17) ----
+    // A device that failed to sign in sends its own list once it is signed in
+    // (signin-guard.js): one line per failure, "time page code", and the
+    // browser's description. Never a password or a name. Admin reads them; nobody
+    // edits them. Plain text of bounded size, so nothing else can be stored here.
+    function signinReportOk(d) {
+      return d.keys().hasOnly(['at', 'acct', 'lines', 'device']) && d.keys().hasAll(['at', 'acct', 'lines', 'device'])
+        && d.at == request.time
+        && d.acct in ['ed', 'leader']
+        && d.lines is string && d.lines.size() > 0 && d.lines.size() <= 3000
+        && d.device is string && d.device.size() <= 300;
+    }
+    match /signins/{id} {
+      allow read: if isLeader();
+      allow create: if signedIn() && signinReportOk(request.resource.data);
+    }
   }
 }
 
@@ -362,4 +388,10 @@ service cloud.firestore {
 //
 //  • A vote receipt shows what was recorded under a name; it does not prove
 //    who tapped, and it is not secret.
+//
+//  • A sign-in problem report is the device's own account of its failed
+//    sign-ins: anyone with the ED password could send a made-up one. A device
+//    that never signs in sends nothing (the database takes nothing from a
+//    signed-out device), so the reports undercount; Google's request counts
+//    (RUNBOOK) see every try.
 // ---------------------------------------------------------------------------

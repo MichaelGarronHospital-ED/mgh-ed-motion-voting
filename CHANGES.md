@@ -4,6 +4,51 @@ Running log of what changed and why, newest first.
 
 ---
 
+## One person's wrong passwords no longer lock out the room (voting-17, Dec 2026)
+
+Accounts first (`add-ed-accounts.py` in the workspace), then the rules, then the page: the
+rules accept the twenty ED accounts and add the `signins` collection.
+
+- **Twenty ED accounts.** Google pauses an account after about 10 wrong passwords in a row,
+  and the pause is per account, not per network (tested 2026-12-12 with two throwaway
+  accounts: 11 wrong tries paused one in 5 seconds, its right password was refused, and the
+  other still signed in from the same Mac; left alone, the pause lifted within 4 minutes).
+  The ED password now opens any of twenty accounts (`js/config.js` `ED_ACCOUNTS`: ed@ and
+  ed-1@ to ed-19@, uids `ed-pool-1` to 19, chosen when made, so the rules list them).
+  Each device picks one at random and keeps it (`mv_ed_slot`). If Google has paused it,
+  `voterSignIn` tries up to two others with the same password and keeps the one that
+  works; a wrong password is still answered "wrong" by the first account that is not
+  paused. Phones already signed in stay on ed@. The Admin password stays one account.
+  The passwords page and `set-passwords.py` change all twenty together. Twenty, not one per doctor (about 70): each
+  password change signs in to every account, and much more than that risks Google pausing
+  the device doing the change part way.
+
+- **What happened on 2026-12-11** (Google Cloud's request counts for the sign-in service;
+  Firebase keeps no sign-in log on the free plan): from 10:38 to 11:39 am about 120
+  sign-ins were refused and about 15 worked, all on the one shared ED account. After 10:56
+  none worked, though about 80 more were tried. That is Google pausing sign-in
+  (auth/too-many-requests) after a pile of wrong passwords; a phone not yet signed in, on
+  LTE too, could not get in. Phones already signed in were not affected. The key's address
+  check was not involved (no 403s).
+- **Fewer wrong tries reach Google** (`js/signin-guard.js`, on the voting page, the
+  projector and the Admin console): a password Google refused as wrong is not sent again
+  from that page (Safari offers to save a password before it knows it was wrong, then fills
+  it in again); from the 2nd wrong try in a row the device waits 5 s, then 15 s, then 60 s
+  ("Wait 12 s" on the button) and says to check the password with the chair, since many
+  wrong tries pause sign-in for everyone; after "too many tries" it waits 5 minutes. Kept
+  per account in localStorage, so a reload or the other page does not skip a wait. The
+  ED password and the Admin password count separately.
+- **Sign-in problem reports:** each device keeps its last 30 failed sign-ins (time, page,
+  Firebase's code; never a password or a name) and sends them to `signins` once it is
+  signed in. Admin only; never edited. The console's Settings shows them in plain words
+  ("Voting page: 2 x wrong password, 1 x paused, too many tries", with the phone and
+  browser). A device that never gets in sends nothing; RUNBOOK says how to read Google's
+  counts, which see every try.
+- The "too many tries" message now says the pause can come from the whole room and that
+  each try can make it longer.
+
+---
+
 ## Clearer sign-in errors (voting-16, Dec 2026)
 
 Page only; the rules do not change.

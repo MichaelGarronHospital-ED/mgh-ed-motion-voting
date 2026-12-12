@@ -77,7 +77,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the password under it). Keep "ED leadership" where it means the people. Don't rename
   the code names: a stored value or a cached page may still use them.
 - `js/config.js` → Firebase config, `LEADER_UID` + `ED_UID` (the two shared accounts, by
-  uid, the same as `firestore.rules`), `LEADER_EMAIL_NEW` + `ED_EMAIL_NEW` (used only to sign in;
+  uid, the same as `firestore.rules`), `ED_ACCOUNTS` (the twenty accounts the ED password opens), `LEADER_EMAIL_NEW` + `ED_EMAIL_NEW` (used only to sign in;
   the passwords live only in Firebase Auth), `ORG_NAME`.
 - `js/roster.js` → the starting roster and GROUP1 / GROUP2 / COURTESY weight assignments.
   Changes made in the Admin console live in Firestore `config/roster` (`groups`, `added`, `removed`);
@@ -102,6 +102,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   always get `aria-label` and `title`) and `wireMenus` (`<details class="menu">` drop-downs).
   In the page, `data-icon` and `<span data-info>` are filled in by `admin.js`.
   `js/util.js` → helpers shared by both pages (and the line icons).
+- `js/signin-guard.js` → every password screen's sign-in (voting-17): holds a device back
+  after wrong tries (one shared account: a room's wrong passwords make Google pause
+  sign-in for everyone, as on 2026-12-11), and keeps the device's failed sign-ins (time,
+  page, code; never a password) to send to `signins` once it is signed in. Console:
+  Settings, "Sign-in problems".
 - `js/xlsx.js` → dependency-free .xlsx writer behind the console's Export menu
   (identical copy in the hiring tool; keep the two the same).
 - `firestore.rules` (locked-down, auth-gated). To roll back a bad publish, republish the
@@ -112,6 +117,14 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 
 ## Rules of the road
 
+- **The ED password opens twenty accounts** (voting-17, `js/config.js` `ED_ACCOUNTS`, the same
+  list in `firestore.rules` `isEdAccount`, the workspace's `role-accounts.json`
+  `voting_ed_pool` and the dashboard's `passwords/config.js`; `tests/test_accounts.py`
+  checks the voting copies). Google pauses an account after about 10 wrong passwords, per
+  account; twenty accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
+  locking out the room. Every one must have the ED password: change it only on the
+  passwords page or with `set-passwords.py` (both set all twenty); `add-ed-accounts.py` makes
+  or repairs the nineteen. Never delete one.
 - **A role is known by uid, never by email.** Rules (`isAccount`) and pages (`isMember`,
   `isLeader` in `js/db.js`) compare `uid` with `LEADER_UID` / `ED_UID`; emails are only for
   `signInWithEmailAndPassword`. `tests/test_accounts.py` keeps config and rules equal and
@@ -142,6 +155,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Re-open needs a reason** and a saved result first: the result moves to
   `priorResults`, the frozen categories go into the change log. Ballots of a closed
   motion are locked (no Remove), and a motion is deleted only from the Trash.
+- **Sign-in problem reports (`signins/`)**: written only by a signed-in ED or Admin device
+  about its own earlier failures (`at`, `acct`, `lines`, `device`; bounded plain text);
+  Admin reads; nobody edits or deletes. A claim, like a ballot (HONEST LIMITS).
 - **Change log (`log/`)**: open, close, catch-up, re-open and permanent delete write an
   entry in the same batch or transaction. Admin only; never edited.
 - **Phones read two small documents, and no ballot but their own while it is open**

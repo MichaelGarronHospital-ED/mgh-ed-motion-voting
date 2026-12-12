@@ -1,5 +1,5 @@
 {
- "from": "voting-15",
+ "from": "voting-16",
  "imports": {
   "admin-meeting.js": [
    "wireMeeting"
@@ -112,7 +112,6 @@
    "historyIsCurrent",
    "isLeader",
    "isRemoved",
-   "isWrongPassword",
    "keepYears",
    "leaderSignIn",
    "leaderSignOut",
@@ -165,6 +164,7 @@
    "setMeetingDeleted",
    "setPersonGroup",
    "setScreen",
+   "signInErrorText",
    "sortMotions",
    "startMeeting",
    "todayLocal",

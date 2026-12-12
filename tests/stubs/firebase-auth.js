@@ -30,6 +30,8 @@ export async function signInWithEmailAndPassword(auth, email, password) {
   // the same way as a wrong password.
   window.__lastPassword = password;
   window.__signIns.push(email);
+  // window.__paused = [emails]: Google has paused these accounts (too many wrong passwords).
+  if ((window.__paused || []).includes(email)) { const e = new Error("paused"); e.code = "auth/too-many-requests"; throw e; }
   if (window.__authErrorCode) { const e = new Error("failed"); e.code = window.__authErrorCode; throw e; }
   if (window.__authOffline) { const e = new Error("offline"); e.code = "auth/network-request-failed"; throw e; }
   const bad = () => { const e = new Error("bad password"); e.code = "auth/invalid-credential"; return e; };
@@ -37,6 +39,8 @@ export async function signInWithEmailAndPassword(auth, email, password) {
   // The two accounts' real uids (the same as js/config.js and firestore.rules;
   // test_accounts.py checks). The page recognises them by uid, never by email.
   let uid = email && email.startsWith("leadership") ? "3eigCLaK0RQ5PmVhxfDgI0qoYzQ2" : "CXyo7yciWpc78J1TQYRzrPpu77C3";
+  const pool = /^ed-(\d+)@/.exec(email || "");          // voting-17: ed-1@ to ed-19@ are ed-pool-1 to 19
+  if (pool) uid = `ed-pool-${pool[1]}`;
   if (window.__accounts) { uid = window.__accounts[email]; if (!uid) throw bad(); }
   window.__lastEmail = email;
   current = { uid, isAnonymous: false, email };

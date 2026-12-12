@@ -10,13 +10,13 @@ import {
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, ED_EMAIL_NEW, LEADER_UID, ED_UID } from "./config.js?v=voting-16";
-import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-16";
+import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-17";
+import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-17";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
-} from "./count.js?v=voting-16";
-import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-16";
-import { agendaOrder, agendaNumbers } from "./count.js?v=voting-16";
+} from "./count.js?v=voting-17";
+import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-17";
+import { agendaOrder, agendaNumbers } from "./count.js?v=voting-17";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -35,7 +35,7 @@ const auth = getAuth(app);
 // chair voting on the console laptop must not be signed out of the console).
 export function watchAuth(cb) { return onAuthStateChanged(auth, cb); }
 export const isLeader = (u) => !!u && !u.isAnonymous && u.uid === LEADER_UID;
-export const isMember = (u) => !!u && !u.isAnonymous && (u.uid === ED_UID || u.uid === LEADER_UID);
+export const isMember = (u) => !!u && !u.isAnonymous && (ED_UIDS.includes(u.uid) || u.uid === LEADER_UID);
 // Calls cb(user) whenever the member state changes: the user when signed in as
 // ED or Admin, null otherwise (signed out, or an old anonymous session).
 // "Not a member" is passed on once, not again for each non-member change (a
@@ -54,19 +54,48 @@ export function watchMember(cb) {
 // account's own uid is accepted; anything else is signed out again and counts
 // as a wrong password.
 const ACCOUNTS = {
-  ed: { uid: ED_UID, email: ED_EMAIL_NEW },
   leader: { uid: LEADER_UID, email: LEADER_EMAIL_NEW },
 };
 const refused = () => Object.assign(new Error("Incorrect password."), { code: "auth/invalid-credential" });
-async function signInAs(role, password) {
-  const a = ACCOUNTS[role];
+async function signInAs(a, password) {
   const cred = await signInWithEmailAndPassword(auth, a.email, password);
   if (cred && cred.user && cred.user.uid === a.uid) return cred;
   await signOut(auth);                  // some other account under that email: never ours
   throw refused();
 }
-export function voterSignIn(password) { return signInAs("ed", password); }
-export function leaderSignIn(password) { return signInAs("leader", password); }
+// The ED password: this device's own one of the twenty ED accounts (config.js
+// ED_ACCOUNTS), picked at random once and kept. If Google has paused it
+// (auth/too-many-requests: someone else's wrong passwords), up to two others are
+// tried with the same password; one that works becomes this device's account. A
+// wrong password is answered by the first account that is not paused, so it is
+// still reported as wrong (and counted once, on that account).
+const SLOT_KEY = "mv_ed_slot";
+export function edSlot() {
+  let k = NaN;
+  try { k = Number.parseInt(localStorage.getItem(SLOT_KEY), 10); } catch (e) { /* private mode */ }
+  if (Number.isInteger(k) && k >= 0 && k < ED_ACCOUNTS.length) return k;
+  k = Math.floor(Math.random() * ED_ACCOUNTS.length);
+  try { localStorage.setItem(SLOT_KEY, String(k)); } catch (e) { /* private mode: a new pick each time */ }
+  return k;
+}
+const ED_TRIES = 3;
+export async function voterSignIn(password) {
+  const first = edSlot(), n = ED_ACCOUNTS.length;
+  let last;
+  for (let i = 0; i < Math.min(ED_TRIES, n); i++) {
+    const k = (first + i) % n;
+    try {
+      const cred = await signInAs(ED_ACCOUNTS[k], password);
+      if (k !== first) { try { localStorage.setItem(SLOT_KEY, String(k)); } catch (e) { /* private mode */ } }
+      return cred;
+    } catch (e) {
+      last = e;
+      if (!String((e && e.code) || "").includes("too-many-requests")) throw e;
+    }
+  }
+  throw last;
+}
+export function leaderSignIn(password) { return signInAs(ACCOUNTS.leader, password); }
 export function leaderSignOut() { return signOut(auth); }
 // Was this a wrong password (as opposed to no connection, or throttling)?
 export function isWrongPassword(e) {
@@ -81,8 +110,10 @@ export function signInErrorText(e, wrong) {
   if (isWrongPassword(e)) return wrong;
   const c = String((e && e.code) || "");
   const code = c ? ` (${c})` : "";
+  // voting-17: the pause can come from the whole room (one shared account), and every
+  // extra try can make it longer; signin-guard.js holds this device back 5 minutes.
   if (c.includes("too-many-requests"))
-    return "Too many tries from this phone or network, so sign-in is paused for a while. Wait 30 minutes, then type the password once, by hand." + code;
+    return "Sign-in is paused after too many wrong passwords. Every extra try can make the pause longer, so this device waits 5 minutes. Then type the password once, by hand. At a meeting, tell the chair." + code;
   if (c.includes("network-request-failed") || c.includes("timeout"))
     return "Couldn't reach the sign-in service. Check your signal or Wi-Fi. If it keeps happening, open the link in Safari or Chrome, and turn off content blockers and iCloud Private Relay." + code;
   if (c.includes("user-disabled"))
@@ -1241,6 +1272,22 @@ export async function getLogPage(n = 50, after = null) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data(), _snap: d }));
 }
 
+// ---- sign-in problem reports (voting-17) ---------------------------------------
+// A device that failed to sign in sends its own list once it is signed in
+// (signin-guard.js). `lines`: one failure per line, "ISO-time page code". Never a
+// password or a name. The rules keep the shape and size (signinReportOk).
+const signinsCol = () => collection(db, "signins");
+export function sendSignInReport(acct, lines, device) {
+  return setDoc(doc(signinsCol()), {
+    at: serverTimestamp(), acct, lines: String(lines).slice(0, 3000), device: String(device || "").slice(0, 300),
+  });
+}
+// Admin: the latest reports, newest first.
+export async function getSignInReports(n = 30) {
+  const snap = await getDocs(query(signinsCol(), orderBy("at", "desc"), limit(n)));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
 // Is a result saved for this motion (on the server)?
 export async function resultSaved(pollId) {
   const s = await getDocFromServer(pollRef(pollId));
@@ -1296,6 +1343,6 @@ export function weightForVote(v, poll) {
 export function tally(votes, poll) {
   return tallyVotes(votes, (v) => weightForVote(v, poll));
 }
-export * from "./count.js?v=voting-16";
+export * from "./count.js?v=voting-17";
 
 export { serverTimestamp, copyRule };

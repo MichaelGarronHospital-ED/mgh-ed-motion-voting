@@ -21,15 +21,27 @@ def config_value(name):
     return m.group(1) if m else None
 
 
+def ed_accounts_uids():
+    """The uids of config.js ED_ACCOUNTS, in order (ED_UID resolved)."""
+    src = (ROOT / "js/config.js").read_text()
+    block = re.search(r"export const ED_ACCOUNTS = \[(.*?)\n\];", src, re.S).group(1)
+    return [config_value("ED_UID") if u == "ED_UID" else u.strip('"')
+            for u in re.findall(r"uid: (ED_UID|\"[^\"]+\")", block)]
+
+
 class TestUidsAgree(unittest.TestCase):
     def test_config_uids_equal_the_rules_uids(self):
         rules = (ROOT / "firestore.rules").read_text()
         leader = re.search(r"function isLeader\(\) \{ return isAccount\('([^']+)'\)", rules)
-        member = re.search(r"function signedIn\(\) \{ return isAccount\('([^']+)'\) \|\| isLeader\(\)", rules)
+        member = re.search(r"function isEdAccount\(\) \{.*?request\.auth\.uid in \[([^\]]+)\]", rules, re.S)
         self.assertIsNotNone(leader, "isLeader() by uid not found in firestore.rules")
-        self.assertIsNotNone(member, "signedIn() by uid not found in firestore.rules")
+        self.assertIsNotNone(member, "isEdAccount() by uid not found in firestore.rules")
+        self.assertIn("function signedIn() { return isEdAccount() || isLeader(); }", rules)
         self.assertEqual(config_value("LEADER_UID"), leader.group(1))
-        self.assertEqual(config_value("ED_UID"), member.group(1))
+        # voting-17: the twenty ED accounts, the same list in the same order in both
+        self.assertEqual(ed_accounts_uids(), re.findall(r"'([^']+)'", member.group(1)))
+        self.assertEqual(ed_accounts_uids()[0], config_value("ED_UID"))
+        self.assertEqual(len(set(ed_accounts_uids())), 20)
         # the rules never decide a role by email
         self.assertNotIn("token.email", rules)
 
