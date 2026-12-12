@@ -5,16 +5,16 @@
 //  A phone never listens to ballots: "You voted ..." comes from this phone's
 //  own record of what it sent.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-17";
-import { ORG_NAME } from "./config.js?v=voting-17";
+import { slugify } from "./roster.js?v=voting-18";
+import { ORG_NAME } from "./config.js?v=voting-18";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader,
-} from "./db.js?v=voting-17";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-17";
-import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-17";
+} from "./db.js?v=voting-18";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-18";
+import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-18";
 
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
 
@@ -23,7 +23,25 @@ const app = document.getElementById("app");
 const sessionId = getSessionId();
 
 // ---- state -----------------------------------------------------------------
-let me = JSON.parse(localStorage.getItem("ed_voter") || "null"); // {name,slug,group,weight,isWriteIn}
+// The phone's storage, or memory where the browser refuses it (Safari "Block All
+// Cookies", some in-app browsers): reading localStorage then throws, and the page
+// used to stop loading (review 2026-12-12). Without it the name, "You voted" and
+// check-in last only while the page is open. A value is held in memory only while
+// saving it fails (storage refused or full), so memory never hides what storage has.
+const kept = {};
+const ls = {
+  get(k) {
+    let v = null;
+    try { v = localStorage.getItem(k); } catch (e) { v = null; }
+    return v === null && k in kept ? kept[k] : v;
+  },
+  set(k, v) {
+    try { localStorage.setItem(k, v); delete kept[k]; } catch (e) { kept[k] = String(v); }
+  },
+  del(k) { delete kept[k]; try { localStorage.removeItem(k); } catch (e) { /* memory only */ } },
+};
+let me = null;                  // {name,slug,group,weight,isWriteIn}
+try { me = JSON.parse(ls.get("ed_voter") || "null"); } catch (e) { me = null; }
 let voterTab = "vote";          // "vote" | "results"
 let board;                      // undefined: not known yet; null: not created yet; else config/live
 let boardFromCache = false;     // the last board came from the phone's cache (no connection)
@@ -33,14 +51,14 @@ let earlier = { state: "idle" };   // "Show earlier results"
 const stale = new Map();        // motion id -> { timer, state, result } for a late result
 
 // What this phone sent (kept on the phone, last 50 motions): pollId -> { slug, choice, at }.
-function receipts() { try { return JSON.parse(localStorage.getItem("ed_receipts") || "{}"); } catch (e) { return {}; } }
+function receipts() { try { return JSON.parse(ls.get("ed_receipts") || "{}") || {}; } catch (e) { return {}; } }
 function keepReceipt(pollId, slug, choice, picks, count) {
   const r = receipts();
   r[pollId] = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count) };
   if (picks) r[pollId].picks = picks;
   const ids = Object.keys(r).sort((a, b) => r[b].at - r[a].at).slice(0, 50);
   const out = {}; ids.forEach((id) => { out[id] = r[id]; });
-  try { localStorage.setItem("ed_receipts", JSON.stringify(out)); } catch (e) { /* private mode */ }
+  ls.set("ed_receipts", JSON.stringify(out));
   checks.delete(pollId);   // a new receipt: an earlier check no longer applies
 }
 
@@ -238,9 +256,9 @@ function wirePicker() {
 }
 function setVoter(v) {
   if (deviceBound() && deviceBound() !== v.slug) { toast("This device has already voted."); return; }
-  me = v; localStorage.setItem("ed_voter", JSON.stringify(v)); render();
+  me = v; ls.set("ed_voter", JSON.stringify(v)); render();
 }
-function deviceBound() { return localStorage.getItem("ed_bound"); }
+function deviceBound() { return ls.get("ed_bound"); }
 
 // ---- vote tab --------------------------------------------------------------
 const CHOICES = [["favour", "In favour", "check"], ["against", "Against", "x"], ["abstain", "Abstain", "minus"]];
@@ -299,10 +317,10 @@ function checkNote(c) {
 // ---- check-in (only while the meeting is open and check-in is on) -----------
 // One tap, never needed to vote. Kept on the phone: meetingId -> { slug, mode }.
 let checkInMsg = "", checkInAgain = false;
-function checkIns() { try { return JSON.parse(localStorage.getItem("ed_checkin") || "{}"); } catch (e) { return {}; } }
+function checkIns() { try { return JSON.parse(ls.get("ed_checkin") || "{}") || {}; } catch (e) { return {}; } }
 function keepCheckIn(mid, rec) {
   const c = checkIns(); c[mid] = rec;
-  try { localStorage.setItem("ed_checkin", JSON.stringify(c)); } catch (e) { /* private mode */ }
+  ls.set("ed_checkin", JSON.stringify(c));
 }
 function checkInHTML() {
   const m = board && board.meeting;
@@ -491,15 +509,15 @@ function wireVoter() {
   if (cn) cn.addEventListener("click", (e) => {
     e.preventDefault();
     if (deviceBound()) { toast("This device is locked after voting."); return; }
-    localStorage.removeItem("ed_voter"); me = null; voterTab = "vote"; render();
+    ls.del("ed_voter"); me = null; voterTab = "vote"; render();
   });
   const sv = document.getElementById("switch-voter");
   if (sv) sv.addEventListener("click", (e) => {
     e.preventDefault();
     if (!confirm("Switch to a different voter on this device?\n\nYour previous vote stays recorded until a new one is cast. Using one device for more than one name is flagged for leadership review.")) return;
     // clear the lock + identity, but KEEP the device id so multi-name use is still flagged
-    localStorage.removeItem("ed_voter");
-    localStorage.removeItem("ed_bound");
+    ls.del("ed_voter");
+    ls.del("ed_bound");
     me = null; voterTab = "vote"; render();
   });
   document.querySelectorAll("button[data-c]").forEach((b) =>
@@ -537,7 +555,7 @@ async function submit(choice, picks) {
     const rp = me.isWriteIn ? { group: me.group, weight: me.weight } : resolvedPerson(me.slug);
     const count = await withTimeout(castVote({ pollId: open.id, name: me.name, slug: me.slug, group: rp.group,
       weight: rp.weight, isWriteIn: me.isWriteIn, choice, sessionId, picks }), 15000);
-    localStorage.setItem("ed_bound", me.slug);   // lock this device to this person
+    ls.set("ed_bound", me.slug);   // lock this device to this person
     keepReceipt(open.id, me.slug, choice, picks, count);
     if (picks) picking = { pollId: open.id, picks: new Set(picks) };
     toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));
@@ -567,7 +585,7 @@ async function recordedAnyway(open, choice, picks) {
     const same = v && v.choice === choice && JSON.stringify(v.picks || []) === JSON.stringify(picks || [])
       && (v.sessionIds || []).includes(sessionId);
     if (!same) return false;
-    localStorage.setItem("ed_bound", me.slug);
+    ls.set("ed_bound", me.slug);
     keepReceipt(open.id, me.slug, choice, picks, v.submissionCount);
     if (picks) picking = { pollId: open.id, picks: new Set(picks) };
     toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));

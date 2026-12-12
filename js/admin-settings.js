@@ -5,10 +5,10 @@
 import {
   getLogPage, setLogName, classify, rulesNeedUpdate, DB_UPDATE_MSG, currentSettings, saveSettings, DEFAULT_RULE,
   keepYears, purgeOldHistory, getSignInReports, tsMillis,
-} from "./db.js?v=voting-17";
-import { escapeHtml, toast } from "./util.js?v=voting-17";
-import { $, R } from "./admin-state.js?v=voting-17";
-import { logLine } from "./admin-results.js?v=voting-17";
+} from "./db.js?v=voting-18";
+import { escapeHtml, toast } from "./util.js?v=voting-18";
+import { $, R } from "./admin-state.js?v=voting-18";
+import { logLine } from "./admin-results.js?v=voting-18";
 
 const NAME_KEY = "mv_log_name", ASKED_KEY = "mv_log_name_asked";
 const store = {
@@ -149,7 +149,8 @@ async function loadHistory(more) {
 const PAGE_NAMES = { vote: "Voting page", screen: "Projector", admin: "Admin console" };
 export function reasonName(code) {
   const c = String(code);
-  if (/wrong-password|invalid-credential|user-not-found|invalid-login/.test(c)) return "wrong password";
+  if (/wrong-password|invalid-credential|invalid-login/.test(c)) return "wrong password";
+  if (c.includes("user-not-found")) return "account missing";
   if (c.includes("too-many-requests")) return "paused, too many tries";
   if (/network-request-failed|timeout/.test(c)) return "no connection";
   return c;

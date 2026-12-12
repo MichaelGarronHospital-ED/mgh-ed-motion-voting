@@ -122,6 +122,23 @@ class Screen(Base):
         self.assertIn("Time is up. Leadership will close the vote.", pg.inner_text("#screen"))
         self.assertEqual(h.get(pg, "polls/p1")["status"], "open")       # it never closes the vote
 
+    def test_a_logged_out_screen_keeps_what_is_typed_while_a_timer_runs(self):
+        # Review 2026-12-12: the timer redraw emptied the password box every second.
+        pg = self.screen(clock=True)
+        seed_open(pg, ballots=h.GROUP1[:3])
+        build_board(pg)
+        pg.wait_for_selector(".screen-count")
+        h.seed(pg, "config/screen", {"showQr": True, "showTally": False,
+                                      "timer": {"pollId": "p1", "startedAt": h.ts(NOW), "seconds": 120}})
+        pg.wait_for_selector(".screen-timer")
+        pg.evaluate("window.__auth.force(null)")
+        pg.wait_for_selector("#edpw")
+        pg.fill("#edpw", "half-typed")
+        pg.evaluate("document.getElementById('edgate').dataset.mark = '1'")
+        pg.clock.run_for(5000)
+        self.assertEqual(pg.input_value("#edpw"), "half-typed")
+        self.assertEqual(pg.get_attribute("#edgate", "data-mark"), "1")
+
     def test_projector_offline_marks_out_of_date(self):
         pg = self.screen()
         seed_closed_saved(pg, "c1", NOW - 60000)

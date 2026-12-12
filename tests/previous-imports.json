@@ -1,5 +1,5 @@
 {
- "from": "voting-16",
+ "from": "voting-17",
  "imports": {
   "admin-meeting.js": [
    "wireMeeting"
@@ -43,8 +43,8 @@
    "sameBoard"
   ],
   "config.js": [
-   "ED_EMAIL_NEW",
-   "ED_UID",
+   "ED_ACCOUNTS",
+   "ED_UIDS",
    "LEADER_EMAIL_NEW",
    "LEADER_UID",
    "ORG_NAME",
@@ -106,12 +106,14 @@
    "getLogPage",
    "getOwnBallot",
    "getSessionId",
+   "getSignInReports",
    "getVotesFor",
    "groupForVote",
    "healBoard",
    "historyIsCurrent",
    "isLeader",
    "isRemoved",
+   "isWrongPassword",
    "keepYears",
    "leaderSignIn",
    "leaderSignOut",
@@ -157,6 +159,7 @@
    "saveMissingResults",
    "saveResult",
    "saveSettings",
+   "sendSignInReport",
    "serverTimestamp",
    "setArchived",
    "setKnownPolls",
@@ -192,6 +195,12 @@
    "ROSTER_BY_SLUG",
    "WEIGHTS",
    "slugify"
+  ],
+  "signin-guard.js": [
+   "ADMIN_WORDS",
+   "ED_WORDS",
+   "holdButton",
+   "signInGuard"
   ],
   "util.js": [
    "choiceBars",

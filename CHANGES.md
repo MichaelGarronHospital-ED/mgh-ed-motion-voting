@@ -4,6 +4,36 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Spare ED accounts picked at random; projector keeps what is typed (voting-18, Dec 2026)
+
+Page only: rules unchanged. From an independent review of voting-17 (2026-12-12).
+
+- **Spare accounts at random.** When a device's ED account is paused, `voterSignIn` now
+  tries two others picked at random, not the next two in the list. Always using k+1 and
+  k+2 piled one device's tries onto the same neighbours (a persistent wrong-typer could
+  pause three in a row and lock out about 1 phone in 20) and gave k+1 twice its share of
+  phones.
+- **Paused accounts are left alone.** A device remembers for 5 minutes which accounts
+  answered "paused" (`mv_ed_paused`) and skips them; each extra try can make a pause longer.
+  A switched-off account (`auth/user-disabled`) is handed over the same way.
+- **After a wrong password, the next try goes to another account** picked at random. One
+  person's wrong tries are shared out over the twenty rather than all landing on one, and an
+  account that somehow lost the ED password costs that device one try, not every try: the
+  same password, typed again, goes once to the new account (`signin-guard.js` remembers
+  which accounts refused it; two accounts, or the Admin account, and it is wrong).
+- **"Paused" wins the message.** If any account tried answered "paused", that is what the
+  phone says (with its 5-minute wait), not the last account's answer. `user-not-found` now
+  means a missing account (hand over), never a wrong password.
+- **A refused password is sent at most once more** from a page (refused twice, by any
+  accounts, it is not sent again). In one browser with two pages open each page may send
+  it once more; the shared wait still slows them.
+- **Storage refused** (Safari "Block All Cookies", some in-app browsers): the voting page
+  used to stop loading. It now keeps the name in memory and works; the name is asked each
+  visit.
+- **Projector:** signed out, its password screen is no longer redrawn every second while
+  a timer runs (it emptied the box and lost the message).
+- Wording: "many wrong tries pause sign-in" (no longer "for everyone").
+
 ## One person's wrong passwords no longer lock out the room (voting-17, Dec 2026)
 
 Accounts first (`add-ed-accounts.py` in the workspace), then the rules, then the page: the

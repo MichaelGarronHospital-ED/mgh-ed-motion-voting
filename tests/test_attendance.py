@@ -106,6 +106,24 @@ class TestReceipts(Base):
         pg.wait_for_function(f"() => document.querySelector('.receipt-line').textContent.includes('In favour')")
         self.assertNotEqual(pg.inner_text(".receipt-line .receipt-code"), code)
 
+    def test_with_storage_refused_the_receipt_stays_while_the_page_is_open(self):
+        # Safari "Block All Cookies", some in-app browsers (review round 4): the page
+        # used to forget "Recorded" on the next redraw.
+        self.page.add_init_script("""for (const n of ['localStorage', 'sessionStorage'])
+            Object.defineProperty(window, n, { configurable: true,
+              get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });""")
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-c="against"]')
+        pg.wait_for_selector(".receipt-line")
+        code = pg.inner_text(".receipt-line .receipt-code")
+        pg.click('[data-vtab="results"]')
+        pg.click('[data-vtab="vote"]')
+        pg.wait_for_selector(".receipt-line")
+        self.assertEqual(pg.inner_text(".receipt-line .receipt-code"), code)
+
     def test_vote_that_times_out_but_landed_is_shown_as_recorded(self):
         pg = self.page
         pg.clock.install()
