@@ -31,6 +31,29 @@ export const ED_UID = "CXyo7yciWpc78J1TQYRzrPpu77C3";
 export const LEADER_EMAIL_NEW = "leadership@mgh-ed-voting.invalid";
 export const ED_EMAIL_NEW = "ed@mgh-ed-voting.invalid";
 
+// The ED password opens ANY of these ten accounts (voting-17). Google pauses an
+// account after about 10 wrong passwords in a row (tested 2026-12-12: per account,
+// not per network), so one shared account let a few people's wrong tries lock out
+// the whole room (2026-12-11). Each device picks one at random and keeps it; if
+// Google has paused it, the device tries others (db.js voterSignIn). The first is
+// the original ed@ (phones signed in before this keep it). The others' uids were
+// chosen when they were made (add-ed-accounts.py), so they are known here and in
+// firestore.rules ahead of time; keep both lists identical (a test checks), and keep
+// every account's password the ED password (the passwords page changes all ten).
+export const ED_ACCOUNTS = [
+  { uid: ED_UID, email: ED_EMAIL_NEW },
+  { uid: "ed-pool-1", email: "ed-1@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-2", email: "ed-2@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-3", email: "ed-3@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-4", email: "ed-4@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-5", email: "ed-5@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-6", email: "ed-6@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-7", email: "ed-7@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-8", email: "ed-8@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-9", email: "ed-9@mgh-ed-voting.invalid" },
+];
+export const ED_UIDS = ED_ACCOUNTS.map((a) => a.uid);
+
 // ---- 3. Branding ----------------------------------------------------------
 export const ORG_NAME = "MGH ED - Motion Voting";
 

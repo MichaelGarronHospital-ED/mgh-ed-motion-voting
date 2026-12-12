@@ -681,7 +681,7 @@ class TestSignIn(Base):
     def test_a_sign_in_pause_holds_every_ed_page_on_the_device_for_5_minutes(self):
         self.page.add_init_script("window.__authErrorCode = 'auth/too-many-requests';")
         self.page.goto(f"{self.base}/index.html")
-        self.assertEqual(self._ed_try("secret1"), 1)
+        self.assertEqual(self._ed_try("secret1"), 3)   # this device's account and two others, all paused
         self.assertEqual(self.page.inner_text("#edgo"), "Wait 5 min")
         self.assertIn("(auth/too-many-requests)", self.page.inner_text("#ederr"))
         # The projector on the same device shares the ED account's wait, and says why.
@@ -855,6 +855,65 @@ class TestSignIn(Base):
         pg.wait_for_selector("#signins-list li:has-text('database update')")
         self.assertIn("Everything else works", pg.inner_text("#signins-list"))
         pg.close()
+
+    # ---- voting-17: ten ED accounts, so one paused account does not lock out the room ----
+    def test_a_device_picks_one_ed_account_at_random_and_keeps_it(self):
+        self.page.add_init_script("localStorage.removeItem('mv_ed_slot');")   # undo the harness's pin, once
+        self.page.goto(f"{self.base}/index.html")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        slot = self.page.evaluate("localStorage.getItem('mv_ed_slot')")   # picked at the first sign-in
+        self.assertIn(slot, [str(i) for i in range(10)])
+        want = "ed@mgh-ed-voting.invalid" if slot == "0" else f"ed-{slot}@mgh-ed-voting.invalid"
+        self.assertEqual(self.page.evaluate("window.__signIns"), [want])
+        self.assertEqual(self.page.evaluate("window.__auth.current().uid"), h.ED_UID if slot == "0" else f"ed-pool-{slot}")
+
+    def test_every_ed_account_is_a_member_on_every_page(self):
+        for n in range(1, 10):
+            with self.subTest(n=n):
+                pg = self.browser.new_page()
+                h.wire(pg, self.errors)
+                pg.add_init_script(h.auth_init(f"ed-{n}@mgh-ed-voting.invalid", f"ed-pool-{n}"))
+                pg.goto(f"{self.base}/index.html")
+                pg.wait_for_selector("#search, #app .tabs")
+                pg.goto(f"{self.base}/screen.html")
+                pg.wait_for_function("() => !document.getElementById('edpw')")
+                pg.wait_for_timeout(200)
+                self.assertIsNone(pg.query_selector("#edpw"))
+                pg.close()
+        # A uid that is not one of the ten is not a member.
+        self.page.add_init_script(h.auth_init("ed-10@mgh-ed-voting.invalid", "ed-pool-10"))
+        self.page.goto(f"{self.base}/index.html")
+        self.page.wait_for_selector("#edpw")
+
+    def test_a_paused_ed_account_hands_over_to_the_next_one(self):
+        # Someone else's wrong passwords paused this device's account: the right
+        # password still gets in, through the next account, which the device then keeps.
+        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '4'); window.__paused = ['ed-4@mgh-ed-voting.invalid'];")
+        self.page.goto(f"{self.base}/index.html")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-4@mgh-ed-voting.invalid", "ed-5@mgh-ed-voting.invalid"])
+        self.assertEqual(self.page.evaluate("window.__auth.current().uid"), "ed-pool-5")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "5")
+
+    def test_a_wrong_password_on_a_paused_account_is_still_called_wrong(self):
+        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '9'); window.__paused = ['ed-9@mgh-ed-voting.invalid']; window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("nope"), 2)    # the paused one, then ed@ (after ed-9 comes the first)
+        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-9@mgh-ed-voting.invalid", "ed@mgh-ed-voting.invalid"])
+        self.assertEqual(self.page.inner_text("#ederr"), "That's not the ED password.")
+        self.assertEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "9")   # kept: nothing worked
+
+    def test_when_three_accounts_are_paused_the_device_waits(self):
+        paused = ["ed-2@mgh-ed-voting.invalid", "ed-3@mgh-ed-voting.invalid", "ed-4@mgh-ed-voting.invalid"]
+        self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '2'); window.__paused = {paused!r};")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("right-one"), 3)   # no more than three accounts per try
+        self.assertIn("(auth/too-many-requests)", self.page.inner_text("#ederr"))
+        self.assertEqual(self.page.inner_text("#edgo"), "Wait 5 min")
 
     def test_the_admin_console_holds_back_too(self):
         self.page.add_init_script("window.__authReject = true;")

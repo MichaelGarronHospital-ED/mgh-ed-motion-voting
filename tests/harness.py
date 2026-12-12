@@ -90,6 +90,9 @@ def wire(page, errors):
     so a new Firebase import shows up as a test failure instead of silently
     reaching the network.
     """
+    # voting-17: a device picks one of ten ED accounts at random; tests start on the
+    # first (ed@) unless they choose another, so the existing checks stay exact.
+    page.add_init_script("try { if (localStorage.getItem('mv_ed_slot') === null) localStorage.setItem('mv_ed_slot', '0'); } catch (e) {}")
     def route(r):
         name = r.request.url.rsplit("/", 1)[-1]
         stub = STUBS / name
