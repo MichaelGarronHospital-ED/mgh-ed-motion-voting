@@ -598,8 +598,10 @@ class TestSignIn(Base):
         # voting-16: a failure that is not a wrong password used to say "Check your
         # connection" whatever it was. Now each page names the cause and shows the code,
         # so a phone's screenshot tells ED leadership which failure it was.
+        # Each case starts with no wait left over from the one before (signin-guard.js).
+        self.page.add_init_script("localStorage.removeItem('mv_signin_ed'); localStorage.removeItem('mv_signin_leader');")
         cases = [
-            ("auth/too-many-requests", "Too many tries"),
+            ("auth/too-many-requests", "too many wrong passwords"),
             ("auth/network-request-failed", "Couldn't reach the sign-in service"),
             ("auth/user-disabled", "switched off"),
             ("auth/internal-error", "send ED leadership a screenshot"),
@@ -622,8 +624,252 @@ class TestSignIn(Base):
         self.page.fill("#pass", "secret2")
         self.page.click("#enter")
         self.page.wait_for_selector("#gate-err:not(.hide)")
-        self.assertIn("Too many tries", self.page.inner_text("#gate-err"))
+        self.assertIn("too many wrong passwords", self.page.inner_text("#gate-err"))
         self.assertIn("(auth/too-many-requests)", self.page.inner_text("#gate-err"))
+
+    # ---- voting-17: fewer wrong passwords reach Google (signin-guard.js) -----------
+    # On 2026-12-11 about 120 refused sign-ins in 45 minutes on the one shared ED account
+    # made Google pause sign-in for everyone. Each device now holds itself back.
+    def _ed_try(self, password):
+        n = self.page.evaluate("window.__signIns.length")
+        self.page.fill("#edpw", password)
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#ederr:not(.hide)")
+        return self.page.evaluate("window.__signIns.length") - n   # 1 if it reached Google
+
+    def _end_wait(self, acct="ed"):
+        self.page.evaluate(f"""() => {{ const k = 'mv_signin_{acct}';
+            const s = JSON.parse(localStorage.getItem(k)); s.until = 0; localStorage.setItem(k, JSON.stringify(s)); }}""")
+
+    def test_a_refused_password_is_not_sent_again(self):
+        # Safari offers to save a password before it knows it was wrong, then fills it in again.
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("nope"), 1)
+        self.assertEqual(self.page.inner_text("#ederr"), "That's not the ED password.")   # the first slip: no lecture
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self.assertEqual(self._ed_try("nope"), 0)
+        self.assertIn("just refused. Clear the box and type the ED password by hand", self.page.inner_text("#ederr"))
+
+    def test_wrong_tries_in_a_row_wait_longer_and_say_why(self):
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("one"), 1)
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self.assertEqual(self._ed_try("two"), 1)
+        self.assertIn("Check it with the chair", self.page.inner_text("#ederr"))
+        self.assertIn("pause sign-in for everyone", self.page.inner_text("#ederr"))
+        self.assertTrue(self.page.is_disabled("#edgo"))
+        self.assertRegex(self.page.inner_text("#edgo"), r"^Wait [1-5] s$")
+        # Enter in the field while waiting sends nothing.
+        n = self.page.evaluate("window.__signIns.length")
+        self.page.fill("#edpw", "three")
+        self.page.press("#edpw", "Enter")
+        self.page.wait_for_timeout(200)
+        self.assertEqual(self.page.evaluate("window.__signIns.length"), n)
+        # A reload does not skip the wait.
+        self.page.reload()
+        self.page.wait_for_selector("#ederr:not(.hide)")
+        self.assertTrue(self.page.is_disabled("#edgo"))
+        # When it ends the button comes back, and the 3rd wrong try waits 15 s.
+        self._end_wait()
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self.assertEqual(self.page.inner_text("#edgo"), "Continue")
+        self.assertEqual(self._ed_try("three"), 1)
+        self.assertRegex(self.page.inner_text("#edgo"), r"^Wait 1[0-5] s$")
+
+    def test_a_sign_in_pause_holds_every_ed_page_on_the_device_for_5_minutes(self):
+        self.page.add_init_script("window.__authErrorCode = 'auth/too-many-requests';")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("secret1"), 1)
+        self.assertEqual(self.page.inner_text("#edgo"), "Wait 5 min")
+        self.assertIn("(auth/too-many-requests)", self.page.inner_text("#ederr"))
+        # The projector on the same device shares the ED account's wait, and says why.
+        self.page.goto(f"{self.base}/screen.html")
+        self.page.wait_for_selector("#ederr:not(.hide)")
+        self.assertTrue(self.page.is_disabled("#edgo"))
+        self.assertIn("too many wrong passwords", self.page.inner_text("#ederr"))
+        # The Admin password is another account: not held.
+        h.load_admin(self.page, self.base)
+        self.assertFalse(self.page.is_disabled("#enter"))
+        self.assertTrue(self.page.evaluate("document.getElementById('gate-err').classList.contains('hide')"))
+
+    def test_signing_in_clears_the_wrong_tries_and_the_log_keeps_codes_only(self):
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self._ed_try("one")
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self._ed_try("two")
+        self._end_wait()
+        self.page.evaluate("window.__authReject = false")
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        s = self.page.evaluate("JSON.parse(localStorage.getItem('mv_signin_ed'))")
+        self.assertNotIn("wrong", s)
+        self.assertNotIn("until", s)
+        self.page.wait_for_function("() => (JSON.parse(localStorage.getItem('mv_signin_ed')).log || []).length === 0")   # sent
+        stored = self.page.evaluate("JSON.stringify(localStorage)")
+        for pw in ("one", "two", "right-one"):
+            self.assertNotIn(f'"{pw}"', stored)   # never a password
+
+    def _signins(self):
+        return [v for k, v in self.page.evaluate("window.__store.dump()").items() if k.startswith("signins/")]
+
+    def test_failed_sign_ins_are_reported_once_the_device_gets_in(self):
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self._ed_try("one")
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self._ed_try("two")
+        self.assertEqual(self._signins(), [])          # nothing can be sent while signed out
+        self._end_wait()
+        self.page.evaluate("window.__authReject = false")
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_function("() => Object.keys(window.__store.dump()).some((k) => k.startsWith('signins/'))")
+        [r] = self._signins()
+        self.assertEqual(r["acct"], "ed")
+        self.assertEqual(sorted(r), ["acct", "at", "device", "lines"])
+        lines = r["lines"].split("\n")
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT[\d:.]+Z vote auth/invalid-credential$")
+        for pw in ("one", "two", "right-one"):
+            self.assertNotIn(pw, r["lines"].replace("auth/", ""))
+        # Sent once: the device's list is emptied, and a reload sends nothing more.
+        self.page.wait_for_function("() => (JSON.parse(localStorage.getItem('mv_signin_ed')).log || []).length === 0")
+        self.page.add_init_script(h.auth_init(h.ED_EMAIL))   # the stub forgets sign-ins on reload
+        self.page.reload()
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self._signins(), [])   # the test database starts empty after a reload: nothing re-sent
+
+    def test_a_report_that_cannot_be_sent_waits_for_the_next_sign_in(self):
+        # The rules are published before the page, but a refusal (or no connection) must
+        # never lose the list or bother the voter.
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self._ed_try("one")
+        self.page.evaluate("window.__store.fail('signins', 'permission-denied', 'w')")
+        self.page.evaluate("window.__authReject = false")
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self._signins(), [])
+        self.assertEqual(len(self.page.evaluate("JSON.parse(localStorage.getItem('mv_signin_ed')).log")), 1)
+        self.page.add_init_script(h.auth_init(h.ED_EMAIL) + " window.__authReject = false;")
+        self.page.reload()   # already signed in: sends what is left
+        self.page.wait_for_function("() => Object.keys(window.__store.dump()).some((k) => k.startsWith('signins/'))")
+
+    def test_the_console_lists_sign_in_problems_in_plain_words(self):
+        pg = self.admin()
+        ua = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 "
+              "(KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1")
+        lines = "\n".join([
+            "2026-12-11T15:58:02.000Z vote auth/invalid-credential",
+            "2026-12-11T15:58:40.000Z vote auth/invalid-credential",
+            "2026-12-11T16:01:40.000Z vote auth/too-many-requests",
+            "2026-12-11T16:02:00.000Z screen auth/<b>odd</b>",
+        ])
+        pg.evaluate("([l, ua]) => window.__store.set('signins/r1', {at: {seconds: 1765468900, nanoseconds: 0}, acct: 'ed', lines: l, device: ua})", [lines, ua])
+        pg.click("#open-settings")
+        pg.click("#signins-load")
+        pg.wait_for_selector("#signins-list li:not(.ed-muted)")
+        text = pg.inner_text("#signins-list")
+        self.assertIn("iPhone, Safari", text)
+        self.assertIn("Voting page: 2 × wrong password, 1 × paused, too many tries", text)
+        self.assertIn("Projector: 1 × auth/<b>odd</b>", text)   # shown as text, never as markup
+        self.assertIsNone(pg.query_selector("#signins-list b"))
+
+    def test_a_clock_set_back_never_freezes_the_wait(self):
+        # A wait stored under a clock that was later corrected back an hour must not
+        # hold the button for that hour: anything longer than the longest wait is over.
+        self.page.add_init_script("""localStorage.setItem('mv_signin_ed', JSON.stringify(
+            {wrong: 4, last: Date.now() + 3600e3, until: Date.now() + 3600e3, reason: 'wrong'}));""")
+        self.page.goto(f"{self.base}/index.html")
+        self.page.wait_for_selector("#edpw")
+        self.assertFalse(self.page.is_disabled("#edgo"))
+        self.assertTrue(self.page.evaluate("document.getElementById('ederr').classList.contains('hide')"))
+
+    def test_wrong_tries_from_before_a_clock_correction_start_again(self):
+        self.page.add_init_script("""localStorage.setItem('mv_signin_ed', JSON.stringify(
+            {wrong: 4, last: Date.now() + 3600e3, until: 0, reason: 'wrong'}));""")
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("nope"), 1)
+        self.assertEqual(self.page.inner_text("#ederr"), "That's not the ED password.")   # counted as the 1st
+        self.assertFalse(self.page.is_disabled("#edgo"))
+
+    def test_a_refused_password_can_be_tried_again_after_5_minutes(self):
+        # It may have become the right one (a password changed a moment later).
+        self.page.clock.install()
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("nope"), 1)
+        self.page.clock.fast_forward("04:00")
+        self.assertEqual(self._ed_try("nope"), 0)
+        self.page.clock.fast_forward("01:01")
+        self.assertEqual(self._ed_try("nope"), 1)
+
+    def test_one_tab_sends_the_report_not_two(self):
+        # Another tab of this device (sharing localStorage) is already sending it.
+        self.page.add_init_script("""if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1');
+            localStorage.setItem('mv_signin_ed', JSON.stringify({log: [{at: Date.now() - 1000, page: 'vote', code: 'auth/invalid-credential'}],
+            claim: {by: 'other-tab', at: Date.now()}})); }""")
+        self.page.goto(f"{self.base}/index.html")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.page.wait_for_timeout(300)
+        self.assertEqual(self._signins(), [])
+        # A claim left by a tab that went away (older than 20 s) is taken over.
+        self.page.evaluate("""() => { const s = JSON.parse(localStorage.getItem('mv_signin_ed'));
+            s.claim.at = Date.now() - 60000; localStorage.setItem('mv_signin_ed', JSON.stringify(s)); }""")
+        self.page.add_init_script(h.auth_init(h.ED_EMAIL))
+        self.page.reload()
+        self.page.wait_for_function("() => Object.keys(window.__store.dump()).some((k) => k.startsWith('signins/'))")
+        self.page.wait_for_function("() => !JSON.parse(localStorage.getItem('mv_signin_ed')).claim")
+
+    def test_the_admin_wait_survives_a_reload_and_the_card_names_missing_rules(self):
+        self.page.add_init_script("window.__authErrorCode = 'auth/too-many-requests';")
+        h.load_admin(self.page, self.base)
+        self.page.fill("#pass", "secret2")
+        self.page.click("#enter")
+        self.page.wait_for_selector("#gate-err:not(.hide)")
+        self.page.reload()
+        self.page.wait_for_function("() => window.__auth !== undefined")
+        self.page.wait_for_selector("#gate-err:not(.hide)")
+        self.assertTrue(self.page.is_disabled("#enter"))
+        self.assertIn("too many wrong passwords", self.page.inner_text("#gate-err"))
+        # With rules older than the page, the card says so (not "check your connection").
+        pg = self.browser.new_page()
+        h.wire(pg, self.errors)
+        h.open_admin(pg, self.base)
+        pg.evaluate("window.__store.fail('signins', 'permission-denied', 'r')")
+        pg.click("#open-settings")
+        pg.click("#signins-load")
+        pg.wait_for_selector("#signins-list li:has-text('database update')")
+        self.assertIn("Everything else works", pg.inner_text("#signins-list"))
+        pg.close()
+
+    def test_the_admin_console_holds_back_too(self):
+        self.page.add_init_script("window.__authReject = true;")
+        h.load_admin(self.page, self.base)
+        for pw, sent in (("one", 1), ("one", 0), ("two", 1)):
+            self.page.wait_for_selector("#enter:not([disabled])")
+            n = self.page.evaluate("window.__signIns.length")
+            self.page.fill("#pass", pw)
+            self.page.click("#enter")
+            self.page.wait_for_selector("#gate-err:not(.hide)")
+            self.page.wait_for_timeout(100)
+            self.assertEqual(self.page.evaluate("window.__signIns.length") - n, sent, pw)
+        self.assertIn("Incorrect password. Check it before trying again", self.page.inner_text("#gate-err"))
+        self.assertTrue(self.page.is_disabled("#enter"))
+        self.assertTrue(self.page.evaluate("document.getElementById('console').classList.contains('hide')"))
 
     def test_password_screens_ignore_stray_spaces_and_name_the_password(self):
         # Safari files saved passwords by username; a fixed one per password stops it

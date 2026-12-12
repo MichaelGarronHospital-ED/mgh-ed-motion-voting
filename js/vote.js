@@ -5,15 +5,18 @@
 //  A phone never listens to ballots: "You voted ..." comes from this phone's
 //  own record of what it sent.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-16";
-import { ORG_NAME } from "./config.js?v=voting-16";
+import { slugify } from "./roster.js?v=voting-17";
+import { ORG_NAME } from "./config.js?v=voting-17";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
-  watchMember, voterSignIn, leaderSignOut, signInErrorText, classify, withTimeout, getHistoryOnce,
+  watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader,
-} from "./db.js?v=voting-16";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-16";
+} from "./db.js?v=voting-17";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-17";
+import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-17";
+
+const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
 
 document.title = ORG_NAME;
 const app = document.getElementById("app");
@@ -96,7 +99,7 @@ function signedOutAgain() {
 let member = null, authKnown = false, started = false;
 watchMember((u) => {
   member = u; authKnown = true;
-  if (u && !started) { started = true; startData(); }
+  if (u && !started) { started = true; startData(); gate.flush(); }   // failed sign-ins noted earlier on this device
   if (!u && started) { location.reload(); return; }   // signed out elsewhere: start clean
   render();
 });
@@ -159,20 +162,20 @@ function gateHTML() {
 }
 function wireGate() {
   const f = document.getElementById("edgate"), pw = document.getElementById("edpw"), err = document.getElementById("ederr");
+  const btn = document.getElementById("edgo");
+  const say = (msg) => { err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`; err.classList.remove("hide"); };
   pw.focus();
+  // A wait from an earlier try (a reload, or the projector on this device) still holds.
+  const waiting = gate.pending(ED_WORDS);
+  if (waiting) { say(waiting); holdButton(btn, gate, "Continue"); }
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const typed = pw.value.trim();   // the passwords never start or end with a space
-    if (!typed) return;
-    const btn = document.getElementById("edgo");
+    if (!typed || btn.disabled) return;
     btn.disabled = true; err.classList.add("hide");
-    try { await voterSignIn(typed); }           // watchMember re-renders on success
-    catch (ex) {
-      btn.disabled = false;
-      const msg = escapeHtml(signInErrorText(ex, "That's not the ED password."));
-      err.innerHTML = icon("alert", 18) + `<span>${msg}</span>`;
-      err.classList.remove("hide"); pw.select();
-    }
+    const msg = await gate.attempt(typed, voterSignIn, ED_WORDS);   // watchMember re-renders on success
+    if (msg === null) return;
+    say(msg); holdButton(btn, gate, "Continue"); pw.select();
   });
 }
 

@@ -10,13 +10,13 @@ import {
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, ED_EMAIL_NEW, LEADER_UID, ED_UID } from "./config.js?v=voting-16";
-import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-16";
+import { firebaseConfig, LEADER_EMAIL_NEW, ED_EMAIL_NEW, LEADER_UID, ED_UID } from "./config.js?v=voting-17";
+import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-17";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
-} from "./count.js?v=voting-16";
-import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-16";
-import { agendaOrder, agendaNumbers } from "./count.js?v=voting-16";
+} from "./count.js?v=voting-17";
+import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-17";
+import { agendaOrder, agendaNumbers } from "./count.js?v=voting-17";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -81,8 +81,10 @@ export function signInErrorText(e, wrong) {
   if (isWrongPassword(e)) return wrong;
   const c = String((e && e.code) || "");
   const code = c ? ` (${c})` : "";
+  // voting-17: the pause can come from the whole room (one shared account), and every
+  // extra try can make it longer; signin-guard.js holds this device back 5 minutes.
   if (c.includes("too-many-requests"))
-    return "Too many tries from this phone or network, so sign-in is paused for a while. Wait 30 minutes, then type the password once, by hand." + code;
+    return "Sign-in is paused after too many wrong passwords. Every extra try can make the pause longer, so this device waits 5 minutes. Then type the password once, by hand. At a meeting, tell the chair." + code;
   if (c.includes("network-request-failed") || c.includes("timeout"))
     return "Couldn't reach the sign-in service. Check your signal or Wi-Fi. If it keeps happening, open the link in Safari or Chrome, and turn off content blockers and iCloud Private Relay." + code;
   if (c.includes("user-disabled"))
@@ -1241,6 +1243,22 @@ export async function getLogPage(n = 50, after = null) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data(), _snap: d }));
 }
 
+// ---- sign-in problem reports (voting-17) ---------------------------------------
+// A device that failed to sign in sends its own list once it is signed in
+// (signin-guard.js). `lines`: one failure per line, "ISO-time page code". Never a
+// password or a name. The rules keep the shape and size (signinReportOk).
+const signinsCol = () => collection(db, "signins");
+export function sendSignInReport(acct, lines, device) {
+  return setDoc(doc(signinsCol()), {
+    at: serverTimestamp(), acct, lines: String(lines).slice(0, 3000), device: String(device || "").slice(0, 300),
+  });
+}
+// Admin: the latest reports, newest first.
+export async function getSignInReports(n = 30) {
+  const snap = await getDocs(query(signinsCol(), orderBy("at", "desc"), limit(n)));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
 // Is a result saved for this motion (on the server)?
 export async function resultSaved(pollId) {
   const s = await getDocFromServer(pollRef(pollId));
@@ -1296,6 +1314,6 @@ export function weightForVote(v, poll) {
 export function tally(votes, poll) {
   return tallyVotes(votes, (v) => weightForVote(v, poll));
 }
-export * from "./count.js?v=voting-16";
+export * from "./count.js?v=voting-17";
 
 export { serverTimestamp, copyRule };

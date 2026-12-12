@@ -9,14 +9,17 @@
 //  Listens to config/live (the board), config/screen (the console's controls),
 //  config/roster (who is eligible) and the open motion's ballots (turnout).
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-16";
+import { ORG_NAME } from "./config.js?v=voting-17";
 import {
-  watchMember, voterSignIn, signInErrorText, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
+  watchMember, voterSignIn, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
   isLeader,
-} from "./db.js?v=voting-16";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-16";
-import { watchVersion } from "./version.js?v=voting-16";
+} from "./db.js?v=voting-17";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-17";
+import { watchVersion } from "./version.js?v=voting-17";
+import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-17";
+
+const gate = signInGuard("ed", "screen");   // fewer wrong passwords reach Google (signin-guard.js)
 
 document.title = ORG_NAME + " · Meeting screen";
 const root = document.getElementById("screen");
@@ -33,7 +36,7 @@ const lateCount = new Map();    // motion id -> { result, state }
 
 watchMember((u) => {
   member = u; authKnown = true;
-  if (u && !started) { started = true; start(); }
+  if (u && !started) { started = true; start(); gate.flush(); }   // failed sign-ins noted earlier on this device
   if (!u && started) { signedOutMsg = true; }
   render();
 });
@@ -232,21 +235,25 @@ function gateHTML() {
 }
 function wireGate() {
   const f = document.getElementById("edgate"), pw = document.getElementById("edpw"), err = document.getElementById("ederr");
+  const btn = document.getElementById("edgo");
+  const say = (msg) => { err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`; err.classList.remove("hide"); };
+  // A wait from an earlier try (a reload, or the voting page on this device) still holds.
+  const waiting = gate.pending(ED_WORDS);
+  if (waiting) { say(waiting); holdButton(btn, gate, "Continue"); }
   f.addEventListener("submit", async (e) => {
     e.preventDefault();
     const typed = pw.value.trim();
-    if (!typed) return;
-    const btn = document.getElementById("edgo");
+    if (!typed || btn.disabled) return;
     btn.disabled = true; err.classList.add("hide");
     // Listeners that were refused do not come back: start clean after signing in again.
     const restart = started;
-    try { await voterSignIn(typed); if (restart) location.reload(); }
-    catch (ex) {
-      btn.disabled = false;
-      const msg = escapeHtml(signInErrorText(ex, "That's not the ED password."));
-      err.innerHTML = icon("alert", 18) + `<span>${msg}</span>`;
-      err.classList.remove("hide"); pw.select();
+    const msg = await gate.attempt(typed, voterSignIn, ED_WORDS);
+    if (msg === null) {
+      // The report of earlier failures goes first (at most 3 s), or the reload would drop it.
+      if (restart) { try { await withTimeout(gate.flush(), 3000); } catch (x) { gate.release(); /* sent after the reload */ } location.reload(); }
+      return;
     }
+    say(msg); holdButton(btn, gate, "Continue"); pw.select();
   });
 }
 

@@ -102,6 +102,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   always get `aria-label` and `title`) and `wireMenus` (`<details class="menu">` drop-downs).
   In the page, `data-icon` and `<span data-info>` are filled in by `admin.js`.
   `js/util.js` → helpers shared by both pages (and the line icons).
+- `js/signin-guard.js` → every password screen's sign-in (voting-17): holds a device back
+  after wrong tries (one shared account: a room's wrong passwords make Google pause
+  sign-in for everyone, as on 2026-12-11), and keeps the device's failed sign-ins (time,
+  page, code; never a password) to send to `signins` once it is signed in. Console:
+  Settings, "Sign-in problems".
 - `js/xlsx.js` → dependency-free .xlsx writer behind the console's Export menu
   (identical copy in the hiring tool; keep the two the same).
 - `firestore.rules` (locked-down, auth-gated). To roll back a bad publish, republish the
@@ -142,6 +147,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Re-open needs a reason** and a saved result first: the result moves to
   `priorResults`, the frozen categories go into the change log. Ballots of a closed
   motion are locked (no Remove), and a motion is deleted only from the Trash.
+- **Sign-in problem reports (`signins/`)**: written only by a signed-in ED or Admin device
+  about its own earlier failures (`at`, `acct`, `lines`, `device`; bounded plain text);
+  Admin reads; nobody edits or deletes. A claim, like a ballot (HONEST LIMITS).
 - **Change log (`log/`)**: open, close, catch-up, re-open and permanent delete write an
   entry in the same batch or transaction. Admin only; never edited.
 - **Phones read two small documents, and no ballot but their own while it is open**

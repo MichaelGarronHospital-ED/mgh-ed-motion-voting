@@ -9,8 +9,8 @@
   <meta name="color-scheme" content="light dark" />
   <title>Motion Voting · Admin</title>
   <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/ed-ui.css?v=voting-16" />
-  <link rel="stylesheet" href="css/styles.css?v=voting-16" />
+  <link rel="stylesheet" href="css/ed-ui.css?v=voting-17" />
+  <link rel="stylesheet" href="css/styles.css?v=voting-17" />
 </head>
 <body>
   <main>
@@ -279,6 +279,12 @@
           <div><button type="submit" id="settings-save" class="ed-btn ed-btn-filled">Save voting rules</button></div>
         </form>
       </div>
+      <div class="card stack" id="signins-card">
+        <div class="card-head"><h2>Sign-in problems</h2>
+          <span data-info="Failed sign-ins that phones and laptops noted, sent once they could sign in: when, which page, and Google's reason. A device that never got in sends nothing. Never a password or a name." data-about="sign-in problems"></span></div>
+        <div><button type="button" id="signins-load" class="ed-btn ed-btn-tinted btn-sm">Show the latest 30</button></div>
+        <ul id="signins-list" class="plain-list history-list"></ul>
+      </div>
       <div class="card stack" id="history-card">
         <div class="card-head"><h2>Change history</h2>
           <span data-info="Every open, close, re-open, re-vote, archive, trash and permanent delete, with its reason. Kept for at least 7 years." data-about="the change history"></span></div>
@@ -305,6 +311,6 @@
   </div>
 
   <div id="toast" class="toast ed-toast hide" role="status" aria-live="polite"></div>
-  <script type="module" src="js/admin.js?v=voting-16"></script>
+  <script type="module" src="js/admin.js?v=voting-17"></script>
 </body>
 </html>
