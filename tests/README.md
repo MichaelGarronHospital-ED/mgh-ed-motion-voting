@@ -103,6 +103,21 @@ MV_BASE_URL=https://michaelgarronhospital-ed.github.io/mgh-ed-motion-voting \
   ~/.venvs/mgh-ed-tools/bin/python -m unittest discover -s tests -p "test_smoke.py" -v
 ```
 
+## Sign-in stress test (`sim/`)
+
+`cd sim && node stress.mjs` (Node 22, nothing to install, about a minute): 70 people
+sign in at a meeting, many with the wrong password (an old saved one the phone fills
+in, typos, guesses, and up to five people hammering wrong guesses from a browser that
+refuses storage, which skips every wait). It runs the REAL `js/signin-guard.js` and
+`js/db.js` sign-in, one fresh copy per page load, each phone with its own localStorage,
+against a simulated Google that pauses an account after too many wrong passwords
+("measured": 10 within 10 minutes pauses it 4 minutes, as on 2026-12-11 and 12; "harsh":
+5 within an hour pauses it 10, a guess at worse). Time is simulated. It also runs the page
+as it was before voting-17 (one account, no guard) for comparison. `--check` (in CI)
+fails if anyone with the right password stays locked out under the measured rules.
+Google's real limits are not published: this shows how the page behaves under each
+guess, not what Google will do.
+
 ## Scope: what these do NOT cover
 
 - **`../firestore.rules`.** These tests stub Firestore, so they say nothing

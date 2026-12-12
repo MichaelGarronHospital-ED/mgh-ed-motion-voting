@@ -10,13 +10,13 @@ import {
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-18";
-import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-18";
+import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-19";
+import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-19";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
-} from "./count.js?v=voting-18";
-import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-18";
-import { agendaOrder, agendaNumbers } from "./count.js?v=voting-18";
+} from "./count.js?v=voting-19";
+import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-19";
+import { agendaOrder, agendaNumbers } from "./count.js?v=voting-19";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -1383,6 +1383,6 @@ export function weightForVote(v, poll) {
 export function tally(votes, poll) {
   return tallyVotes(votes, (v) => weightForVote(v, poll));
 }
-export * from "./count.js?v=voting-18";
+export * from "./count.js?v=voting-19";
 
 export { serverTimestamp, copyRule };

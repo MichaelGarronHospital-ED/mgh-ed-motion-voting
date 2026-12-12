@@ -106,7 +106,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   after wrong tries (one shared account: a room's wrong passwords make Google pause
   sign-in for everyone, as on 2026-12-11), and keeps the device's failed sign-ins (time,
   page, code; never a password) to send to `signins` once it is signed in. Console:
-  Settings, "Sign-in problems".
+  Settings, "Sign-in problems". Since voting-19 a saved password the browser filled in
+  (`watchFilled`) goes to Google once; refused, no filled-in password is sent from that
+  device until it signs in (typed by hand still goes). Saved passwords cannot be blocked:
+  browsers ignore `autocomplete="off"` on password boxes.
+- `tests/sim/` → sign-in stress test: the real sign-in code, 70 simulated people, a
+  simulated Google (`node stress.mjs`; `--check` runs in CI). Run it after any change to
+  `signin-guard.js` or `voterSignIn`.
 - `js/xlsx.js` → dependency-free .xlsx writer behind the console's Export menu
   (identical copy in the hiring tool; keep the two the same).
 - `firestore.rules` (locked-down, auth-gated). To roll back a bad publish, republish the

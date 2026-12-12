@@ -3,24 +3,24 @@
 //  gate, the banners, and the close / save / open / re-open flows.
 //  Each tab lives in its own module; they share state through admin-state.js.
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-18";
+import { ORG_NAME } from "./config.js?v=voting-19";
 import {
   onPolls, onVotesFor, onRosterOverrides, onSettings, watchAuth, leaderSignIn, leaderSignOut, isLeader,
   gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-} from "./db.js?v=voting-18";
-import { toast, icon, escapeHtml } from "./util.js?v=voting-18";
-import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-18";
-import { watchVersion } from "./version.js?v=voting-18";
-import { signInGuard, holdButton, ADMIN_WORDS } from "./signin-guard.js?v=voting-18";
-import { wireMotions } from "./admin-motions.js?v=voting-18";
-import { wireResults } from "./admin-results.js?v=voting-18";
-import { wireRoster } from "./admin-roster.js?v=voting-18";
-import { wireRecords } from "./records.js?v=voting-18";
-import { wireSettings } from "./admin-settings.js?v=voting-18";
-import { wireMeeting } from "./admin-meeting.js?v=voting-18";
+} from "./db.js?v=voting-19";
+import { toast, icon, escapeHtml } from "./util.js?v=voting-19";
+import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-19";
+import { watchVersion } from "./version.js?v=voting-19";
+import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-19";
+import { wireMotions } from "./admin-motions.js?v=voting-19";
+import { wireResults } from "./admin-results.js?v=voting-19";
+import { wireRoster } from "./admin-roster.js?v=voting-19";
+import { wireRecords } from "./records.js?v=voting-19";
+import { wireSettings } from "./admin-settings.js?v=voting-19";
+import { wireMeeting } from "./admin-meeting.js?v=voting-19";
 
 document.title = ORG_NAME + " · Admin";
 // The code loaded: the "Starting..." line (there in case a browser mixes old
@@ -50,6 +50,7 @@ $("gate-fields").disabled = false;
 // the console opens only on a real sign-in, so writes are always authorised.
 // Fewer wrong passwords reach Google (signin-guard.js): its own count, the Admin account's.
 const gate = signInGuard("leader", "admin");
+const passFilled = watchFilled($("pass"));   // a saved password the browser filled in
 function sayGate(msg) {
   const err = $("gate-err");
   err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`;
@@ -59,7 +60,7 @@ async function tryEnter() {
   const typed = $("pass").value.trim(), err = $("gate-err");   // passwords never start or end with a space
   if (!typed || $("enter").disabled) return;
   $("enter").disabled = true; err.classList.add("hide");
-  const msg = await gate.attempt(typed, leaderSignIn, ADMIN_WORDS);
+  const msg = await gate.attempt(typed, leaderSignIn, ADMIN_WORDS, { filled: passFilled() });
   if (msg === null) { $("enter").disabled = false; unlock(); return; }
   sayGate(msg); holdButton($("enter"), gate, "Continue");
 }

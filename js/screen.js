@@ -9,15 +9,15 @@
 //  Listens to config/live (the board), config/screen (the console's controls),
 //  config/roster (who is eligible) and the open motion's ballots (turnout).
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-18";
+import { ORG_NAME } from "./config.js?v=voting-19";
 import {
   watchMember, voterSignIn, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
   isLeader,
-} from "./db.js?v=voting-18";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-18";
-import { watchVersion } from "./version.js?v=voting-18";
-import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-18";
+} from "./db.js?v=voting-19";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-19";
+import { watchVersion } from "./version.js?v=voting-19";
+import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-19";
 
 const gate = signInGuard("ed", "screen");   // fewer wrong passwords reach Google (signin-guard.js)
 
@@ -245,6 +245,7 @@ function wireGate() {
   const f = document.getElementById("edgate"), pw = document.getElementById("edpw"), err = document.getElementById("ederr");
   const btn = document.getElementById("edgo");
   const say = (msg) => { err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`; err.classList.remove("hide"); };
+  const filled = watchFilled(pw);   // a saved password the phone filled in (signin-guard.js)
   // A wait from an earlier try (a reload, or the voting page on this device) still holds.
   const waiting = gate.pending(ED_WORDS);
   if (waiting) { say(waiting); holdButton(btn, gate, "Continue"); }
@@ -255,7 +256,7 @@ function wireGate() {
     btn.disabled = true; err.classList.add("hide");
     // Listeners that were refused do not come back: start clean after signing in again.
     const restart = started;
-    const msg = await gate.attempt(typed, voterSignIn, ED_WORDS);
+    const msg = await gate.attempt(typed, voterSignIn, ED_WORDS, { filled: filled() });
     if (msg === null) {
       // The report of earlier failures goes first (at most 3 s), or the reload would drop it.
       if (restart) { try { await withTimeout(gate.flush(), 3000); } catch (x) { gate.release(); /* sent after the reload */ } location.reload(); }

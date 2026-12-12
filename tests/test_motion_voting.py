@@ -1003,6 +1003,76 @@ class TestSignIn(Base):
         self.assertEqual(len(self.page.evaluate("window.__signIns")), 2)
         self.assertNotEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "9")
 
+    def _phone_fills(self, box, password):
+        # What a browser does with a saved password: sets the box and sends an
+        # input event with no inputType (Playwright's fill() reads as typed).
+        self.page.evaluate("""([sel, pw]) => { const i = document.querySelector(sel); i.value = pw;
+            i.dispatchEvent(new Event('input', { bubbles: true })); }""", [box, password])
+
+    def _ed_try_filled(self, password):
+        n = self.page.evaluate("window.__signIns.length")
+        self._phone_fills("#edpw", password)
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#ederr:not(.hide)")
+        return self.page.evaluate("window.__signIns.length") - n
+
+    def test_a_saved_password_the_phone_fills_in_goes_once_then_must_be_typed(self):
+        # voting-19: the stress test (tests/sim) showed old saved passwords were half of a
+        # room's wrong tries the day after a password change.
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try_filled("old-one"), 1)
+        self.assertIn("Your phone filled it in: it may be an old saved password.", self.page.inner_text("#ederr"))
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        # Tapping Continue again, or reloading (the phone fills it in again), sends nothing.
+        self.assertEqual(self._ed_try_filled("old-one"), 0)
+        self.assertIn("Your phone filled in a saved password, and it was refused before", self.page.inner_text("#ederr"))
+        self.page.reload()
+        self.page.wait_for_selector("#edpw")
+        self.assertEqual(self._ed_try_filled("another-saved-one"), 0)
+        # Nothing about the password is kept: only when.
+        self.assertNotIn("old-one", self.page.evaluate("JSON.stringify(localStorage)"))
+        # Typed by hand, it goes (the same wrong password included: the page that
+        # refused it was reloaded), and a sign-in ends the rule.
+        self.assertEqual(self._ed_try("old-one"), 1)
+        self._end_wait()
+        self.page.evaluate("window.__authReject = false")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.assertNotIn('"filled"', self.page.evaluate("localStorage.getItem('mv_signin_ed')") or "")
+
+    def test_typing_over_a_filled_in_password_counts_as_typed(self):
+        self.page.add_init_script("window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try_filled("old-one"), 1)
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        n = self.page.evaluate("window.__signIns.length")
+        self._phone_fills("#edpw", "old-one")
+        self.page.press("#edpw", "End")
+        self.page.keyboard.type("x")          # one key typed: no longer the saved password
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#ederr:not(.hide)")
+        self.assertEqual(self.page.evaluate("window.__signIns.length") - n, 1)
+
+    def test_a_right_saved_password_filled_in_signs_in(self):
+        self.page.goto(f"{self.base}/index.html")
+        self._phone_fills("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+
+    def test_the_admin_console_sends_a_refused_saved_password_once(self):
+        self.page.add_init_script("window.__authReject = true;")
+        h.load_admin(self.page, self.base)
+        for sent in (1, 0):
+            n = self.page.evaluate("window.__signIns.length")
+            self.page.wait_for_selector("#enter:not([disabled])")
+            self._phone_fills("#pass", "old-admin")
+            self.page.click("#enter")
+            self.page.wait_for_selector("#gate-err:not(.hide)")
+            self.assertEqual(self.page.evaluate("window.__signIns.length") - n, sent)
+        self.assertIn("type the Admin password by hand", self.page.inner_text("#gate-err"))
+
     def test_when_three_accounts_are_paused_the_device_waits(self):
         everyone = [self._email(k) for k in range(20)]
         self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '2'); window.__paused = {everyone!r};")
