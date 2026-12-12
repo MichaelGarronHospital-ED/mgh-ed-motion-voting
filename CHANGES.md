@@ -4,6 +4,25 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Spare ED accounts picked at random; projector keeps what is typed (voting-18, Dec 2026)
+
+Page only: rules unchanged. From an independent review of voting-17 (2026-12-12).
+
+- **Spare accounts at random.** When a device's ED account is paused, `voterSignIn` now
+  tries two others picked at random, not the next two in the list. Always using k+1 and
+  k+2 piled one device's tries onto the same neighbours (a persistent wrong-typer could
+  pause three in a row and lock out about 1 phone in 20) and gave k+1 twice its share of
+  phones.
+- **Paused accounts are left alone.** A device remembers for 5 minutes which accounts
+  answered "paused" (`mv_ed_paused`) and skips them; each extra try can make a pause longer.
+  A switched-off account (`auth/user-disabled`) is handed over the same way.
+- **After a wrong password, the next try goes to another account** picked at random. One
+  person's wrong tries spread thinly over the twenty, and an account that somehow lost the
+  ED password costs that device one try, not every try.
+- **Projector:** signed out, its password screen is no longer redrawn every second while
+  a timer runs (it emptied the box and lost the message).
+- Wording: "many wrong tries pause sign-in" (no longer "for everyone").
+
 ## One person's wrong passwords no longer lock out the room (voting-17, Dec 2026)
 
 Accounts first (`add-ed-accounts.py` in the workspace), then the rules, then the page: the

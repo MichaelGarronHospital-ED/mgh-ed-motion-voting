@@ -10,13 +10,13 @@ import {
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-17";
-import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-17";
+import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-18";
+import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-18";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
-} from "./count.js?v=voting-17";
-import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-17";
-import { agendaOrder, agendaNumbers } from "./count.js?v=voting-17";
+} from "./count.js?v=voting-18";
+import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-18";
+import { agendaOrder, agendaNumbers } from "./count.js?v=voting-18";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -65,32 +65,59 @@ async function signInAs(a, password) {
 }
 // The ED password: this device's own one of the twenty ED accounts (config.js
 // ED_ACCOUNTS), picked at random once and kept. If Google has paused it
-// (auth/too-many-requests: someone else's wrong passwords), up to two others are
-// tried with the same password; one that works becomes this device's account. A
+// (auth/too-many-requests: someone's wrong passwords) or it is switched off, up to
+// two others, picked at random, are tried with the same password; one that works
+// becomes this device's account. A device remembers for 5 minutes which accounts
+// answered "paused" and skips them (each extra try can make a pause longer). A
 // wrong password is answered by the first account that is not paused, so it is
-// still reported as wrong (and counted once, on that account).
-const SLOT_KEY = "mv_ed_slot";
+// still reported as wrong, and the next try goes to another account picked at
+// random: one person's wrong tries spread thinly over the twenty instead of piling
+// up on one (review 2026-12-12), and an account that somehow lost the ED password
+// costs one try, not every try.
+const SLOT_KEY = "mv_ed_slot", PAUSED_KEY = "mv_ed_paused", PAUSED_MS = 5 * 60 * 1000;
 export function edSlot() {
   let k = NaN;
   try { k = Number.parseInt(localStorage.getItem(SLOT_KEY), 10); } catch (e) { /* private mode */ }
   if (Number.isInteger(k) && k >= 0 && k < ED_ACCOUNTS.length) return k;
   k = Math.floor(Math.random() * ED_ACCOUNTS.length);
-  try { localStorage.setItem(SLOT_KEY, String(k)); } catch (e) { /* private mode: a new pick each time */ }
+  setSlot(k);
   return k;
 }
+function setSlot(k) { try { localStorage.setItem(SLOT_KEY, String(k)); } catch (e) { /* private mode: a new pick each time */ } }
+// account index -> until when this device leaves it alone
+function pausedAccounts(now) {
+  let m = {};
+  try { m = JSON.parse(localStorage.getItem(PAUSED_KEY) || "{}") || {}; } catch (e) { /* private mode or junk */ }
+  const out = {};
+  for (const [k, t] of Object.entries(m)) { const u = Number(t); if (u > now && u - now <= PAUSED_MS) out[k] = u; }
+  return out;
+}
+function savePaused(m) { try { localStorage.setItem(PAUSED_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ } }
+function shuffled(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
 const ED_TRIES = 3;
+const accountTrouble = (c) => c.includes("too-many-requests") || c.includes("user-disabled") || c.includes("user-not-found");
 export async function voterSignIn(password) {
-  const first = edSlot(), n = ED_ACCOUNTS.length;
+  const n = ED_ACCOUNTS.length, paused = pausedAccounts(Date.now()), first = edSlot();
+  const others = shuffled([...Array(n).keys()].filter((k) => k !== first && !paused[k]));
+  const order = (paused[first] ? others : [first, ...others]).slice(0, ED_TRIES);
+  if (!order.length) order.push(first);          // all known paused: ask once, Google answers
   let last;
-  for (let i = 0; i < Math.min(ED_TRIES, n); i++) {
-    const k = (first + i) % n;
+  for (const k of order) {
     try {
       const cred = await signInAs(ED_ACCOUNTS[k], password);
-      if (k !== first) { try { localStorage.setItem(SLOT_KEY, String(k)); } catch (e) { /* private mode */ } }
+      if (k !== first) setSlot(k);
       return cred;
     } catch (e) {
       last = e;
-      if (!String((e && e.code) || "").includes("too-many-requests")) throw e;
+      if (accountTrouble(String((e && e.code) || ""))) { paused[k] = Date.now() + PAUSED_MS; savePaused(paused); continue; }
+      if (isWrongPassword(e)) {                   // the next try goes to another account
+        const next = shuffled([...Array(n).keys()].filter((j) => j !== k && !paused[j]))[0];
+        if (next !== undefined) setSlot(next);
+      }
+      throw e;
     }
   }
   throw last;
@@ -110,8 +137,8 @@ export function signInErrorText(e, wrong) {
   if (isWrongPassword(e)) return wrong;
   const c = String((e && e.code) || "");
   const code = c ? ` (${c})` : "";
-  // voting-17: the pause can come from the whole room (one shared account), and every
-  // extra try can make it longer; signin-guard.js holds this device back 5 minutes.
+  // voting-17: three ED accounts answered "paused" (or the Admin account did), and every
+  // extra try can make a pause longer; signin-guard.js holds this device back 5 minutes.
   if (c.includes("too-many-requests"))
     return "Sign-in is paused after too many wrong passwords. Every extra try can make the pause longer, so this device waits 5 minutes. Then type the password once, by hand. At a meeting, tell the chair." + code;
   if (c.includes("network-request-failed") || c.includes("timeout"))
@@ -1343,6 +1370,6 @@ export function weightForVote(v, poll) {
 export function tally(votes, poll) {
   return tallyVotes(votes, (v) => weightForVote(v, poll));
 }
-export * from "./count.js?v=voting-17";
+export * from "./count.js?v=voting-18";
 
 export { serverTimestamp, copyRule };

@@ -658,7 +658,7 @@ class TestSignIn(Base):
         self.page.wait_for_selector("#edgo:not([disabled])")
         self.assertEqual(self._ed_try("two"), 1)
         self.assertIn("Check it with the chair", self.page.inner_text("#ederr"))
-        self.assertIn("pause sign-in for everyone", self.page.inner_text("#ederr"))
+        self.assertIn("many wrong tries pause sign-in.", self.page.inner_text("#ederr"))
         self.assertTrue(self.page.is_disabled("#edgo"))
         self.assertRegex(self.page.inner_text("#edgo"), r"^Wait [1-5] s$")
         # Enter in the field while waiting sends nothing.
@@ -887,29 +887,71 @@ class TestSignIn(Base):
         self.page.goto(f"{self.base}/index.html")
         self.page.wait_for_selector("#edpw")
 
-    def test_a_paused_ed_account_hands_over_to_the_next_one(self):
-        # Someone else's wrong passwords paused this device's account: the right
-        # password still gets in, through the next account, which the device then keeps.
+    def _email(self, k):
+        return "ed@mgh-ed-voting.invalid" if k == 0 else f"ed-{k}@mgh-ed-voting.invalid"
+
+    def test_a_paused_ed_account_hands_over_to_another_at_random(self):
+        # Someone's wrong passwords paused this device's account: the right password
+        # still gets in, through another account picked at random, which the device keeps.
         self.page.add_init_script("localStorage.setItem('mv_ed_slot', '4'); window.__paused = ['ed-4@mgh-ed-voting.invalid'];")
         self.page.goto(f"{self.base}/index.html")
         self.page.fill("#edpw", "right-one")
         self.page.click("#edgo")
         self.page.wait_for_selector("#search, #app .tabs")
-        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-4@mgh-ed-voting.invalid", "ed-5@mgh-ed-voting.invalid"])
-        self.assertEqual(self.page.evaluate("window.__auth.current().uid"), "ed-pool-5")
-        self.assertEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "5")
+        tried = self.page.evaluate("window.__signIns")
+        self.assertEqual(len(tried), 2)
+        self.assertEqual(tried[0], "ed-4@mgh-ed-voting.invalid")
+        slot = int(self.page.evaluate("localStorage.getItem('mv_ed_slot')"))
+        self.assertNotEqual(slot, 4)
+        self.assertEqual(tried[1], self._email(slot))
 
-    def test_a_wrong_password_on_a_paused_account_is_still_called_wrong(self):
-        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '19'); window.__paused = ['ed-19@mgh-ed-voting.invalid']; window.__authReject = true;")
+    def test_the_spare_accounts_are_picked_at_random_not_the_next_ones(self):
+        # Review 2026-12-12: always handing over to k+1 and k+2 piled one device's tries onto them.
+        seen = set()
+        for _ in range(12):
+            pg = self.browser.new_page()
+            h.wire(pg, self.errors)
+            pg.add_init_script("localStorage.setItem('mv_ed_slot', '4'); window.__paused = ['ed-4@mgh-ed-voting.invalid'];")
+            pg.goto(f"{self.base}/index.html")
+            pg.fill("#edpw", "right-one")
+            pg.click("#edgo")
+            pg.wait_for_selector("#search, #app .tabs")
+            seen.add(pg.evaluate("window.__signIns[1]"))
+            pg.close()
+        self.assertGreater(len(seen), 2, seen)
+
+    def test_a_device_skips_an_account_it_knows_is_paused(self):
+        # Each extra try can make a pause longer: the next try leaves the paused account alone.
+        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '4'); window.__paused = ['ed-4@mgh-ed-voting.invalid']; window.__authReject = true;")
         self.page.goto(f"{self.base}/index.html")
-        self.assertEqual(self._ed_try("nope"), 2)    # the paused one, then ed@ (after ed-19 comes the first)
-        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-19@mgh-ed-voting.invalid", "ed@mgh-ed-voting.invalid"])
+        self.assertEqual(self._ed_try("nope"), 2)      # the paused one, then one that says "wrong"
         self.assertEqual(self.page.inner_text("#ederr"), "That's not the ED password.")
-        self.assertEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "19")   # kept: nothing worked
+        self.page.evaluate("window.__signIns = []")
+        self.assertEqual(self._ed_try("nope-2"), 1)    # one account, never the paused one again
+        self.assertNotIn("ed-4@mgh-ed-voting.invalid", self.page.evaluate("window.__signIns"))
+        self.assertIn('"4"', self.page.evaluate("localStorage.getItem('mv_ed_paused')"))
+
+    def test_after_a_wrong_password_the_next_try_goes_to_another_account(self):
+        # One person's wrong tries spread over the twenty instead of piling up on one,
+        # and an account that somehow lost the ED password costs one try, not every try.
+        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '7'); window.__authReject = true;")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("nope"), 1)
+        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-7@mgh-ed-voting.invalid"])
+        self.assertNotEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "7")
+
+    def test_a_switched_off_account_hands_over_too(self):
+        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '9'); window.__disabled = ['ed-9@mgh-ed-voting.invalid'];")
+        self.page.goto(f"{self.base}/index.html")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.assertEqual(len(self.page.evaluate("window.__signIns")), 2)
+        self.assertNotEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "9")
 
     def test_when_three_accounts_are_paused_the_device_waits(self):
-        paused = ["ed-2@mgh-ed-voting.invalid", "ed-3@mgh-ed-voting.invalid", "ed-4@mgh-ed-voting.invalid"]
-        self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '2'); window.__paused = {paused!r};")
+        everyone = [self._email(k) for k in range(20)]
+        self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '2'); window.__paused = {everyone!r};")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try("right-one"), 3)   # no more than three accounts per try
         self.assertIn("(auth/too-many-requests)", self.page.inner_text("#ederr"))

@@ -5,10 +5,10 @@
 import {
   getLogPage, setLogName, classify, rulesNeedUpdate, DB_UPDATE_MSG, currentSettings, saveSettings, DEFAULT_RULE,
   keepYears, purgeOldHistory, getSignInReports, tsMillis,
-} from "./db.js?v=voting-17";
-import { escapeHtml, toast } from "./util.js?v=voting-17";
-import { $, R } from "./admin-state.js?v=voting-17";
-import { logLine } from "./admin-results.js?v=voting-17";
+} from "./db.js?v=voting-18";
+import { escapeHtml, toast } from "./util.js?v=voting-18";
+import { $, R } from "./admin-state.js?v=voting-18";
+import { logLine } from "./admin-results.js?v=voting-18";
 
 const NAME_KEY = "mv_log_name", ASKED_KEY = "mv_log_name_asked";
 const store = {

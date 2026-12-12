@@ -9,15 +9,15 @@
 //  Listens to config/live (the board), config/screen (the console's controls),
 //  config/roster (who is eligible) and the open motion's ballots (turnout).
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-17";
+import { ORG_NAME } from "./config.js?v=voting-18";
 import {
   watchMember, voterSignIn, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
   isLeader,
-} from "./db.js?v=voting-17";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-17";
-import { watchVersion } from "./version.js?v=voting-17";
-import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-17";
+} from "./db.js?v=voting-18";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-18";
+import { watchVersion } from "./version.js?v=voting-18";
+import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-18";
 
 const gate = signInGuard("ed", "screen");   // fewer wrong passwords reach Google (signin-guard.js)
 
@@ -106,9 +106,17 @@ function failed(e) {
 }
 
 // ---- render ------------------------------------------------------------------
+let gateShown = null;   // the password screen on show, if any
 function render() {
   if (!authKnown) { root.innerHTML = ""; return; }
-  if (!member) { root.innerHTML = gateHTML(); wireGate(); return; }
+  // Drawn once: the timer redraws every second, and redrawing the password screen
+  // would empty the box and lose its message (review 2026-12-12).
+  if (!member) {
+    const g = gateHTML();
+    if (g !== gateShown || !document.getElementById("edgate")) { root.innerHTML = g; wireGate(); gateShown = g; }
+    return;
+  }
+  gateShown = null;
   const note = (offline || slow ? `<p class="screen-note" role="status">${icon("alert", 18)}No connection. May be out of date.</p>` : "")
     + (newer ? `<p class="screen-note" role="status">${icon("alert", 18)}A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" id="screen-reload">Reload</button> If this keeps showing, wait 10 minutes and reload.</p>` : "");
   if (board === undefined) { root.innerHTML = `${note}<p class="screen-wait">Connecting...</p>`; return; }

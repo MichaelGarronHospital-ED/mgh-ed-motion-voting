@@ -1,11 +1,12 @@
 // ============================================================================
 //  SIGN-IN GUARD (voting-17): fewer wrong passwords reach Google.
 //
-//  Every phone signs in to ONE shared account (the ED password), so the wrong
-//  passwords of a whole room add up on that one account. On 2026-12-11, about
-//  120 refused sign-ins in 45 minutes made Google pause sign-in
-//  (auth/too-many-requests); after that even the right password was refused,
-//  for everyone not already signed in. This keeps each device from adding to it:
+//  Google pauses sign-in on an account after many wrong passwords
+//  (auth/too-many-requests); then even the right password is refused. On
+//  2026-12-11 every phone used ONE shared ED account, about 120 refused sign-ins
+//  in 45 minutes paused it, and everyone not already signed in was locked out.
+//  Since voting-17 the ED password opens twenty accounts (db.js voterSignIn);
+//  this keeps each device from adding wrong tries to any of them:
 //  - a password Google refused as wrong is not sent again from the same page
 //    (Safari offers to save a password before it knows it was wrong, then fills
 //    it in again);
@@ -22,7 +23,7 @@
 //  it and a reload does not skip a wait. Refused passwords are kept only in
 //  memory, for the page that tried them, and only for 5 minutes.
 // ============================================================================
-import { isWrongPassword, signInErrorText, sendSignInReport } from "./db.js?v=voting-17";
+import { isWrongPassword, signInErrorText, sendSignInReport } from "./db.js?v=voting-18";
 
 const WAIT_S = [0, 0, 5, 15, 60];   // seconds to wait after the nth wrong try in a row
 const PAUSE_MS = 5 * 60 * 1000;     // after auth/too-many-requests
@@ -139,7 +140,7 @@ export function signInGuard(acct, page, now = () => Date.now()) {
   }
 }
 function wrongText(words, n) {
-  return n >= 2 ? `${words.wrong} ${words.ask} before trying again: many wrong tries pause sign-in for everyone.` : words.wrong;
+  return n >= 2 ? `${words.wrong} ${words.ask} before trying again: many wrong tries pause sign-in.` : words.wrong;
 }
 
 // Shows a wait on the button ("Wait 12 s") and gives the button back when it ends.

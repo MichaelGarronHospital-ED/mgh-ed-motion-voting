@@ -122,7 +122,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `voting_ed_pool` and the dashboard's `passwords/config.js`; `tests/test_accounts.py`
   checks the voting copies). Google pauses an account after about 10 wrong passwords, per
   account; twenty accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
-  locking out the room. Every one must have the ED password: change it only on the
+  locking out the room. A device keeps one account (`mv_ed_slot`); if it is paused or switched
+  off it tries two others at random and skips, for 5 minutes, any that answered paused
+  (`mv_ed_paused`); after a wrong password its next try goes to another account at random. Every one must have the ED password: change it only on the
   passwords page or with `set-passwords.py` (both set all twenty); `add-ed-accounts.py` makes
   or repairs the nineteen. Never delete one.
 - **A role is known by uid, never by email.** Rules (`isAccount`) and pages (`isMember`,

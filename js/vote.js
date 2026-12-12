@@ -5,16 +5,16 @@
 //  A phone never listens to ballots: "You voted ..." comes from this phone's
 //  own record of what it sent.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-17";
-import { ORG_NAME } from "./config.js?v=voting-17";
+import { slugify } from "./roster.js?v=voting-18";
+import { ORG_NAME } from "./config.js?v=voting-18";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader,
-} from "./db.js?v=voting-17";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-17";
-import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-17";
+} from "./db.js?v=voting-18";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-18";
+import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-18";
 
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
 
