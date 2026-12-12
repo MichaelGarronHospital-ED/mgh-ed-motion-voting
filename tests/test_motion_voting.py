@@ -594,6 +594,37 @@ class TestSignIn(Base):
         self.assertEqual(self.page.inner_text("#gate-err"), "Incorrect password.")
         self.assertTrue(self.page.evaluate("document.getElementById('console').classList.contains('hide')"))
 
+    def test_sign_in_failures_say_what_went_wrong(self):
+        # voting-16: a failure that is not a wrong password used to say "Check your
+        # connection" whatever it was. Now each page names the cause and shows the code,
+        # so a phone's screenshot tells ED leadership which failure it was.
+        cases = [
+            ("auth/too-many-requests", "Too many tries"),
+            ("auth/network-request-failed", "Couldn't reach the sign-in service"),
+            ("auth/user-disabled", "switched off"),
+            ("auth/internal-error", "send ED leadership a screenshot"),
+        ]
+        for code, words in cases:
+            for page, field, button, err in [("index.html", "#edpw", "#edgo", "#ederr"),
+                                             ("screen.html", "#edpw", "#edgo", "#ederr")]:
+                with self.subTest(code=code, page=page):
+                    self.page.add_init_script(f"window.__authErrorCode = {code!r};")
+                    self.page.goto(f"{self.base}/{page}")
+                    self.page.fill(field, "secret1")
+                    self.page.click(button)
+                    self.page.wait_for_selector(f"{err}:not(.hide)")
+                    text = self.page.inner_text(err)
+                    self.assertIn(words, text)
+                    self.assertIn(f"({code})", text)
+                    self.assertNotIn("not the ED password", text)
+        h.load_admin(self.page, self.base)
+        self.page.evaluate("window.__authErrorCode = 'auth/too-many-requests'")
+        self.page.fill("#pass", "secret2")
+        self.page.click("#enter")
+        self.page.wait_for_selector("#gate-err:not(.hide)")
+        self.assertIn("Too many tries", self.page.inner_text("#gate-err"))
+        self.assertIn("(auth/too-many-requests)", self.page.inner_text("#gate-err"))
+
     def test_password_screens_ignore_stray_spaces_and_name_the_password(self):
         # Safari files saved passwords by username; a fixed one per password stops it
         # filling the wrong saved password (all ED tools share one web address).

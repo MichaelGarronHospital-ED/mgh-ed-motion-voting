@@ -10,13 +10,13 @@ import {
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, ED_EMAIL_NEW, LEADER_UID, ED_UID } from "./config.js?v=voting-15";
-import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-15";
+import { firebaseConfig, LEADER_EMAIL_NEW, ED_EMAIL_NEW, LEADER_UID, ED_UID } from "./config.js?v=voting-16";
+import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-16";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
-} from "./count.js?v=voting-15";
-import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-15";
-import { agendaOrder, agendaNumbers } from "./count.js?v=voting-15";
+} from "./count.js?v=voting-16";
+import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-16";
+import { agendaOrder, agendaNumbers } from "./count.js?v=voting-16";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -72,6 +72,24 @@ export function leaderSignOut() { return signOut(auth); }
 export function isWrongPassword(e) {
   const c = (e && e.code) || "";
   return c.includes("wrong-password") || c.includes("invalid-credential") || c.includes("user-not-found") || c.includes("invalid-login");
+}
+// What to tell someone whose sign-in failed (voting-16). A wrong password gets
+// `wrong` (each page words it its own way); anything else says what went wrong
+// and what to do, and ends with Firebase's error code, so a screenshot from a
+// phone says exactly which failure it was. Plain text: the caller escapes it.
+export function signInErrorText(e, wrong) {
+  if (isWrongPassword(e)) return wrong;
+  const c = String((e && e.code) || "");
+  const code = c ? ` (${c})` : "";
+  if (c.includes("too-many-requests"))
+    return "Too many tries from this phone or network, so sign-in is paused for a while. Wait 30 minutes, then type the password once, by hand." + code;
+  if (c.includes("network-request-failed") || c.includes("timeout"))
+    return "Couldn't reach the sign-in service. Check your signal or Wi-Fi. If it keeps happening, open the link in Safari or Chrome, and turn off content blockers and iCloud Private Relay." + code;
+  if (c.includes("user-disabled"))
+    return "This sign-in is switched off. Ask ED leadership." + code;
+  if (c.includes("web-storage-unsupported") || c.includes("operation-not-supported"))
+    return "This browser won't keep the sign-in. Open the link in Safari or Chrome, not inside another app or a private window." + code;
+  return "Couldn't sign in. Try again in a minute; if it still fails, send ED leadership a screenshot of this message." + code;
 }
 
 // References are made when used (not once at load), so the rules tests can
@@ -1278,6 +1296,6 @@ export function weightForVote(v, poll) {
 export function tally(votes, poll) {
   return tallyVotes(votes, (v) => weightForVote(v, poll));
 }
-export * from "./count.js?v=voting-15";
+export * from "./count.js?v=voting-16";
 
 export { serverTimestamp, copyRule };

@@ -4,6 +4,25 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Clearer sign-in errors (voting-16, Dec 2026)
+
+Page only; the rules do not change.
+
+- **Why:** a phone on LTE could not sign in and showed "Couldn't sign in. Check your
+  connection and try again." That message covered every failure except a wrong password,
+  including Firebase pausing sign-in after too many tries (a whole carrier or hospital
+  network can share one address), so nobody could tell what had gone wrong.
+- **Now** `signInErrorText` (db.js) names the cause and what to do, and ends with
+  Firebase's error code, for example "(auth/too-many-requests)", so a screenshot says
+  which failure it was: too many tries (wait 30 minutes, type it once), can't reach the
+  sign-in service (signal, open in Safari or Chrome, content blockers, iCloud Private
+  Relay), sign-in switched off, browser won't keep the sign-in, or anything else (try
+  again, send a screenshot). A wrong password reads as before.
+- On the voting page, the projector and the Admin console. `isWrongPassword` is still
+  exported (the live release imports it).
+
+---
+
 ## Log out (voting-15, Oct 2026)
 
 The ED tools' Log out standard (2026-10-19). Page only; the rules do not change.
