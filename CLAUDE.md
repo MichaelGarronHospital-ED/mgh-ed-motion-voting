@@ -77,7 +77,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the password under it). Keep "ED leadership" where it means the people. Don't rename
   the code names: a stored value or a cached page may still use them.
 - `js/config.js` → Firebase config, `LEADER_UID` + `ED_UID` (the two shared accounts, by
-  uid, the same as `firestore.rules`), `ED_ACCOUNTS` (the twenty accounts the ED password opens), `LEADER_EMAIL_NEW` + `ED_EMAIL_NEW` (used only to sign in;
+  uid, the same as `firestore.rules`), `ED_ACCOUNTS` (the forty accounts the ED password opens), `LEADER_EMAIL_NEW` + `ED_EMAIL_NEW` (used only to sign in;
   the passwords live only in Firebase Auth), `ORG_NAME`.
 - `js/roster.js` → the starting roster and GROUP1 / GROUP2 / COURTESY weight assignments.
   Changes made in the Admin console live in Firestore `config/roster` (`groups`, `added`, `removed`);
@@ -124,16 +124,19 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 
 ## Rules of the road
 
-- **The ED password opens twenty accounts** (voting-17, `js/config.js` `ED_ACCOUNTS`, the same
+- **The ED password opens forty accounts** (twenty since voting-17, forty since voting-20;
+  ed@ and ed-1@ to ed-39@, uids `ed-pool-1` to `ed-pool-39`; `js/config.js` `ED_ACCOUNTS`, the same
   list in `firestore.rules` `isEdAccount`, the workspace's `role-accounts.json`
   `voting_ed_pool` and the dashboard's `passwords/config.js`; `tests/test_accounts.py`
   checks the voting copies). Google pauses an account after about 10 wrong passwords, per
-  account; twenty accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
+  account; forty accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
   locking out the room. A device keeps one account (`mv_ed_slot`); if it is paused or switched
   off it tries two others at random and skips, for 5 minutes, any that answered paused
   (`mv_ed_paused`); after a wrong password its next try goes to another account at random, and the same password may go there once (`signin-guard.js` blocks it after two accounts refuse it). Every one must have the ED password: change it only on the
-  passwords page or with `set-passwords.py` (both set all twenty); `add-ed-accounts.py` makes
-  or repairs the nineteen. Never delete one.
+  passwords page or with `set-passwords.py` (both set all forty); `add-ed-accounts.py` makes
+  or repairs the thirty-nine. Never delete one. Adding more: the accounts must exist (the
+  script) before a page that lists them goes live; a missing account reads as a wrong
+  password. The rules may go first (a uid nobody can sign in as is harmless).
 - **A role is known by uid, never by email.** Rules (`isAccount`) and pages (`isMember`,
   `isLeader` in `js/db.js`) compare `uid` with `LEADER_UID` / `ED_UID`; emails are only for
   `signInWithEmailAndPassword`. `tests/test_accounts.py` keeps config and rules equal and

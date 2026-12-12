@@ -31,7 +31,8 @@ export const ED_UID = "CXyo7yciWpc78J1TQYRzrPpu77C3";
 export const LEADER_EMAIL_NEW = "leadership@mgh-ed-voting.invalid";
 export const ED_EMAIL_NEW = "ed@mgh-ed-voting.invalid";
 
-// The ED password opens ANY of these twenty accounts (voting-17). Google pauses an
+// The ED password opens ANY of these forty accounts (twenty since voting-17, forty
+// since voting-20). Google pauses an
 // account after about 10 wrong passwords in a row (tested 2026-12-12: per account,
 // not per network), so one shared account let a few people's wrong tries lock out
 // the whole room (2026-12-11). Each device picks one at random and keeps it; if
@@ -39,7 +40,7 @@ export const ED_EMAIL_NEW = "ed@mgh-ed-voting.invalid";
 // the original ed@ (phones signed in before this keep it). The others' uids were
 // chosen when they were made (add-ed-accounts.py), so they are known here and in
 // firestore.rules ahead of time; keep both lists identical (a test checks), and keep
-// every account's password the ED password (the passwords page changes all twenty).
+// every account's password the ED password (the passwords page changes all forty).
 export const ED_ACCOUNTS = [
   { uid: ED_UID, email: ED_EMAIL_NEW },
   { uid: "ed-pool-1", email: "ed-1@mgh-ed-voting.invalid" },
@@ -61,6 +62,26 @@ export const ED_ACCOUNTS = [
   { uid: "ed-pool-17", email: "ed-17@mgh-ed-voting.invalid" },
   { uid: "ed-pool-18", email: "ed-18@mgh-ed-voting.invalid" },
   { uid: "ed-pool-19", email: "ed-19@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-20", email: "ed-20@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-21", email: "ed-21@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-22", email: "ed-22@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-23", email: "ed-23@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-24", email: "ed-24@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-25", email: "ed-25@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-26", email: "ed-26@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-27", email: "ed-27@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-28", email: "ed-28@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-29", email: "ed-29@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-30", email: "ed-30@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-31", email: "ed-31@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-32", email: "ed-32@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-33", email: "ed-33@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-34", email: "ed-34@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-35", email: "ed-35@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-36", email: "ed-36@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-37", email: "ed-37@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-38", email: "ed-38@mgh-ed-voting.invalid" },
+  { uid: "ed-pool-39", email: "ed-39@mgh-ed-voting.invalid" },
 ];
 export const ED_UIDS = ED_ACCOUNTS.map((a) => a.uid);
 

@@ -4,6 +4,25 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Forty ED accounts (voting-20, Dec 2026)
+
+Rules and page. Alvin's decision (2026-12-12), from the voting-19 stress test.
+
+- **The ED password now opens forty accounts**: ed@ and ed-1@ to ed-39@
+  (`mgh-ed-voting.invalid`, uids `ed-pool-1` to `ed-pool-39`), up from twenty. Under the
+  harsher guess at Google's limits, twenty accounts still let someone get locked out in 5
+  of 30 simulated meetings the day after a password change (18 in 30 when everyone arrives
+  at once); forty locked nobody out in any. Nothing else changes: a device still keeps one
+  account and hands over to two others picked at random.
+- Order of release: the rules first (they accept the new uids, harmless before the
+  accounts exist), then the accounts (`add-ed-accounts.py --apply`, which sets the ED
+  password on each and proves it signs in), then this page. A page listing an account
+  that does not exist yet would tell some phones their right password is wrong.
+- The cost: an outsider guessing the ED password gets about twice as many tries a day
+  before Google pauses every account, so keep the ED password long (three or more random
+  words); and a password change now sets forty accounts (the passwords page and
+  `set-passwords.py` do it).
+
 ## A refused saved password goes once; sign-in stress test (voting-19, Dec 2026)
 
 Page only: rules unchanged.
