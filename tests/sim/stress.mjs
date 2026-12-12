@@ -6,6 +6,7 @@
 //
 //   cd tests/sim && node stress.mjs            (30 meetings per row)
 //   node stress.mjs --seeds 100 --json out.json
+//   node stress.mjs --pool 40                  (what if the ED password opened 40 accounts)
 //   node stress.mjs --check                    (fails if anyone with the right
 //                                               password stays locked out with the
 //                                               page as it is now)
@@ -20,6 +21,7 @@ const SEEDS = Number(opt("--seeds", 30));
 const CHECK = argv.includes("--check");
 const SCENARIOS = (opt("--scenarios", "normal,change,rush,change+2,change+5")).split(",");
 const GOOGLES = (opt("--google", CHECK ? "measured" : "measured,harsh")).split(",");
+if (opt("--pool", null)) process.env.SIM_POOL = opt("--pool");   // what-if: N ED accounts
 const CODES = CHECK ? ["now"] : (opt("--code", "before,now")).split(",");
 const here = fileURLToPath(new URL(".", import.meta.url));
 

@@ -1024,7 +1024,12 @@ class TestSignIn(Base):
         self.assertEqual(self._ed_try_filled("old-one"), 1)
         self.assertIn("Your phone filled it in: it may be an old saved password.", self.page.inner_text("#ederr"))
         self.page.wait_for_selector("#edgo:not([disabled])")
-        # Tapping Continue again, or reloading (the phone fills it in again), sends nothing.
+        # Once more, to the next account (the first may be the odd one out), then the
+        # rule holds: tapping Continue again, or reloading (the phone fills it in
+        # again), sends nothing.
+        self.assertEqual(self._ed_try_filled("old-one"), 1)
+        self._end_wait()
+        self.page.wait_for_selector("#edgo:not([disabled])")
         self.assertEqual(self._ed_try_filled("old-one"), 0)
         self.assertIn("Your phone filled in a saved password, and it was refused before", self.page.inner_text("#ederr"))
         self.page.reload()
@@ -1062,16 +1067,32 @@ class TestSignIn(Base):
         self.page.wait_for_selector("#search, #app .tabs")
 
     def test_the_admin_console_sends_a_refused_saved_password_once(self):
+        # One account: refused once, it is wrong. A reload in between, so the page's
+        # own "just refused" rule is not what stops the second one.
         self.page.add_init_script("window.__authReject = true;")
-        h.load_admin(self.page, self.base)
-        for sent in (1, 0):
+        for sent, filled in ((1, "old-admin"), (0, "other-saved")):
+            h.load_admin(self.page, self.base)
             n = self.page.evaluate("window.__signIns.length")
             self.page.wait_for_selector("#enter:not([disabled])")
-            self._phone_fills("#pass", "old-admin")
+            self._phone_fills("#pass", filled)
             self.page.click("#enter")
             self.page.wait_for_selector("#gate-err:not(.hide)")
             self.assertEqual(self.page.evaluate("window.__signIns.length") - n, sent)
+        self.assertIn("Your phone filled in a saved password, and it was refused before", self.page.inner_text("#gate-err"))
         self.assertIn("type the Admin password by hand", self.page.inner_text("#gate-err"))
+
+    def test_a_right_saved_password_refused_by_one_odd_account_gets_in_on_the_next_tap(self):
+        # Review of voting-19: ed-7 lost the ED password; the phone fills in the right
+        # one. The rule must not stop the second tap, which goes to another account.
+        accts = {self._email(k): ("CXyo7yciWpc78J1TQYRzrPpu77C3" if k == 0 else f"ed-pool-{k}") for k in range(20) if k != 7}
+        self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '7'); window.__accounts = {accts!r};")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try_filled("right-one"), 1)
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self._phone_fills("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.assertEqual(len(self.page.evaluate("window.__signIns")), 2)
 
     def test_when_three_accounts_are_paused_the_device_waits(self):
         everyone = [self._email(k) for k in range(20)]

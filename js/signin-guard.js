@@ -16,8 +16,9 @@
 //  - after "too many tries" it waits 5 minutes: every extra try can make the
 //    pause longer;
 //  - a password the phone filled in by itself (a saved one, often from before a
-//    password change) goes to Google once; refused, the device sends no filled-in
-//    password again until it has signed in, even after a reload, and asks for it
+//    password change) goes to Google at most twice (once to the next ED account,
+//    as above); refused, the device sends no filled-in password again until it
+//    has signed in, even after a reload, and asks for it
 //    typed by hand (voting-19; a stress test showed saved old passwords were half
 //    of a room's wrong tries the day after a change). Only the fact is kept, never
 //    the password. Typed by hand, a password goes as before.
@@ -145,7 +146,8 @@ export function signInGuard(acct, page, now = () => Date.now()) {
       const fresh = r && t - r.t >= 0 && t - r.t < FORGET_MS;
       const by = fresh ? r.by : new Set();
       by.add(e && Number.isInteger(e.edAccount) ? e.edAccount : "any");
-      refused.set(typed, { t, n: (fresh ? r.n : 0) + 1, by });   // refused twice, by any accounts: not sent again
+      const n = (fresh ? r.n : 0) + 1;
+      refused.set(typed, { t, n, by });   // refused twice, by any accounts: not sent again
       const recent = s.last && t >= s.last && t - s.last < RESET_MS;   // a clock set back starts again too
       s.wrong = (recent ? Number(s.wrong) || 0 : 0) + 1;
       s.last = t;
@@ -153,7 +155,9 @@ export function signInGuard(acct, page, now = () => Date.now()) {
       s.reason = "wrong";
       msg = wrongText(words, s.wrong);
       if (filled) {
-        s.filled = t;
+        // Refused by one ED account it may still be right (that account may be the odd
+        // one out, db.js voterSignIn): it goes once to the next before the rule starts.
+        if (n >= 2 || by.has("any")) s.filled = t;
         msg += ` Your phone filled it in: it may be an old saved password. Clear the box and type ${words.name} by hand.`;
       }
     } else {

@@ -107,8 +107,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   sign-in for everyone, as on 2026-12-11), and keeps the device's failed sign-ins (time,
   page, code; never a password) to send to `signins` once it is signed in. Console:
   Settings, "Sign-in problems". Since voting-19 a saved password the browser filled in
-  (`watchFilled`) goes to Google once; refused, no filled-in password is sent from that
-  device until it signs in (typed by hand still goes). Saved passwords cannot be blocked:
+  (`watchFilled`) goes to Google at most twice per device (the second to another account,
+  for an odd one out); then no filled-in password is sent from that device until it signs
+  in, even after a reload (typed by hand still goes). Saved passwords cannot be blocked:
   browsers ignore `autocomplete="off"` on password boxes.
 - `tests/sim/` → sign-in stress test: the real sign-in code, 70 simulated people, a
   simulated Google (`node stress.mjs`; `--check` runs in CI). Run it after any change to

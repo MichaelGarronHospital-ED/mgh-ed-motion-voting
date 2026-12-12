@@ -13,17 +13,22 @@ Page only: rules unchanged.
   most of the room was locked out in every kind of meeting; with voting-18 nobody was,
   under the limits we measured. It also showed that phones filling in an old saved
   password were about half of the wrong tries the day after a password change.
-- **A saved password the phone fills in goes to Google once.** If it is refused, the
-  device sends no filled-in password again until it has signed in, even after a reload,
-  and says: "Your phone filled in a saved password, and it was refused before: it is
+- **A saved password the phone fills in goes to Google at most twice per phone**, not
+  twice per page load: once, then once to the next ED account (the first may be the odd
+  one out: refused by one account, a right saved password must still get in; review of
+  this change). Refused twice, the device sends no filled-in password again until it has
+  signed in, even after a reload, and says: "Your phone filled in a saved password, and it was refused before: it is
   probably an old one. Clear the box and type the ED password by hand." Typed by hand, a
   password goes as before. The page tells filled from typed the way browsers mark it
   (`:autofill`, and an input event without a typing `inputType`; `watchFilled` in
   `signin-guard.js`); only the time is kept, never the password. Voting page, projector
   and Admin console.
-- In the stress test this cut the wrong tries sent the day after a change by about a
-  fifth (90 to 69), and under the harsher guess at Google's limits, meetings with anyone
-  locked out fell from 5 in 30 to none (19 in 30 to 1 when everyone arrives within 20 s).
+- In the stress test the gain is small (people rarely reload in the model): it stops the
+  worst case, a phone reloaded again and again with an old saved password. What decides
+  the worst case is the number of accounts: under the harsher guess at Google's limits,
+  the day after a change, 5 meetings in 30 had someone locked out (18 in 30 when everyone
+  arrives within 20 s); with 40 accounts none did (`node stress.mjs --pool 40`). Under the
+  limits we measured, 20 accounts lock nobody out.
 - Not done: blocking saved passwords outright. Safari and Chrome ignore
   `autocomplete="off"` on password boxes by design; the only way round it (a text box
   drawn as dots) would have screen readers read the password aloud and the keyboard learn
