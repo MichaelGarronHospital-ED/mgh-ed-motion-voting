@@ -14,7 +14,14 @@
 //  - from the 2nd wrong try in a row the device waits before the next one
 //    (5 s, then 15 s, then 60 s);
 //  - after "too many tries" it waits 5 minutes: every extra try can make the
-//    pause longer.
+//    pause longer;
+//  - a password the phone filled in by itself (a saved one, often from before a
+//    password change) goes to Google at most twice (once to the next ED account,
+//    as above); refused, the device sends no filled-in password again until it
+//    has signed in, even after a reload, and asks for it
+//    typed by hand (voting-19; a stress test showed saved old passwords were half
+//    of a room's wrong tries the day after a change). Only the fact is kept, never
+//    the password. Typed by hand, a password goes as before.
 //  It also keeps a short list of this device's failed sign-ins (time, page,
 //  Firebase's code; never a password) and sends it to the database once the
 //  device is signed in (`signins`, Admin only; the console's Settings shows it),
@@ -24,7 +31,7 @@
 //  it and a reload does not skip a wait. Refused passwords are kept only in
 //  memory, for the page that tried them, and only for 5 minutes.
 // ============================================================================
-import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-18";
+import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-19";
 
 const WAIT_S = [0, 0, 5, 15, 60];   // seconds to wait after the nth wrong try in a row
 const PAUSE_MS = 5 * 60 * 1000;     // after auth/too-many-requests
@@ -32,6 +39,7 @@ const RESET_MS = 15 * 60 * 1000;    // wrong tries further apart than this start
 const LOG_MAX = 30;
 const FORGET_MS = 5 * 60 * 1000;    // a refused password may be tried again after this (it may have become right)
 const CLAIM_MS = 20 * 1000;         // one tab sends the report; another waits this long before taking over
+const FILLED_MS = 30 * 24 * 3600 * 1000;   // a refused filled-in password is remembered until a sign-in, or this long
 
 const memory = {};                  // when localStorage is refused (some private modes)
 const key = (acct) => `mv_signin_${acct}`;
@@ -75,14 +83,16 @@ export function signInGuard(acct, page, now = () => Date.now()) {
       const s = load(acct);
       return s.reason === "wrong" ? wrongText(words, s.wrong || 2) : signInErrorText({ code: s.reason || "" }, words.wrong);
     },
-    // Sign in, or say why not (null when signed in).
-    async attempt(typed, signIn, words) {
+    // Sign in, or say why not (null when signed in). filled: the browser put the
+    // password in the box, not the person (watchFilled).
+    async attempt(typed, signIn, words, { filled = false } = {}) {
       if (left()) return this.pending(words) || "Please wait a moment, then try again.";
+      if (filled && filledRefused()) return `Your phone filled in a saved password, and it was refused before: it is probably an old one. Clear the box and type ${words.name} by hand.`;
       if (wasRefused(typed)) return `That's the password that was just refused. Clear the box and type ${words.name} by hand.`;
       try { await signIn(typed); }
-      catch (e) { return failed(e, typed, words); }
+      catch (e) { return failed(e, typed, words, filled); }
       const s = load(acct);
-      delete s.wrong; delete s.last; delete s.until; delete s.reason;
+      delete s.wrong; delete s.last; delete s.until; delete s.reason; delete s.filled;
       save(acct, s);
       this.flush();
       return null;
@@ -104,6 +114,10 @@ export function signInGuard(acct, page, now = () => Date.now()) {
     // This device's failed sign-ins, oldest first.
     log: () => (load(acct).log || []).slice(),
   };
+  function filledRefused() {
+    const at = Number(load(acct).filled) || 0, t = now();
+    return at > 0 && t - at >= 0 && t - at < FILLED_MS;
+  }
   async function send() {
     const s0 = load(acct), t = now();
     const sent = (Array.isArray(s0.log) ? s0.log : []).filter((e) => e && Number.isFinite(e.at));
@@ -123,7 +137,7 @@ export function signInGuard(acct, page, now = () => Date.now()) {
       if (s.claim && s.claim.by === me) { delete s.claim; save(acct, s); }
     }
   }
-  function failed(e, typed, words) {
+  function failed(e, typed, words, filled) {
     const s = load(acct), t = now(), code = String((e && e.code) || "unknown").slice(0, 60);
     s.log = [...(Array.isArray(s.log) ? s.log : []), { at: t, page, code }].slice(-LOG_MAX);
     let msg;
@@ -132,13 +146,20 @@ export function signInGuard(acct, page, now = () => Date.now()) {
       const fresh = r && t - r.t >= 0 && t - r.t < FORGET_MS;
       const by = fresh ? r.by : new Set();
       by.add(e && Number.isInteger(e.edAccount) ? e.edAccount : "any");
-      refused.set(typed, { t, n: (fresh ? r.n : 0) + 1, by });   // refused twice, by any accounts: not sent again
+      const n = (fresh ? r.n : 0) + 1;
+      refused.set(typed, { t, n, by });   // refused twice, by any accounts: not sent again
       const recent = s.last && t >= s.last && t - s.last < RESET_MS;   // a clock set back starts again too
       s.wrong = (recent ? Number(s.wrong) || 0 : 0) + 1;
       s.last = t;
       s.until = t + WAIT_S[Math.min(s.wrong, WAIT_S.length - 1)] * 1000;
       s.reason = "wrong";
       msg = wrongText(words, s.wrong);
+      if (filled) {
+        // Refused by one ED account it may still be right (that account may be the odd
+        // one out, db.js voterSignIn): it goes once to the next before the rule starts.
+        if (n >= 2 || by.has("any")) s.filled = t;
+        msg += ` Your phone filled it in: it may be an old saved password. Clear the box and type ${words.name} by hand.`;
+      }
     } else {
       if (code.includes("too-many-requests")) { s.until = t + PAUSE_MS; s.reason = code; }
       msg = signInErrorText(e, words.wrong);
@@ -149,6 +170,21 @@ export function signInGuard(acct, page, now = () => Date.now()) {
 }
 function wrongText(words, n) {
   return n >= 2 ? `${words.wrong} ${words.ask} before trying again: many wrong tries pause sign-in.` : words.wrong;
+}
+
+// Was the password in this box put there by the browser (a saved password) rather
+// than typed? Browsers mark a box they filled (:autofill) until it is edited, and
+// fill it with an input event that has no inputType (or insertReplacementText);
+// typing, pasting and deleting each have their own inputType. Clearing the box
+// and typing always reads as typed, so a person can never be stuck.
+export function watchFilled(input) {
+  let filled = false;
+  input.addEventListener("input", (e) => {
+    const t = (e && e.inputType) || "";
+    filled = !!input.value && (t === "" || t === "insertReplacementText");
+  });
+  const marked = () => [":autofill", ":-webkit-autofill"].some((sel) => { try { return input.matches(sel); } catch (x) { return false; } });
+  return () => !!input.value && (filled || marked());
 }
 
 // Shows a wait on the button ("Wait 12 s") and gives the button back when it ends.

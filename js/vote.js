@@ -5,16 +5,16 @@
 //  A phone never listens to ballots: "You voted ..." comes from this phone's
 //  own record of what it sent.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-18";
-import { ORG_NAME } from "./config.js?v=voting-18";
+import { slugify } from "./roster.js?v=voting-19";
+import { ORG_NAME } from "./config.js?v=voting-19";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader,
-} from "./db.js?v=voting-18";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-18";
-import { signInGuard, holdButton, ED_WORDS } from "./signin-guard.js?v=voting-18";
+} from "./db.js?v=voting-19";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-19";
+import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-19";
 
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
 
@@ -182,6 +182,7 @@ function wireGate() {
   const f = document.getElementById("edgate"), pw = document.getElementById("edpw"), err = document.getElementById("ederr");
   const btn = document.getElementById("edgo");
   const say = (msg) => { err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`; err.classList.remove("hide"); };
+  const filled = watchFilled(pw);   // a saved password the phone filled in (signin-guard.js)
   pw.focus();
   // A wait from an earlier try (a reload, or the projector on this device) still holds.
   const waiting = gate.pending(ED_WORDS);
@@ -191,7 +192,7 @@ function wireGate() {
     const typed = pw.value.trim();   // the passwords never start or end with a space
     if (!typed || btn.disabled) return;
     btn.disabled = true; err.classList.add("hide");
-    const msg = await gate.attempt(typed, voterSignIn, ED_WORDS);   // watchMember re-renders on success
+    const msg = await gate.attempt(typed, voterSignIn, ED_WORDS, { filled: filled() });   // watchMember re-renders on success
     if (msg === null) return;
     say(msg); holdButton(btn, gate, "Continue"); pw.select();
   });

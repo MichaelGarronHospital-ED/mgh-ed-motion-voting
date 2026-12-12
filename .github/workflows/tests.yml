@@ -57,6 +57,11 @@ jobs:
       - name: Run the rules tests
         run: npm test
 
+      # The real sign-in code, 70 simulated people, a simulated Google (tests/sim).
+      - name: Sign-in stress test
+        working-directory: tests/sim
+        run: node stress.mjs --check --seeds 10
+
   browser:
     name: Browser tests (Playwright, Firebase stubbed)
     runs-on: ubuntu-24.04

@@ -1,5 +1,5 @@
 {
- "from": "voting-17",
+ "from": "voting-18",
  "imports": {
   "admin-meeting.js": [
    "wireMeeting"
@@ -92,6 +92,7 @@
    "currentRule",
    "currentSettings",
    "dismissWritein",
+   "edSlot",
    "effectiveGroup",
    "eligibleCount",
    "endMeeting",
