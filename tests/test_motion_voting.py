@@ -648,8 +648,14 @@ class TestSignIn(Base):
         self.assertEqual(self._ed_try("nope"), 1)
         self.assertEqual(self.page.inner_text("#ederr"), "That's not the ED password.")   # the first slip: no lecture
         self.page.wait_for_selector("#edgo:not([disabled])")
+        # once more, to another account (the first may have been the odd one out:
+        # review round 2), then never again: two accounts said it is wrong
+        self.assertEqual(self._ed_try("nope"), 1)
+        self.page.wait_for_selector("#edgo:not([disabled])", timeout=8000)   # the third try waits 5 s
         self.assertEqual(self._ed_try("nope"), 0)
         self.assertIn("just refused. Clear the box and type the ED password by hand", self.page.inner_text("#ederr"))
+        tried = self.page.evaluate("window.__signIns")
+        self.assertNotEqual(tried[0], tried[1])
 
     def test_wrong_tries_in_a_row_wait_longer_and_say_why(self):
         self.page.add_init_script("window.__authReject = true;")
@@ -810,6 +816,7 @@ class TestSignIn(Base):
         self.page.add_init_script("window.__authReject = true;")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try("nope"), 1)
+        self.assertEqual(self._ed_try("nope"), 1)    # once to a second account
         self.page.clock.fast_forward("04:00")
         self.assertEqual(self._ed_try("nope"), 0)
         self.page.clock.fast_forward("01:01")
@@ -939,6 +946,31 @@ class TestSignIn(Base):
         self.assertEqual(self._ed_try("nope"), 1)
         self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-7@mgh-ed-voting.invalid"])
         self.assertNotEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "7")
+
+    def test_the_right_password_refused_by_one_odd_account_gets_in_on_the_next_try(self):
+        # Review round 2: ed-7 lost the ED password (a change that stopped part way).
+        # Its "wrong" moves the device to another account, and the same password,
+        # typed again, goes there once and gets in (it is not "the one just refused").
+        accts = {self._email(k): ("CXyo7yciWpc78J1TQYRzrPpu77C3" if k == 0 else f"ed-pool-{k}") for k in range(20) if k != 7}
+        self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '7'); window.__accounts = {accts!r};")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("right-one"), 1)
+        self.assertIn("That's not the ED password.", self.page.inner_text("#ederr"))
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        tried = self.page.evaluate("window.__signIns")
+        self.assertEqual(len(tried), 2)
+        self.assertNotEqual(tried[1], "ed-7@mgh-ed-voting.invalid")
+
+    def test_paused_is_said_when_any_account_tried_was_paused(self):
+        # paused, switched off, switched off: the wait is what helps, so it is the message
+        self.page.add_init_script(
+            "localStorage.setItem('mv_ed_slot', '2'); window.__paused = ['ed-2@mgh-ed-voting.invalid'];"
+            f" window.__disabled = {[self._email(k) for k in range(20) if k != 2]!r};")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("right-one"), 3)
+        self.assertIn("(auth/too-many-requests)", self.page.inner_text("#ederr"))
 
     def test_a_switched_off_account_hands_over_too(self):
         self.page.add_init_script("localStorage.setItem('mv_ed_slot', '9'); window.__disabled = ['ed-9@mgh-ed-voting.invalid'];")

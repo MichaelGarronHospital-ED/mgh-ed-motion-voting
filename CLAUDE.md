@@ -124,7 +124,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   account; twenty accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
   locking out the room. A device keeps one account (`mv_ed_slot`); if it is paused or switched
   off it tries two others at random and skips, for 5 minutes, any that answered paused
-  (`mv_ed_paused`); after a wrong password its next try goes to another account at random. Every one must have the ED password: change it only on the
+  (`mv_ed_paused`); after a wrong password its next try goes to another account at random, and the same password may go there once (`signin-guard.js` blocks it after two accounts refuse it). Every one must have the ED password: change it only on the
   passwords page or with `set-passwords.py` (both set all twenty); `add-ed-accounts.py` makes
   or repairs the nineteen. Never delete one.
 - **A role is known by uid, never by email.** Rules (`isAccount`) and pages (`isMember`,

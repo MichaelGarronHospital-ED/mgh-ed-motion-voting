@@ -17,8 +17,13 @@ Page only: rules unchanged. From an independent review of voting-17 (2026-12-12)
   answered "paused" (`mv_ed_paused`) and skips them; each extra try can make a pause longer.
   A switched-off account (`auth/user-disabled`) is handed over the same way.
 - **After a wrong password, the next try goes to another account** picked at random. One
-  person's wrong tries spread thinly over the twenty, and an account that somehow lost the
-  ED password costs that device one try, not every try.
+  person's wrong tries are shared out over the twenty rather than all landing on one, and an
+  account that somehow lost the ED password costs that device one try, not every try: the
+  same password, typed again, goes once to the new account (`signin-guard.js` remembers
+  which accounts refused it; two accounts, or the Admin account, and it is wrong).
+- **"Paused" wins the message.** If any account tried answered "paused", that is what the
+  phone says (with its 5-minute wait), not the last account's answer. `user-not-found` now
+  means a missing account (hand over), never a wrong password.
 - **Projector:** signed out, its password screen is no longer redrawn every second while
   a timer runs (it emptied the box and lost the message).
 - Wording: "many wrong tries pause sign-in" (no longer "for everyone").

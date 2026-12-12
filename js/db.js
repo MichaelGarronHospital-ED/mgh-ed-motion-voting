@@ -71,9 +71,11 @@ async function signInAs(a, password) {
 // answered "paused" and skips them (each extra try can make a pause longer). A
 // wrong password is answered by the first account that is not paused, so it is
 // still reported as wrong, and the next try goes to another account picked at
-// random: one person's wrong tries spread thinly over the twenty instead of piling
-// up on one (review 2026-12-12), and an account that somehow lost the ED password
-// costs one try, not every try.
+// random (review 2026-12-12): one person's wrong tries are shared out over the
+// twenty rather than all landing on one, and an account that somehow lost the ED
+// password costs one try, not every try. The error says which account answered
+// (edAccount), so signin-guard.js lets the same password go once to the next
+// account instead of calling it refused.
 const SLOT_KEY = "mv_ed_slot", PAUSED_KEY = "mv_ed_paused", PAUSED_MS = 5 * 60 * 1000;
 export function edSlot() {
   let k = NaN;
@@ -98,13 +100,15 @@ function shuffled(a) {
   return a;
 }
 const ED_TRIES = 3;
+// (user-not-found is an account missing, not a wrong password; with Firebase's
+// email-enumeration protection it is never sent: a missing account reads as wrong)
 const accountTrouble = (c) => c.includes("too-many-requests") || c.includes("user-disabled") || c.includes("user-not-found");
 export async function voterSignIn(password) {
   const n = ED_ACCOUNTS.length, paused = pausedAccounts(Date.now()), first = edSlot();
   const others = shuffled([...Array(n).keys()].filter((k) => k !== first && !paused[k]));
   const order = (paused[first] ? others : [first, ...others]).slice(0, ED_TRIES);
   if (!order.length) order.push(first);          // all known paused: ask once, Google answers
-  let last;
+  let last, pause = null;
   for (const k of order) {
     try {
       const cred = await signInAs(ED_ACCOUNTS[k], password);
@@ -112,7 +116,12 @@ export async function voterSignIn(password) {
       return cred;
     } catch (e) {
       last = e;
-      if (accountTrouble(String((e && e.code) || ""))) { paused[k] = Date.now() + PAUSED_MS; savePaused(paused); continue; }
+      if (e && typeof e === "object") e.edAccount = k;
+      const c = String((e && e.code) || "");
+      if (accountTrouble(c)) {
+        if (c.includes("too-many-requests")) pause = pause || e;
+        paused[k] = Date.now() + PAUSED_MS; savePaused(paused); continue;
+      }
       if (isWrongPassword(e)) {                   // the next try goes to another account
         const next = shuffled([...Array(n).keys()].filter((j) => j !== k && !paused[j]))[0];
         if (next !== undefined) setSlot(next);
@@ -120,14 +129,15 @@ export async function voterSignIn(password) {
       throw e;
     }
   }
-  throw last;
+  // none worked: if any was paused, say so (the wait is what helps), not the last answer
+  throw pause || last;
 }
 export function leaderSignIn(password) { return signInAs(ACCOUNTS.leader, password); }
 export function leaderSignOut() { return signOut(auth); }
 // Was this a wrong password (as opposed to no connection, or throttling)?
 export function isWrongPassword(e) {
   const c = (e && e.code) || "";
-  return c.includes("wrong-password") || c.includes("invalid-credential") || c.includes("user-not-found") || c.includes("invalid-login");
+  return c.includes("wrong-password") || c.includes("invalid-credential") || c.includes("invalid-login");
 }
 // What to tell someone whose sign-in failed (voting-16). A wrong password gets
 // `wrong` (each page words it its own way); anything else says what went wrong

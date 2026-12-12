@@ -23,7 +23,7 @@
 //  it and a reload does not skip a wait. Refused passwords are kept only in
 //  memory, for the page that tried them, and only for 5 minutes.
 // ============================================================================
-import { isWrongPassword, signInErrorText, sendSignInReport } from "./db.js?v=voting-18";
+import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-18";
 
 const WAIT_S = [0, 0, 5, 15, 60];   // seconds to wait after the nth wrong try in a row
 const PAUSE_MS = 5 * 60 * 1000;     // after auth/too-many-requests
@@ -50,16 +50,19 @@ export const ED_WORDS = { wrong: "That's not the ED password.", name: "the ED pa
 export const ADMIN_WORDS = { wrong: "Incorrect password.", name: "the Admin password", ask: "Check it" };
 
 export function signInGuard(acct, page, now = () => Date.now()) {
-  const refused = new Map();        // password -> when it was refused
+  const refused = new Map();        // password -> { t: when refused, by: Set of the ED accounts that refused it ("any" if not known) }
   const me = Math.random().toString(36).slice(2);
   let sending = null;
   const left = () => {
     const ms = (Number(load(acct).until) || 0) - now();
     return ms > 0 && ms <= PAUSE_MS ? ms : 0;   // longer than any wait: the clock was set back, so it is over
   };
+  // A password refused by one ED account goes once to the next (that account may
+  // be the odd one out: a password change that stopped part way); refused by two,
+  // or by the Admin account, it is wrong (review 2026-12-12).
   const wasRefused = (typed) => {
-    const t = refused.get(typed);
-    if (t !== undefined && now() - t >= 0 && now() - t < FORGET_MS) return true;
+    const r = refused.get(typed);
+    if (r && now() - r.t >= 0 && now() - r.t < FORGET_MS) return r.by.has("any") || r.by.size >= 2 || r.by.has(edSlot());
     refused.delete(typed);
     return false;
   };
@@ -124,7 +127,10 @@ export function signInGuard(acct, page, now = () => Date.now()) {
     s.log = [...(Array.isArray(s.log) ? s.log : []), { at: t, page, code }].slice(-LOG_MAX);
     let msg;
     if (isWrongPassword(e)) {
-      refused.set(typed, t);
+      const r = refused.get(typed);
+      const by = r && t - r.t >= 0 && t - r.t < FORGET_MS ? r.by : new Set();
+      by.add(e && Number.isInteger(e.edAccount) ? e.edAccount : "any");
+      refused.set(typed, { t, by });
       const recent = s.last && t >= s.last && t - s.last < RESET_MS;   // a clock set back starts again too
       s.wrong = (recent ? Number(s.wrong) || 0 : 0) + 1;
       s.last = t;
