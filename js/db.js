@@ -63,7 +63,7 @@ async function signInAs(a, password) {
   await signOut(auth);                  // some other account under that email: never ours
   throw refused();
 }
-// The ED password: this device's own one of the ten ED accounts (config.js
+// The ED password: this device's own one of the twenty ED accounts (config.js
 // ED_ACCOUNTS), picked at random once and kept. If Google has paused it
 // (auth/too-many-requests: someone else's wrong passwords), up to two others are
 // tried with the same password; one that works becomes this device's account. A

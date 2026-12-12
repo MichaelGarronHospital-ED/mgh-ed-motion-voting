@@ -43,13 +43,14 @@ service cloud.firestore {
         && request.auth.token.firebase.sign_in_provider == 'password';
     }
     function isLeader() { return isAccount('3eigCLaK0RQ5PmVhxfDgI0qoYzQ2'); }   // leadership@
-    // The ED password opens any of ten accounts (voting-17; js/config.js ED_ACCOUNTS,
-    // keep the two lists identical): ed@ and ed-1@ to ed-9@, so one account paused by
+    // The ED password opens any of twenty accounts (voting-17; js/config.js ED_ACCOUNTS,
+    // keep the two lists identical): ed@ and ed-1@ to ed-19@, so one account paused by
     // wrong passwords does not lock out the room.
     function isEdAccount() {
       return request.auth != null && request.auth.token.firebase.sign_in_provider == 'password'
         && request.auth.uid in ['CXyo7yciWpc78J1TQYRzrPpu77C3', 'ed-pool-1', 'ed-pool-2', 'ed-pool-3',
-                                'ed-pool-4', 'ed-pool-5', 'ed-pool-6', 'ed-pool-7', 'ed-pool-8', 'ed-pool-9'];
+                                'ed-pool-4', 'ed-pool-5', 'ed-pool-6', 'ed-pool-7', 'ed-pool-8', 'ed-pool-9', 'ed-pool-10', 'ed-pool-11',
+                                'ed-pool-12', 'ed-pool-13', 'ed-pool-14', 'ed-pool-15', 'ed-pool-16', 'ed-pool-17', 'ed-pool-18', 'ed-pool-19'];
     }
     function signedIn() { return isEdAccount() || isLeader(); }   // an ED account or leadership@
     function pollPath(poll) { return /databases/$(database)/documents/polls/$(poll); }

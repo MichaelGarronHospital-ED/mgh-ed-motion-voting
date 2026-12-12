@@ -77,7 +77,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the password under it). Keep "ED leadership" where it means the people. Don't rename
   the code names: a stored value or a cached page may still use them.
 - `js/config.js` → Firebase config, `LEADER_UID` + `ED_UID` (the two shared accounts, by
-  uid, the same as `firestore.rules`), `ED_ACCOUNTS` (the ten accounts the ED password opens), `LEADER_EMAIL_NEW` + `ED_EMAIL_NEW` (used only to sign in;
+  uid, the same as `firestore.rules`), `ED_ACCOUNTS` (the twenty accounts the ED password opens), `LEADER_EMAIL_NEW` + `ED_EMAIL_NEW` (used only to sign in;
   the passwords live only in Firebase Auth), `ORG_NAME`.
 - `js/roster.js` → the starting roster and GROUP1 / GROUP2 / COURTESY weight assignments.
   Changes made in the Admin console live in Firestore `config/roster` (`groups`, `added`, `removed`);
@@ -117,14 +117,14 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 
 ## Rules of the road
 
-- **The ED password opens ten accounts** (voting-17, `js/config.js` `ED_ACCOUNTS`, the same
+- **The ED password opens twenty accounts** (voting-17, `js/config.js` `ED_ACCOUNTS`, the same
   list in `firestore.rules` `isEdAccount`, the workspace's `role-accounts.json`
   `voting_ed_pool` and the dashboard's `passwords/config.js`; `tests/test_accounts.py`
   checks the voting copies). Google pauses an account after about 10 wrong passwords, per
-  account; ten accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
+  account; twenty accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
   locking out the room. Every one must have the ED password: change it only on the
-  passwords page or with `set-passwords.py` (both set all ten); `add-ed-accounts.py` makes
-  or repairs the nine. Never delete one.
+  passwords page or with `set-passwords.py` (both set all twenty); `add-ed-accounts.py` makes
+  or repairs the nineteen. Never delete one.
 - **A role is known by uid, never by email.** Rules (`isAccount`) and pages (`isMember`,
   `isLeader` in `js/db.js`) compare `uid` with `LEADER_UID` / `ED_UID`; emails are only for
   `signInWithEmailAndPassword`. `tests/test_accounts.py` keeps config and rules equal and

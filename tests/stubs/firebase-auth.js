@@ -39,7 +39,7 @@ export async function signInWithEmailAndPassword(auth, email, password) {
   // The two accounts' real uids (the same as js/config.js and firestore.rules;
   // test_accounts.py checks). The page recognises them by uid, never by email.
   let uid = email && email.startsWith("leadership") ? "3eigCLaK0RQ5PmVhxfDgI0qoYzQ2" : "CXyo7yciWpc78J1TQYRzrPpu77C3";
-  const pool = /^ed-(\d)@/.exec(email || "");          // voting-17: ed-1@ to ed-9@ are ed-pool-1 to 9
+  const pool = /^ed-(\d+)@/.exec(email || "");          // voting-17: ed-1@ to ed-19@ are ed-pool-1 to 19
   if (pool) uid = `ed-pool-${pool[1]}`;
   if (window.__accounts) { uid = window.__accounts[email]; if (!uid) throw bad(); }
   window.__lastEmail = email;

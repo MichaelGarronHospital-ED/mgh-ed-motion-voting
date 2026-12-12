@@ -856,7 +856,7 @@ class TestSignIn(Base):
         self.assertIn("Everything else works", pg.inner_text("#signins-list"))
         pg.close()
 
-    # ---- voting-17: ten ED accounts, so one paused account does not lock out the room ----
+    # ---- voting-17: twenty ED accounts, so one paused account does not lock out the room ----
     def test_a_device_picks_one_ed_account_at_random_and_keeps_it(self):
         self.page.add_init_script("localStorage.removeItem('mv_ed_slot');")   # undo the harness's pin, once
         self.page.goto(f"{self.base}/index.html")
@@ -864,13 +864,13 @@ class TestSignIn(Base):
         self.page.click("#edgo")
         self.page.wait_for_selector("#search, #app .tabs")
         slot = self.page.evaluate("localStorage.getItem('mv_ed_slot')")   # picked at the first sign-in
-        self.assertIn(slot, [str(i) for i in range(10)])
+        self.assertIn(slot, [str(i) for i in range(20)])
         want = "ed@mgh-ed-voting.invalid" if slot == "0" else f"ed-{slot}@mgh-ed-voting.invalid"
         self.assertEqual(self.page.evaluate("window.__signIns"), [want])
         self.assertEqual(self.page.evaluate("window.__auth.current().uid"), h.ED_UID if slot == "0" else f"ed-pool-{slot}")
 
     def test_every_ed_account_is_a_member_on_every_page(self):
-        for n in range(1, 10):
+        for n in range(1, 20):
             with self.subTest(n=n):
                 pg = self.browser.new_page()
                 h.wire(pg, self.errors)
@@ -882,8 +882,8 @@ class TestSignIn(Base):
                 pg.wait_for_timeout(200)
                 self.assertIsNone(pg.query_selector("#edpw"))
                 pg.close()
-        # A uid that is not one of the ten is not a member.
-        self.page.add_init_script(h.auth_init("ed-10@mgh-ed-voting.invalid", "ed-pool-10"))
+        # A uid that is not one of the twenty is not a member.
+        self.page.add_init_script(h.auth_init("ed-20@mgh-ed-voting.invalid", "ed-pool-20"))
         self.page.goto(f"{self.base}/index.html")
         self.page.wait_for_selector("#edpw")
 
@@ -900,12 +900,12 @@ class TestSignIn(Base):
         self.assertEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "5")
 
     def test_a_wrong_password_on_a_paused_account_is_still_called_wrong(self):
-        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '9'); window.__paused = ['ed-9@mgh-ed-voting.invalid']; window.__authReject = true;")
+        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '19'); window.__paused = ['ed-19@mgh-ed-voting.invalid']; window.__authReject = true;")
         self.page.goto(f"{self.base}/index.html")
-        self.assertEqual(self._ed_try("nope"), 2)    # the paused one, then ed@ (after ed-9 comes the first)
-        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-9@mgh-ed-voting.invalid", "ed@mgh-ed-voting.invalid"])
+        self.assertEqual(self._ed_try("nope"), 2)    # the paused one, then ed@ (after ed-19 comes the first)
+        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-19@mgh-ed-voting.invalid", "ed@mgh-ed-voting.invalid"])
         self.assertEqual(self.page.inner_text("#ederr"), "That's not the ED password.")
-        self.assertEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "9")   # kept: nothing worked
+        self.assertEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "19")   # kept: nothing worked
 
     def test_when_three_accounts_are_paused_the_device_waits(self):
         paused = ["ed-2@mgh-ed-voting.invalid", "ed-3@mgh-ed-voting.invalid", "ed-4@mgh-ed-voting.invalid"]

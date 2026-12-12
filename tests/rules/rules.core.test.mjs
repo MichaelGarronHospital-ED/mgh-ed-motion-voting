@@ -173,9 +173,9 @@ describe("accounts are known by uid, never by email", () => {
       await assertFails(getDocs(collection(account(LEADER_UID, OTHER.leader, provider), "log")));
     });
   }
-  // voting-17: the ED password opens ten accounts (js/config.js ED_ACCOUNTS).
-  it("each of the ten ED accounts reads and votes; none acts as Leadership", async () => {
-    for (let n = 1; n <= 9; n++) {
+  // voting-17: the ED password opens twenty accounts (js/config.js ED_ACCOUNTS).
+  it("each of the twenty ED accounts reads and votes; none acts as Leadership", async () => {
+    for (let n = 1; n <= 19; n++) {
       const db = account(`ed-pool-${n}`, `ed-${n}@mgh-ed-voting.invalid`);
       await assertSucceeds(getDoc(doc(db, "config/roster")));
       await assertSucceeds(getDocs(collection(db, "polls/open/votes")));
@@ -184,8 +184,8 @@ describe("accounts are known by uid, never by email", () => {
       await assertFails(setDoc(doc(db, "polls/new"), { text: "Motion C", status: "draft" }));
     }
   });
-  it("a uid outside the ten, or a pool uid not signed in by password, is refused", async () => {
-    for (const uid of ["ed-pool-0", "ed-pool-10", "ed-pool-", "ED-POOL-1"])
+  it("a uid outside the twenty, or a pool uid not signed in by password, is refused", async () => {
+    for (const uid of ["ed-pool-0", "ed-pool-20", "ed-pool-", "ED-POOL-1"])
       await assertFails(getDoc(doc(account(uid, "ed-1@mgh-ed-voting.invalid"), "config/roster")));
     await assertFails(getDoc(doc(account("ed-pool-1", "ed-1@mgh-ed-voting.invalid", "anonymous"), "config/roster")));
   });

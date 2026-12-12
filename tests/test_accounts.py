@@ -38,10 +38,10 @@ class TestUidsAgree(unittest.TestCase):
         self.assertIsNotNone(member, "isEdAccount() by uid not found in firestore.rules")
         self.assertIn("function signedIn() { return isEdAccount() || isLeader(); }", rules)
         self.assertEqual(config_value("LEADER_UID"), leader.group(1))
-        # voting-17: the ten ED accounts, the same list in the same order in both
+        # voting-17: the twenty ED accounts, the same list in the same order in both
         self.assertEqual(ed_accounts_uids(), re.findall(r"'([^']+)'", member.group(1)))
         self.assertEqual(ed_accounts_uids()[0], config_value("ED_UID"))
-        self.assertEqual(len(set(ed_accounts_uids())), 10)
+        self.assertEqual(len(set(ed_accounts_uids())), 20)
         # the rules never decide a role by email
         self.assertNotIn("token.email", rules)
 

@@ -7,19 +7,21 @@ Running log of what changed and why, newest first.
 ## One person's wrong passwords no longer lock out the room (voting-17, Dec 2026)
 
 Accounts first (`add-ed-accounts.py` in the workspace), then the rules, then the page: the
-rules accept the ten ED accounts and add the `signins` collection.
+rules accept the twenty ED accounts and add the `signins` collection.
 
-- **Ten ED accounts.** Google pauses an account after about 10 wrong passwords in a row,
+- **Twenty ED accounts.** Google pauses an account after about 10 wrong passwords in a row,
   and the pause is per account, not per network (tested 2026-12-12 with two throwaway
   accounts: 11 wrong tries paused one in 5 seconds, its right password was refused, and the
   other still signed in from the same Mac; left alone, the pause lifted within 4 minutes).
-  The ED password now opens any of ten accounts (`js/config.js` `ED_ACCOUNTS`: ed@ and
-  ed-1@ to ed-9@, uids `ed-pool-1` to 9, chosen when made, so the rules list them).
+  The ED password now opens any of twenty accounts (`js/config.js` `ED_ACCOUNTS`: ed@ and
+  ed-1@ to ed-19@, uids `ed-pool-1` to 19, chosen when made, so the rules list them).
   Each device picks one at random and keeps it (`mv_ed_slot`). If Google has paused it,
   `voterSignIn` tries up to two others with the same password and keeps the one that
   works; a wrong password is still answered "wrong" by the first account that is not
   paused. Phones already signed in stay on ed@. The Admin password stays one account.
-  The passwords page and `set-passwords.py` change all ten together.
+  The passwords page and `set-passwords.py` change all twenty together. Twenty, not one per doctor (about 70): each
+  password change signs in to every account, and much more than that risks Google pausing
+  the device doing the change part way.
 
 - **What happened on 2026-12-11** (Google Cloud's request counts for the sign-in service;
   Firebase keeps no sign-in log on the free plan): from 10:38 to 11:39 am about 120
