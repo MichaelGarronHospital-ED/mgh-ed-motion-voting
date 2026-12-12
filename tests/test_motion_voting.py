@@ -990,7 +990,7 @@ class TestSignIn(Base):
         # paused, switched off, switched off: the wait is what helps, so it is the message
         self.page.add_init_script(
             "localStorage.setItem('mv_ed_slot', '2'); window.__paused = ['ed-2@mgh-ed-voting.invalid'];"
-            f" window.__disabled = {[self._email(k) for k in range(20) if k != 2]!r};")
+            f" window.__disabled = {[self._email(k) for k in range(40) if k != 2]!r};")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try("right-one"), 3)
         self.assertIn("(auth/too-many-requests)", self.page.inner_text("#ederr"))
@@ -1096,7 +1096,7 @@ class TestSignIn(Base):
         self.assertEqual(len(self.page.evaluate("window.__signIns")), 2)
 
     def test_when_three_accounts_are_paused_the_device_waits(self):
-        everyone = [self._email(k) for k in range(20)]
+        everyone = [self._email(k) for k in range(40)]
         self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '2'); window.__paused = {everyone!r};")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try("right-one"), 3)   # no more than three accounts per try
