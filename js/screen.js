@@ -9,14 +9,14 @@
 //  Listens to config/live (the board), config/screen (the console's controls),
 //  config/roster (who is eligible) and the open motion's ballots (turnout).
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-15";
+import { ORG_NAME } from "./config.js?v=voting-16";
 import {
-  watchMember, voterSignIn, isWrongPassword, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
+  watchMember, voterSignIn, signInErrorText, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
   isLeader,
-} from "./db.js?v=voting-15";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-15";
-import { watchVersion } from "./version.js?v=voting-15";
+} from "./db.js?v=voting-16";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-16";
+import { watchVersion } from "./version.js?v=voting-16";
 
 document.title = ORG_NAME + " · Meeting screen";
 const root = document.getElementById("screen");
@@ -243,7 +243,7 @@ function wireGate() {
     try { await voterSignIn(typed); if (restart) location.reload(); }
     catch (ex) {
       btn.disabled = false;
-      const msg = isWrongPassword(ex) ? "That's not the ED password." : "Couldn't sign in. Check your connection and try again.";
+      const msg = escapeHtml(signInErrorText(ex, "That's not the ED password."));
       err.innerHTML = icon("alert", 18) + `<span>${msg}</span>`;
       err.classList.remove("hide"); pw.select();
     }

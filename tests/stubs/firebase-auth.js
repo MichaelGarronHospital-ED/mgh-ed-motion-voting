@@ -24,11 +24,13 @@ export async function signInWithEmailAndPassword(auth, email, password) {
   // modelled. window.__authReject = true makes every sign-in fail like a wrong
   // password, the way Firebase answers once email-enumeration protection is on.
   // window.__authOffline = true fails it like no connection.
+  // window.__authErrorCode = "auth/..." fails it with that code (any other failure).
   // window.__accounts = { email: uid } (optional) says which emails exist right
   // now (before or after the account email move); any other email is refused
   // the same way as a wrong password.
   window.__lastPassword = password;
   window.__signIns.push(email);
+  if (window.__authErrorCode) { const e = new Error("failed"); e.code = window.__authErrorCode; throw e; }
   if (window.__authOffline) { const e = new Error("offline"); e.code = "auth/network-request-failed"; throw e; }
   const bad = () => { const e = new Error("bad password"); e.code = "auth/invalid-credential"; return e; };
   if (!password || window.__authReject) throw bad();

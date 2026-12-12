@@ -5,15 +5,15 @@
 //  A phone never listens to ballots: "You voted ..." comes from this phone's
 //  own record of what it sent.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-15";
-import { ORG_NAME } from "./config.js?v=voting-15";
+import { slugify } from "./roster.js?v=voting-16";
+import { ORG_NAME } from "./config.js?v=voting-16";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
-  watchMember, voterSignIn, leaderSignOut, isWrongPassword, classify, withTimeout, getHistoryOnce,
+  watchMember, voterSignIn, leaderSignOut, signInErrorText, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader,
-} from "./db.js?v=voting-15";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-15";
+} from "./db.js?v=voting-16";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-16";
 
 document.title = ORG_NAME;
 const app = document.getElementById("app");
@@ -169,7 +169,7 @@ function wireGate() {
     try { await voterSignIn(typed); }           // watchMember re-renders on success
     catch (ex) {
       btn.disabled = false;
-      const msg = isWrongPassword(ex) ? "That's not the ED password." : "Couldn't sign in. Check your connection and try again.";
+      const msg = escapeHtml(signInErrorText(ex, "That's not the ED password."));
       err.innerHTML = icon("alert", 18) + `<span>${msg}</span>`;
       err.classList.remove("hide"); pw.select();
     }

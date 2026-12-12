@@ -3,23 +3,23 @@
 //  gate, the banners, and the close / save / open / re-open flows.
 //  Each tab lives in its own module; they share state through admin-state.js.
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-15";
+import { ORG_NAME } from "./config.js?v=voting-16";
 import {
   onPolls, onVotesFor, onRosterOverrides, onSettings, watchAuth, leaderSignIn, leaderSignOut, isLeader,
-  isWrongPassword, gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
+  signInErrorText, gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-} from "./db.js?v=voting-15";
-import { toast, icon, escapeHtml } from "./util.js?v=voting-15";
-import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-15";
-import { watchVersion } from "./version.js?v=voting-15";
-import { wireMotions } from "./admin-motions.js?v=voting-15";
-import { wireResults } from "./admin-results.js?v=voting-15";
-import { wireRoster } from "./admin-roster.js?v=voting-15";
-import { wireRecords } from "./records.js?v=voting-15";
-import { wireSettings } from "./admin-settings.js?v=voting-15";
-import { wireMeeting } from "./admin-meeting.js?v=voting-15";
+} from "./db.js?v=voting-16";
+import { toast, icon, escapeHtml } from "./util.js?v=voting-16";
+import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-16";
+import { watchVersion } from "./version.js?v=voting-16";
+import { wireMotions } from "./admin-motions.js?v=voting-16";
+import { wireResults } from "./admin-results.js?v=voting-16";
+import { wireRoster } from "./admin-roster.js?v=voting-16";
+import { wireRecords } from "./records.js?v=voting-16";
+import { wireSettings } from "./admin-settings.js?v=voting-16";
+import { wireMeeting } from "./admin-meeting.js?v=voting-16";
 
 document.title = ORG_NAME + " · Admin";
 // The code loaded: the "Starting..." line (there in case a browser mixes old
@@ -53,7 +53,7 @@ async function tryEnter() {
   $("enter").disabled = true; err.classList.add("hide");
   try { await leaderSignIn(typed); unlock(); }
   catch (e) {
-    const msg = isWrongPassword(e) ? "Incorrect password." : "Couldn't sign in. Check your connection and try again.";
+    const msg = escapeHtml(signInErrorText(e, "Incorrect password."));
     err.innerHTML = icon("alert", 18) + `<span>${msg}</span>`;
     err.classList.remove("hide");
   } finally { $("enter").disabled = false; }
