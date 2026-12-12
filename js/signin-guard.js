@@ -5,7 +5,8 @@
 //  (auth/too-many-requests); then even the right password is refused. On
 //  2026-12-11 every phone used ONE shared ED account, about 120 refused sign-ins
 //  in 45 minutes paused it, and everyone not already signed in was locked out.
-//  Since voting-17 the ED password opens twenty accounts (db.js voterSignIn);
+//  Since voting-17 the ED password opens many accounts (forty since voting-20;
+//  db.js voterSignIn);
 //  this keeps each device from adding wrong tries to any of them:
 //  - a password Google refused as wrong is sent at most once more from the same
 //    page, to the device's next ED account (the first may be an odd one out),
@@ -31,7 +32,7 @@
 //  it and a reload does not skip a wait. Refused passwords are kept only in
 //  memory, for the page that tried them, and only for 5 minutes.
 // ============================================================================
-import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-19";
+import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-20";
 
 const WAIT_S = [0, 0, 5, 15, 60];   // seconds to wait after the nth wrong try in a row
 const PAUSE_MS = 5 * 60 * 1000;     // after auth/too-many-requests

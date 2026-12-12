@@ -863,7 +863,7 @@ class TestSignIn(Base):
         self.assertIn("Everything else works", pg.inner_text("#signins-list"))
         pg.close()
 
-    # ---- voting-17: twenty ED accounts, so one paused account does not lock out the room ----
+    # ---- voting-17: twenty ED accounts (forty since voting-20), so one paused account does not lock out the room ----
     def test_a_device_picks_one_ed_account_at_random_and_keeps_it(self):
         self.page.add_init_script("localStorage.removeItem('mv_ed_slot');")   # undo the harness's pin, once
         self.page.goto(f"{self.base}/index.html")
@@ -871,13 +871,14 @@ class TestSignIn(Base):
         self.page.click("#edgo")
         self.page.wait_for_selector("#search, #app .tabs")
         slot = self.page.evaluate("localStorage.getItem('mv_ed_slot')")   # picked at the first sign-in
-        self.assertIn(slot, [str(i) for i in range(20)])
+        self.assertIn(slot, [str(i) for i in range(40)])
         want = "ed@mgh-ed-voting.invalid" if slot == "0" else f"ed-{slot}@mgh-ed-voting.invalid"
         self.assertEqual(self.page.evaluate("window.__signIns"), [want])
         self.assertEqual(self.page.evaluate("window.__auth.current().uid"), h.ED_UID if slot == "0" else f"ed-pool-{slot}")
 
     def test_every_ed_account_is_a_member_on_every_page(self):
-        for n in range(1, 20):
+        # A spread of the forty (test_accounts.py checks the whole list against the rules).
+        for n in (1, 2, 10, 19, 20, 21, 30, 38, 39):
             with self.subTest(n=n):
                 pg = self.browser.new_page()
                 h.wire(pg, self.errors)
@@ -889,8 +890,8 @@ class TestSignIn(Base):
                 pg.wait_for_timeout(200)
                 self.assertIsNone(pg.query_selector("#edpw"))
                 pg.close()
-        # A uid that is not one of the twenty is not a member.
-        self.page.add_init_script(h.auth_init("ed-20@mgh-ed-voting.invalid", "ed-pool-20"))
+        # A uid that is not one of the forty is not a member.
+        self.page.add_init_script(h.auth_init("ed-40@mgh-ed-voting.invalid", "ed-pool-40"))
         self.page.goto(f"{self.base}/index.html")
         self.page.wait_for_selector("#edpw")
 
@@ -939,7 +940,7 @@ class TestSignIn(Base):
         self.assertIn('"4"', self.page.evaluate("localStorage.getItem('mv_ed_paused')"))
 
     def test_after_a_wrong_password_the_next_try_goes_to_another_account(self):
-        # One person's wrong tries spread over the twenty instead of piling up on one,
+        # One person's wrong tries spread over the forty instead of piling up on one,
         # and an account that somehow lost the ED password costs one try, not every try.
         self.page.add_init_script("localStorage.setItem('mv_ed_slot', '7'); window.__authReject = true;")
         self.page.goto(f"{self.base}/index.html")
@@ -951,7 +952,7 @@ class TestSignIn(Base):
         # Review round 2: ed-7 lost the ED password (a change that stopped part way).
         # Its "wrong" moves the device to another account, and the same password,
         # typed again, goes there once and gets in (it is not "the one just refused").
-        accts = {self._email(k): ("CXyo7yciWpc78J1TQYRzrPpu77C3" if k == 0 else f"ed-pool-{k}") for k in range(20) if k != 7}
+        accts = {self._email(k): ("CXyo7yciWpc78J1TQYRzrPpu77C3" if k == 0 else f"ed-pool-{k}") for k in range(40) if k != 7}
         self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '7'); window.__accounts = {accts!r};")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try("right-one"), 1)
@@ -989,7 +990,7 @@ class TestSignIn(Base):
         # paused, switched off, switched off: the wait is what helps, so it is the message
         self.page.add_init_script(
             "localStorage.setItem('mv_ed_slot', '2'); window.__paused = ['ed-2@mgh-ed-voting.invalid'];"
-            f" window.__disabled = {[self._email(k) for k in range(20) if k != 2]!r};")
+            f" window.__disabled = {[self._email(k) for k in range(40) if k != 2]!r};")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try("right-one"), 3)
         self.assertIn("(auth/too-many-requests)", self.page.inner_text("#ederr"))
@@ -1084,7 +1085,7 @@ class TestSignIn(Base):
     def test_a_right_saved_password_refused_by_one_odd_account_gets_in_on_the_next_tap(self):
         # Review of voting-19: ed-7 lost the ED password; the phone fills in the right
         # one. The rule must not stop the second tap, which goes to another account.
-        accts = {self._email(k): ("CXyo7yciWpc78J1TQYRzrPpu77C3" if k == 0 else f"ed-pool-{k}") for k in range(20) if k != 7}
+        accts = {self._email(k): ("CXyo7yciWpc78J1TQYRzrPpu77C3" if k == 0 else f"ed-pool-{k}") for k in range(40) if k != 7}
         self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '7'); window.__accounts = {accts!r};")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try_filled("right-one"), 1)
@@ -1095,7 +1096,7 @@ class TestSignIn(Base):
         self.assertEqual(len(self.page.evaluate("window.__signIns")), 2)
 
     def test_when_three_accounts_are_paused_the_device_waits(self):
-        everyone = [self._email(k) for k in range(20)]
+        everyone = [self._email(k) for k in range(40)]
         self.page.add_init_script(f"localStorage.setItem('mv_ed_slot', '2'); window.__paused = {everyone!r};")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try("right-one"), 3)   # no more than three accounts per try

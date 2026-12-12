@@ -1,5 +1,5 @@
 {
- "from": "voting-18",
+ "from": "voting-19",
  "imports": {
   "admin-meeting.js": [
    "wireMeeting"
@@ -201,7 +201,8 @@
    "ADMIN_WORDS",
    "ED_WORDS",
    "holdButton",
-   "signInGuard"
+   "signInGuard",
+   "watchFilled"
   ],
   "util.js": [
    "choiceBars",

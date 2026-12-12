@@ -10,13 +10,13 @@ import {
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-19";
-import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-19";
+import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-20";
+import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-20";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
-} from "./count.js?v=voting-19";
-import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-19";
-import { agendaOrder, agendaNumbers } from "./count.js?v=voting-19";
+} from "./count.js?v=voting-20";
+import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-20";
+import { agendaOrder, agendaNumbers } from "./count.js?v=voting-20";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -63,7 +63,7 @@ async function signInAs(a, password) {
   await signOut(auth);                  // some other account under that email: never ours
   throw refused();
 }
-// The ED password: this device's own one of the twenty ED accounts (config.js
+// The ED password: this device's own one of the forty ED accounts (config.js
 // ED_ACCOUNTS), picked at random once and kept. If Google has paused it
 // (auth/too-many-requests: someone's wrong passwords) or it is switched off, up to
 // two others, picked at random, are tried with the same password; one that works
@@ -72,7 +72,7 @@ async function signInAs(a, password) {
 // wrong password is answered by the first account that is not paused, so it is
 // still reported as wrong, and the next try goes to another account picked at
 // random (review 2026-12-12): one person's wrong tries are shared out over the
-// twenty rather than all landing on one, and an account that somehow lost the ED
+// forty rather than all landing on one, and an account that somehow lost the ED
 // password costs one try, not every try. The error says which account answered
 // (edAccount), so signin-guard.js lets the same password go once to the next
 // account instead of calling it refused.
@@ -1383,6 +1383,6 @@ export function weightForVote(v, poll) {
 export function tally(votes, poll) {
   return tallyVotes(votes, (v) => weightForVote(v, poll));
 }
-export * from "./count.js?v=voting-19";
+export * from "./count.js?v=voting-20";
 
 export { serverTimestamp, copyRule };
