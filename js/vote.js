@@ -25,11 +25,19 @@ const sessionId = getSessionId();
 // ---- state -----------------------------------------------------------------
 // The phone's storage, or memory where the browser refuses it (Safari "Block All
 // Cookies", some in-app browsers): reading localStorage then throws, and the page
-// used to stop loading (review 2026-12-12). Without it the name is asked each visit.
+// used to stop loading (review 2026-12-12). Without it the name, "You voted" and
+// check-in last only while the page is open. A value is held in memory only while
+// saving it fails (storage refused or full), so memory never hides what storage has.
 const kept = {};
 const ls = {
-  get(k) { try { return localStorage.getItem(k); } catch (e) { return k in kept ? kept[k] : null; } },
-  set(k, v) { kept[k] = String(v); try { localStorage.setItem(k, v); } catch (e) { /* memory only */ } },
+  get(k) {
+    let v = null;
+    try { v = localStorage.getItem(k); } catch (e) { v = null; }
+    return v === null && k in kept ? kept[k] : v;
+  },
+  set(k, v) {
+    try { localStorage.setItem(k, v); delete kept[k]; } catch (e) { kept[k] = String(v); }
+  },
   del(k) { delete kept[k]; try { localStorage.removeItem(k); } catch (e) { /* memory only */ } },
 };
 let me = null;                  // {name,slug,group,weight,isWriteIn}
@@ -43,14 +51,14 @@ let earlier = { state: "idle" };   // "Show earlier results"
 const stale = new Map();        // motion id -> { timer, state, result } for a late result
 
 // What this phone sent (kept on the phone, last 50 motions): pollId -> { slug, choice, at }.
-function receipts() { try { return JSON.parse(localStorage.getItem("ed_receipts") || "{}"); } catch (e) { return {}; } }
+function receipts() { try { return JSON.parse(ls.get("ed_receipts") || "{}") || {}; } catch (e) { return {}; } }
 function keepReceipt(pollId, slug, choice, picks, count) {
   const r = receipts();
   r[pollId] = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count) };
   if (picks) r[pollId].picks = picks;
   const ids = Object.keys(r).sort((a, b) => r[b].at - r[a].at).slice(0, 50);
   const out = {}; ids.forEach((id) => { out[id] = r[id]; });
-  try { localStorage.setItem("ed_receipts", JSON.stringify(out)); } catch (e) { /* private mode */ }
+  ls.set("ed_receipts", JSON.stringify(out));
   checks.delete(pollId);   // a new receipt: an earlier check no longer applies
 }
 
@@ -309,10 +317,10 @@ function checkNote(c) {
 // ---- check-in (only while the meeting is open and check-in is on) -----------
 // One tap, never needed to vote. Kept on the phone: meetingId -> { slug, mode }.
 let checkInMsg = "", checkInAgain = false;
-function checkIns() { try { return JSON.parse(localStorage.getItem("ed_checkin") || "{}"); } catch (e) { return {}; } }
+function checkIns() { try { return JSON.parse(ls.get("ed_checkin") || "{}") || {}; } catch (e) { return {}; } }
 function keepCheckIn(mid, rec) {
   const c = checkIns(); c[mid] = rec;
-  try { localStorage.setItem("ed_checkin", JSON.stringify(c)); } catch (e) { /* private mode */ }
+  ls.set("ed_checkin", JSON.stringify(c));
 }
 function checkInHTML() {
   const m = board && board.meeting;
