@@ -963,6 +963,28 @@ class TestSignIn(Base):
         self.assertEqual(len(tried), 2)
         self.assertNotEqual(tried[1], "ed-7@mgh-ed-voting.invalid")
 
+    def test_a_missing_account_hands_over_and_is_not_a_wrong_password(self):
+        self.page.add_init_script("localStorage.setItem('mv_ed_slot', '5'); window.__notFound = ['ed-5@mgh-ed-voting.invalid'];")
+        self.page.goto(f"{self.base}/index.html")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.assertEqual(len(self.page.evaluate("window.__signIns")), 2)
+        self.assertNotEqual(self.page.evaluate("localStorage.getItem('mv_ed_slot')"), "5")
+
+    def test_the_voting_page_loads_and_signs_in_when_the_browser_refuses_storage(self):
+        # Safari "Block All Cookies", some in-app browsers: reading localStorage throws.
+        # The page used to stop loading (review round 3).
+        self.page.add_init_script("""Object.defineProperty(window, 'localStorage', { configurable: true,
+            get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });""")
+        errors = []
+        self.page.on("pageerror", lambda e: errors.append(str(e)))
+        self.page.goto(f"{self.base}/index.html")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.assertEqual(errors, [])
+
     def test_paused_is_said_when_any_account_tried_was_paused(self):
         # paused, switched off, switched off: the wait is what helps, so it is the message
         self.page.add_init_script(

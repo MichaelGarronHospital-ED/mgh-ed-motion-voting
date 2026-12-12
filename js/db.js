@@ -199,13 +199,16 @@ export async function rulesNeedUpdate() {
 
 // ---- session id (per browser): used to flag the same name voting from two
 //      different devices, which is the strongest "duplicate person" signal. ---
+let memorySessionId = null;     // storage refused: one id for this page's life
 export function getSessionId() {
-  let id = localStorage.getItem("ed_session_id");
+  let id = null;
+  try { id = localStorage.getItem("ed_session_id"); } catch (e) { id = memorySessionId; }
   if (!id) {
     id = (crypto.randomUUID && crypto.randomUUID()) ||
-      "s-" + Math.abs(Array.from(localStorage.length + ":" + navigator.userAgent)
+      "s-" + Math.abs(Array.from(Date.now() + ":" + Math.random() + ":" + navigator.userAgent)
         .reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7));
-    localStorage.setItem("ed_session_id", id);
+    memorySessionId = id;
+    try { localStorage.setItem("ed_session_id", id); } catch (e) { /* memory only */ }
   }
   return id;
 }

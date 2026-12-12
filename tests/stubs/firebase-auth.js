@@ -32,6 +32,9 @@ export async function signInWithEmailAndPassword(auth, email, password) {
   window.__signIns.push(email);
   // window.__paused = [emails]: Google has paused these accounts (too many wrong passwords).
   if ((window.__paused || []).includes(email)) { const e = new Error("paused"); e.code = "auth/too-many-requests"; throw e; }
+  // window.__notFound = [emails]: these accounts do not exist (with email-enumeration
+  // protection off; with it on, Firebase answers like a wrong password).
+  if ((window.__notFound || []).includes(email)) { const e = new Error("missing"); e.code = "auth/user-not-found"; throw e; }
   // window.__disabled = [emails]: these accounts are switched off in Firebase.
   if ((window.__disabled || []).includes(email)) { const e = new Error("disabled"); e.code = "auth/user-disabled"; throw e; }
   if (window.__authErrorCode) { const e = new Error("failed"); e.code = window.__authErrorCode; throw e; }

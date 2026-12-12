@@ -23,7 +23,17 @@ const app = document.getElementById("app");
 const sessionId = getSessionId();
 
 // ---- state -----------------------------------------------------------------
-let me = JSON.parse(localStorage.getItem("ed_voter") || "null"); // {name,slug,group,weight,isWriteIn}
+// The phone's storage, or memory where the browser refuses it (Safari "Block All
+// Cookies", some in-app browsers): reading localStorage then throws, and the page
+// used to stop loading (review 2026-12-12). Without it the name is asked each visit.
+const kept = {};
+const ls = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return k in kept ? kept[k] : null; } },
+  set(k, v) { kept[k] = String(v); try { localStorage.setItem(k, v); } catch (e) { /* memory only */ } },
+  del(k) { delete kept[k]; try { localStorage.removeItem(k); } catch (e) { /* memory only */ } },
+};
+let me = null;                  // {name,slug,group,weight,isWriteIn}
+try { me = JSON.parse(ls.get("ed_voter") || "null"); } catch (e) { me = null; }
 let voterTab = "vote";          // "vote" | "results"
 let board;                      // undefined: not known yet; null: not created yet; else config/live
 let boardFromCache = false;     // the last board came from the phone's cache (no connection)
@@ -238,9 +248,9 @@ function wirePicker() {
 }
 function setVoter(v) {
   if (deviceBound() && deviceBound() !== v.slug) { toast("This device has already voted."); return; }
-  me = v; localStorage.setItem("ed_voter", JSON.stringify(v)); render();
+  me = v; ls.set("ed_voter", JSON.stringify(v)); render();
 }
-function deviceBound() { return localStorage.getItem("ed_bound"); }
+function deviceBound() { return ls.get("ed_bound"); }
 
 // ---- vote tab --------------------------------------------------------------
 const CHOICES = [["favour", "In favour", "check"], ["against", "Against", "x"], ["abstain", "Abstain", "minus"]];
@@ -491,15 +501,15 @@ function wireVoter() {
   if (cn) cn.addEventListener("click", (e) => {
     e.preventDefault();
     if (deviceBound()) { toast("This device is locked after voting."); return; }
-    localStorage.removeItem("ed_voter"); me = null; voterTab = "vote"; render();
+    ls.del("ed_voter"); me = null; voterTab = "vote"; render();
   });
   const sv = document.getElementById("switch-voter");
   if (sv) sv.addEventListener("click", (e) => {
     e.preventDefault();
     if (!confirm("Switch to a different voter on this device?\n\nYour previous vote stays recorded until a new one is cast. Using one device for more than one name is flagged for leadership review.")) return;
     // clear the lock + identity, but KEEP the device id so multi-name use is still flagged
-    localStorage.removeItem("ed_voter");
-    localStorage.removeItem("ed_bound");
+    ls.del("ed_voter");
+    ls.del("ed_bound");
     me = null; voterTab = "vote"; render();
   });
   document.querySelectorAll("button[data-c]").forEach((b) =>
@@ -537,7 +547,7 @@ async function submit(choice, picks) {
     const rp = me.isWriteIn ? { group: me.group, weight: me.weight } : resolvedPerson(me.slug);
     const count = await withTimeout(castVote({ pollId: open.id, name: me.name, slug: me.slug, group: rp.group,
       weight: rp.weight, isWriteIn: me.isWriteIn, choice, sessionId, picks }), 15000);
-    localStorage.setItem("ed_bound", me.slug);   // lock this device to this person
+    ls.set("ed_bound", me.slug);   // lock this device to this person
     keepReceipt(open.id, me.slug, choice, picks, count);
     if (picks) picking = { pollId: open.id, picks: new Set(picks) };
     toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));
@@ -567,7 +577,7 @@ async function recordedAnyway(open, choice, picks) {
     const same = v && v.choice === choice && JSON.stringify(v.picks || []) === JSON.stringify(picks || [])
       && (v.sessionIds || []).includes(sessionId);
     if (!same) return false;
-    localStorage.setItem("ed_bound", me.slug);
+    ls.set("ed_bound", me.slug);
     keepReceipt(open.id, me.slug, choice, picks, v.submissionCount);
     if (picks) picking = { pollId: open.id, picks: new Set(picks) };
     toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));

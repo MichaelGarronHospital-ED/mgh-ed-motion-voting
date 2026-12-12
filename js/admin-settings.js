@@ -149,7 +149,8 @@ async function loadHistory(more) {
 const PAGE_NAMES = { vote: "Voting page", screen: "Projector", admin: "Admin console" };
 export function reasonName(code) {
   const c = String(code);
-  if (/wrong-password|invalid-credential|user-not-found|invalid-login/.test(c)) return "wrong password";
+  if (/wrong-password|invalid-credential|invalid-login/.test(c)) return "wrong password";
+  if (c.includes("user-not-found")) return "account missing";
   if (c.includes("too-many-requests")) return "paused, too many tries";
   if (/network-request-failed|timeout/.test(c)) return "no connection";
   return c;

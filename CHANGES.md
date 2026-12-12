@@ -24,6 +24,12 @@ Page only: rules unchanged. From an independent review of voting-17 (2026-12-12)
 - **"Paused" wins the message.** If any account tried answered "paused", that is what the
   phone says (with its 5-minute wait), not the last account's answer. `user-not-found` now
   means a missing account (hand over), never a wrong password.
+- **A refused password is sent at most once more** from a page (refused twice, by any
+  accounts, it is not sent again). In one browser with two pages open each page may send
+  it once more; the shared wait still slows them.
+- **Storage refused** (Safari "Block All Cookies", some in-app browsers): the voting page
+  used to stop loading. It now keeps the name in memory and works; the name is asked each
+  visit.
 - **Projector:** signed out, its password screen is no longer redrawn every second while
   a timer runs (it emptied the box and lost the message).
 - Wording: "many wrong tries pause sign-in" (no longer "for everyone").

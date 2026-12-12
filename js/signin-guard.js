@@ -7,9 +7,10 @@
 //  in 45 minutes paused it, and everyone not already signed in was locked out.
 //  Since voting-17 the ED password opens twenty accounts (db.js voterSignIn);
 //  this keeps each device from adding wrong tries to any of them:
-//  - a password Google refused as wrong is not sent again from the same page
-//    (Safari offers to save a password before it knows it was wrong, then fills
-//    it in again);
+//  - a password Google refused as wrong is sent at most once more from the same
+//    page, to the device's next ED account (the first may be an odd one out),
+//    then not again (Safari offers to save a password before it knows it was
+//    wrong, then fills it in again);
 //  - from the 2nd wrong try in a row the device waits before the next one
 //    (5 s, then 15 s, then 60 s);
 //  - after "too many tries" it waits 5 minutes: every extra try can make the
@@ -50,7 +51,7 @@ export const ED_WORDS = { wrong: "That's not the ED password.", name: "the ED pa
 export const ADMIN_WORDS = { wrong: "Incorrect password.", name: "the Admin password", ask: "Check it" };
 
 export function signInGuard(acct, page, now = () => Date.now()) {
-  const refused = new Map();        // password -> { t: when refused, by: Set of the ED accounts that refused it ("any" if not known) }
+  const refused = new Map();        // password -> { t: when refused, n: refusals, by: Set of the ED accounts that refused it ("any" if not known) }
   const me = Math.random().toString(36).slice(2);
   let sending = null;
   const left = () => {
@@ -62,7 +63,7 @@ export function signInGuard(acct, page, now = () => Date.now()) {
   // or by the Admin account, it is wrong (review 2026-12-12).
   const wasRefused = (typed) => {
     const r = refused.get(typed);
-    if (r && now() - r.t >= 0 && now() - r.t < FORGET_MS) return r.by.has("any") || r.by.size >= 2 || r.by.has(edSlot());
+    if (r && now() - r.t >= 0 && now() - r.t < FORGET_MS) return r.by.has("any") || r.n >= 2 || r.by.has(edSlot());
     refused.delete(typed);
     return false;
   };
@@ -128,9 +129,10 @@ export function signInGuard(acct, page, now = () => Date.now()) {
     let msg;
     if (isWrongPassword(e)) {
       const r = refused.get(typed);
-      const by = r && t - r.t >= 0 && t - r.t < FORGET_MS ? r.by : new Set();
+      const fresh = r && t - r.t >= 0 && t - r.t < FORGET_MS;
+      const by = fresh ? r.by : new Set();
       by.add(e && Number.isInteger(e.edAccount) ? e.edAccount : "any");
-      refused.set(typed, { t, by });
+      refused.set(typed, { t, n: (fresh ? r.n : 0) + 1, by });   // refused twice, by any accounts: not sent again
       const recent = s.last && t >= s.last && t - s.last < RESET_MS;   // a clock set back starts again too
       s.wrong = (recent ? Number(s.wrong) || 0 : 0) + 1;
       s.last = t;
