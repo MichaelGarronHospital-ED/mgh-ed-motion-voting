@@ -321,6 +321,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   goes right after the original (`order` + 0.5), into another meeting last at the main
   level (`agendaEnd`); the copy never carries a `number`. Re-open is for "closed by
   mistake".
+- **Amendments are voted before their motion** (voting-22, console prompts only).
+  `count.js passedAmendments` (amendments with a saved "pass", not trashed or replaced;
+  for a re-vote copy also the original's that passed after it opened) drives the
+  "An amendment to this motion passed" hint (Motions row, Results draft card) and Open's
+  question "Is its change already in this motion's wording?". Opening an amendment of an
+  open motion, or any close-to-open, says the closed motion's result is saved; an
+  amendment passed (or re-opened) after its motion was voted points to Re-vote.
 - **Agenda numbers are kept** (voting-21, `count.js agendaOrder`). Once a motion opens,
   the number saved then (`number`, written by `openPoll`) is its number everywhere, for
   good: console rows and questions, phones, the projector, voters' earlier results,

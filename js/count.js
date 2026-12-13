@@ -468,6 +468,28 @@ export function groupOpened(polls, id) {
 export function draftsToMove(polls, topId) {
   return groupOpened(polls, topId) ? [] : groupIds(polls, topId);
 }
+// The amendments of a motion that passed (voting-22): a saved "pass" result,
+// not in the Trash, not replaced by a re-vote. For a re-vote copy, also the
+// amendments of the motion it re-votes (and so on back) that passed after
+// that motion opened: its wording, copied from the original, never had them.
+// One voted before the original opened was put in its wording then.
+// Returns the amendments, by their place on the agenda.
+export function passedAmendments(polls, id) {
+  const byId = Object.fromEntries(polls.map((p) => [p.id, p]));
+  const passed = (a) => !a.deleted && !a.supersededBy && a.result && a.result.outcome === "pass";
+  const out = polls.filter((a) => a.amends === id && passed(a));
+  const seen = new Set([id]);
+  let anc = byId[id] && byId[id].revoteOf ? byId[byId[id].revoteOf] : null;
+  while (anc && !seen.has(anc.id)) {
+    seen.add(anc.id);
+    const opened = tsMillis(anc.openedAt);
+    const from = anc;
+    polls.filter((a) => a.amends === from.id && passed(a) && !(opened && tsMillis(a.closedAt) && tsMillis(a.closedAt) < opened))
+      .forEach((a) => out.push(a));
+    anc = anc.revoteOf ? byId[anc.revoteOf] : null;
+  }
+  return out.sort((x, y) => (Number(x.order) || 0) - (Number(y.order) || 0));
+}
 // Agenda numbers to save (voting-21): opened motions in a meeting (open or
 // closed, not in the Trash) whose number on the agenda is not the one saved.
 // That is a motion with none (closed in Earlier motions, then moved into a

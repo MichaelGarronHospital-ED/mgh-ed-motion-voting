@@ -6,6 +6,7 @@
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
   movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, groupIds, groupOpened, gateIsOpen,
+  passedAmendments,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
 import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-21";
@@ -258,7 +259,8 @@ function motionRow(p, agenda) {
   // An amendment whose motion is archived (by an older console, before fix
   // round 11) says so: it never reads as an amendment to the motion above it.
   const orphan = agenda && p.amends ? S.polls.find((x) => x.id === p.amends && x.archived && !x.deleted) : null;
-  const amendPassed = S.polls.some((a) => a.amends === p.id && a.result && a.result.outcome === "pass") && p.status === "draft";
+  // A re-vote copy is reminded too (voting-22): it copied the old wording.
+  const amendPassed = p.status === "draft" && passedAmendments(S.polls, p.id).length > 0;
   const times = [p.status !== "draft" && p.openedAt && `Opened ${clockTime(p.openedAt)}`, p.status === "closed" && p.closedAt && `closed ${clockTime(p.closedAt)}`].filter(Boolean).join(", ");
   const meetings = currentMeetings().filter((m) => !m.deleted && m.id !== p.meetingId);
   // A main motion can be moved (a motion filed under the wrong meeting):
@@ -273,9 +275,11 @@ function motionRow(p, agenda) {
   const order = agenda ? iconBtn("up", `Move ${label} up`, `data-act="up" data-id="${id}"`, "ed-btn-plain", "Move up")
       + iconBtn("down", `Move ${label} down`, `data-act="down" data-id="${id}"`, "ed-btn-plain", "Move down") : "";
   const canAmend = agenda && agenda.depth < 2 && p.status !== "closed";
+  // Amendments are voted before their motion (voting-22): under an open one, say what Open will do.
   const amendForm = amendingId === p.id ? `<form class="card-inset stack-sm" data-amend="${id}">
       <label class="ed-label" for="amend-${id}">Amendment wording (what it changes)
         <textarea class="ed-field" id="amend-${id}" rows="2"></textarea></label>
+      ${p.status === "open" ? `<p class="ed-hint">${escapeHtml(num ? `Motion ${num} is open. Opening this amendment closes motion ${num} and saves its result.` : "This motion is open. Opening this amendment closes it and saves its result.")}</p>` : ""}
       <div class="row"><button type="submit" class="ed-btn ed-btn-filled btn-sm">Add amendment</button>
         <button type="button" class="ed-btn ed-btn-plain btn-sm" data-act="amend-cancel" data-id="${id}">Cancel</button></div></form>` : "";
   const details = `<details class="about details-fold"><summary>Details</summary>
