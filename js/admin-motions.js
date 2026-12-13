@@ -5,7 +5,7 @@
 // Trash. Each row shows only the actions needed now; the rest are under More.
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
-  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, renumbers, groupIds, restorePlace,
+  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, groupIds, groupOpened,
 } from "./db.js?v=voting-20";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
 import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-20";
@@ -95,6 +95,7 @@ const THRESH_SELECT = (id, v) => `<label class="ed-label">Pass rule
         </select></label>`;
 
 // Agenda numbers of every motion (per meeting), for the rows and messages.
+// agendaOrder gets each meeting's full list (Trash and Archived too).
 export function numbers() {
   const out = {};
   const byM = {};
@@ -103,19 +104,7 @@ export function numbers() {
   return out;
 }
 R.numbers = numbers;
-// "Motion 2" or "Amendment 2a" for a message, from its agenda number. An
-// archived one keeps its number but has no row on the agenda, so the message
-// says where to find it (its row under Archived shows the number).
-function votedName(p, nums) {
-  const r = nums[p.id];
-  if (!r) return "A motion";
-  return `${p.amends ? "Amendment" : "Motion"} ${r.number}${p.archived ? " (archived, listed under Archived)" : ""}`;
-}
-// Why that motion's number is kept: voted, or open with no vote yet (phones
-// already show its number; fix round 10). "was already voted" or "is open for voting".
-const openNoVote = (p) => p.status === "open" && !((p.voteCount || 0) > 0) && !p.result;
-const votedWas = (p) => (openNoVote(p) ? "is open for voting" : "was already voted");
-// "Motion 2" for an archived motion, from its agenda number (else its wording).
+// "Motion 2" or "Amendment 2a", from its agenda number (else its wording).
 function archivedName(p, nums) {
   const r = nums[p.id];
   return r ? `${p.amends ? "Amendment" : "Motion"} ${r.number}` : `"${p.text}"`;
@@ -141,8 +130,9 @@ let lastSelId;                 // the meeting the Add form's open state belongs 
 const itemsOf = (d) => [...d.querySelectorAll(".menu-item")].map((b) => b.dataset.act).join(",");
 
 // A meeting's agenda rows, numbered as phones, the projector and the records
-// number them (every motion not in the Trash, archived ones included), then
-// the archived ones left out: they are listed under Archived.
+// number them (agendaOrder over the meeting's full list: an archived motion
+// that was opened keeps its number), then the archived ones left out: they
+// are listed under Archived.
 function meetingRows(polls, meetingId) {
   return agendaOrder(polls.filter((p) => p.meetingId === meetingId)).filter((r) => !r.poll.archived);
 }
@@ -237,13 +227,6 @@ export function renderMotions() {
   }
 }
 
-// The motion or any amendment below it is open (a vote in progress).
-function groupOpen(id) {
-  const ids = [id];
-  for (let i = 0; i < ids.length; i++) S.polls.filter((x) => x.amends === ids[i] && !x.deleted).forEach((x) => ids.push(x.id));
-  return ids.some((x) => (S.polls.find((q) => q.id === x) || {}).status === "open");
-}
-
 function motionRow(p, agenda) {
   // editing allowed only before the first vote, and never once a result is saved
   const locked = (p.voteCount || 0) > 0 || !!p.result;
@@ -270,9 +253,10 @@ function motionRow(p, agenda) {
   const times = [p.status !== "draft" && p.openedAt && `Opened ${clockTime(p.openedAt)}`, p.status === "closed" && p.closedAt && `closed ${clockTime(p.closedAt)}`].filter(Boolean).join(", ");
   const meetings = currentMeetings().filter((m) => !m.deleted && m.id !== p.meetingId);
   // A main motion can be moved (a motion filed under the wrong meeting):
-  // "Move to a meeting" in More shows the choice. Never while it or one of its
-  // amendments is open: the result belongs to the meeting it is voted in.
-  const canMove = !p.amends && meetings.length && !groupOpen(p.id);
+  // "Move to a meeting" in More shows the choice. Never once it or one of its
+  // amendments was opened in a meeting: its results and numbers belong to the
+  // meeting it was voted in (re-vote it in the other meeting instead).
+  const canMove = !p.amends && meetings.length && (!p.meetingId || !groupOpened(S.polls, p.id));
   const move = canMove && (!agenda || movingId === p.id) ? `<span class="row move-to">
       <label class="sr" for="move-${id}">Meeting to move ${escapeHtml(label)} to</label>
       <select class="ed-field btn-sm" id="move-${id}" data-move-target="${id}">${meetings.sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(meetingLabel(m))}</option>`).join("")}</select>
@@ -330,12 +314,17 @@ function motionRow(p, agenda) {
   </div>`;
 }
 
-function archivedRow(p, nums) {
-  // Its agenda number and meeting: it still holds that number, and a refusal
-  // may name it by that number.
+// Where an archived or trashed motion was on its agenda: its saved number (or,
+// archived, the number it keeps for an opened amendment) and its meeting. The
+// number stays reserved for it.
+function whereWas(p, nums) {
   const r = p.meetingId && nums[p.id];
-  const m = r && currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
-  const where = r ? `${p.amends ? "Amendment" : "Motion"} ${r.number}${m ? `, ${meetingLabel(m)}` : ""}` : "";
+  const n = (typeof p.number === "string" && p.number) || (r && r.number) || "";
+  const m = n && p.meetingId ? currentMeetings().find((x) => x.id === p.meetingId && !x.deleted) : null;
+  return n ? `${p.amends ? "Amendment" : "Motion"} ${n}${m ? `, ${meetingLabel(m)}` : ""}` : "";
+}
+function archivedRow(p, nums) {
+  const where = whereWas(p, nums);
   return `<div class="poll-item">
     <div class="text"><div class="meta"><span class="ed-pill ed-pill-quiet">Archived</span>${where ? `<span class="ed-hint">${escapeHtml(where)}</span>` : ""}</div><p>${escapeHtml(p.text)}</p></div>
     <div class="row">
@@ -344,8 +333,9 @@ function archivedRow(p, nums) {
   </div>`;
 }
 function trashedRow(p) {
+  const where = whereWas(p, {});
   return `<div class="poll-item">
-    <div class="text"><div class="meta"><span class="ed-pill ed-pill-quiet">In trash</span></div><p>${escapeHtml(p.text)}</p></div>
+    <div class="text"><div class="meta"><span class="ed-pill ed-pill-quiet">In trash</span>${where ? `<span class="ed-hint">${escapeHtml(where)}</span>` : ""}</div><p>${escapeHtml(p.text)}</p></div>
     <div class="row">
       <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="restore" data-id="${escapeHtml(p.id)}">Restore</button>
       <button type="button" class="ed-btn ed-btn-danger btn-sm" data-act="purge" data-id="${escapeHtml(p.id)}">Delete permanently</button>
@@ -401,15 +391,7 @@ export async function motionAction(act, id) {
   } else if (act === "up" || act === "down") {
     pendingFocus = [act, id];
     try { if (!(await movePoll(id, act))) { toast(act === "up" ? "Already first." : "Already last."); renderMotions(); } }
-    catch (e) {
-      if (e && e.why === "renumber") {
-        // A voted motion keeps the number the room voted it under (fix round 5).
-        toast(`Not moved: ${e.poll ? `${votedName(e.poll, nums)} ${votedWas(e.poll)}` : "A motion was already voted"}. Moving this would change its number in the meeting's records.`);
-        renderMotions();
-        return;
-      }
-      pendingFocus = null; R.actionFailed(e, "Not allowed: the database refused this change.");
-    }
+    catch (e) { pendingFocus = null; R.actionFailed(e, "Not allowed: the database refused this change."); }
   } else if (act === "amend") {
     const r = nums[id];
     if (r && r.depth >= 2) { toast("Vote on this amendment first."); return; }
@@ -425,21 +407,19 @@ export async function motionAction(act, id) {
     if (!sel) return;
     const m = currentMeetings().find((x) => x.id === sel.value);
     if (!m) return;
-    if (groupOpen(id)) { toast("Not moved: a vote on this motion is open. Close it first."); movingId = null; renderMotions(); return; }
-    // A voted motion after it on the agenda keeps the number it was voted under.
-    const later = renumbers(polls, groupIds(polls, id))[0];
-    if (later) {
-      toast(`Not moved: ${votedName(later, nums)} comes after it on this agenda and ${votedWas(later)}. Moving this one would change that number in the meeting's records.`);
-      movingId = null; renderMotions(); return;
+    try { await moveToMeeting(id, m.id); toast(`Moved to ${meetingLabel(m)}.`); R.historyChanged(); movingId = null; }
+    catch (e) {
+      // Voted or opened in its meeting meanwhile (another laptop): it stays there.
+      if (e && e.why === "voted") { toast("Not moved: a motion in it was voted in this meeting, and its result stays there. Re-vote it in the other meeting instead."); movingId = null; renderMotions(); }
+      else await R.actionFailed(e, "Not allowed: the database refused this change.");
     }
-    if (await guard(moveToMeeting(id, m.id), `Moved to ${meetingLabel(m)}.`)) movingId = null;
   } else if (act === "archive") {
     // Its amendments go with it, in the same write (fix round 11): left on the
     // agenda they would sit under the motion before it, numbered as its own.
     const pollOf = (k) => polls.find((p) => p.id === k) || {};
     const kids = groupIds(polls.filter((p) => !p.deleted), id).slice(1).filter((k) => !pollOf(k).archived);
     const openKid = kids.map(pollOf).find((p) => p.status === "open");
-    if (openKid) { toast(`Not archived: ${votedName(openKid, nums)} is open for voting. Close it first.`); return; }
+    if (openKid) { toast(`Not archived: ${archivedName(openKid, nums)} is open for voting. Close it first.`); return; }
     if (kids.length && !confirm(`Archive this motion and its ${kids.length} amendment${kids.length === 1 ? "" : "s"}? They are hidden from voters and keep their numbers. An amendment is never left on the agenda without its motion.`)) return;
     await guard(setArchived(id, true, kids), kids.length ? "Motion and its amendments archived." : "Motion archived.");
   } else if (act === "unarchive") {
@@ -470,38 +450,21 @@ export async function motionAction(act, id) {
     if (await guard(updatePoll(id, patch), "Motion updated.", "Not allowed: voting has started, so the wording is locked.")) { editingId = null; renderMotions(); }
   } else if (act === "del") {
     // Its amendments (and theirs), deepest first: they go before the motion,
-    // so no amendment ever stands alone on the agenda, numbered as a motion
-    // (fix round 8).
+    // so no amendment ever stands alone on the agenda (fix round 8). Nothing
+    // is refused for its number (voting-21): a saved number stays reserved in
+    // the Trash, so no other motion's number changes.
     const shown = polls.filter((p) => !p.deleted);
     const kids = groupIds(shown, id).slice(1).reverse();
-    const pollOf = (k) => polls.find((p) => p.id === k) || {};
-    // A voted motion in a meeting never goes (round 8): its number and saved
-    // result are in the meeting's records, and the Trash would free its number
-    // for the next motion. Nor does a step that changes a voted motion's
-    // number (round 6). Each step is checked in the order it is written.
-    // An open motion with no ballot and no saved result is not voted yet: it
-    // may go (opened by mistake), as long as no other voted number changes.
-    const votedYet = (p) => p.status !== "open" || (p.voteCount || 0) > 0 || !!p.result;
-    const blocked = (ids) => {
-      const own = ids.map(pollOf).find((p) => p.meetingId && p.status && p.status !== "draft" && votedYet(p));
-      if (own) return { hit: own, own: true };
-      const hit = ids.map((_, i) => renumbers(polls, ids.slice(0, i + 1))[0]).find(Boolean);
-      return hit ? { hit } : null;
-    };
-    const all = [...kids, id];
-    const refuse = (b, hint) => toast(b.own
-      ? `Not moved to Trash: ${votedName(b.hit, nums)} ${votedWas(b.hit)}, and its number and result belong to this meeting's records. Archive it instead: it is hidden from voters and keeps its place.`
-      : `Not moved to Trash: ${votedName(b.hit, nums)} ${votedWas(b.hit)}, and moving this to the Trash would change that number in the meeting's records. ${hint || "Archive it instead: it is hidden from voters and keeps its place, so no number changes."}`);
-    const alone = blocked([id]);
-    if (alone && (!kids.length || blocked(all))) { refuse(alone); return; }
+    const p = polls.find((x) => x.id === id) || {};
+    const n = (typeof p.number === "string" && p.number) || (nums[id] && nums[id].number) || "";
     // An open one (no vote yet) stops being open in the same write and waits
     // in the Trash as a draft (db.js trashPoll, fix round 10).
-    if (!confirm(pollOf(id).status === "open"
+    if (!confirm(p.status === "open"
       ? "Move this motion to Trash? Voting on it stops now. It's hidden from voters, and you can restore it from the Trash section below as a draft, to open again later."
+      : p.status === "closed" && p.meetingId && n
+      ? `Move motion ${n} to the Trash? Its saved result leaves phones and this meeting's records until you restore it. Number ${n} stays reserved for it.`
       : "Move this motion to Trash? It's hidden from voters but you can restore it from the Trash section below.")) return;
     const withKids = kids.length > 0 && confirm(`Also move its ${kids.length} amendment${kids.length === 1 ? "" : "s"} to Trash?`);
-    const b = blocked(withKids ? all : [id]);
-    if (b) { refuse(b, withKids ? "" : "Move its amendments to the Trash with it, or archive it instead: it is hidden from voters and keeps its place."); return; }
     // A first vote that reached the motion meanwhile keeps it open (why "voted").
     const trash = async (k) => {
       try { await trashPoll(k); toast("Moved to Trash."); R.historyChanged(); return true; }
@@ -514,23 +477,18 @@ export async function motionAction(act, id) {
     for (const k of withKids ? kids : []) if (!(await trash(k))) return;
     await trash(id);
   } else if (act === "restore") {
-    // Back in its old place; a draft whose old place would change a voted
-    // motion's number goes last instead (fix round 7); else refused.
+    // Back in its old place, under its own number (kept while it was in the
+    // Trash). One left open in the Trash with no vote comes back as a draft
+    // (fix round 10).
     const p = polls.find((x) => x.id === id) || {};
-    const { refused, last } = restorePlace(polls, id);
-    if (refused) {
-      toast(`Not restored: ${votedName(refused, nums)} ${votedWas(refused)}, and restoring this motion would change that number in the meeting's records. ${p.status && p.status !== "draft" && !openNoVote(p) ? "It stays in the Trash with its saved result." : "Add it again instead: a new motion goes last."}`);
-      return;
-    }
-    const underMotion = p.amends && polls.some((x) => x.id === p.amends && !x.deleted);
-    // One left open in the Trash with no vote comes back as a draft (round 10).
-    await guard(restorePoll(id), last
-      ? `Restored at the end of ${underMotion ? "its motion's amendments" : "the agenda"}, so ${votedName(last, nums)}, ${openNoVote(last) ? "open for voting" : "already voted"}, keeps its number.`
-      : (p.status === "open" && !openNoVote(p) ? "Motion restored. Its vote is open again on phones: close it if it should not be." : "Motion restored."));
+    const openNoVote = p.status === "open" && !((p.voteCount || 0) > 0) && !p.result;
+    const byMistake = p.status === "draft" && typeof p.number === "string" && p.number;   // opened by mistake, then trashed
+    await guard(restorePoll(id), openNoVote || byMistake ? "Restored as a draft."
+      : p.status === "open" ? "Motion restored. Its vote is open again on phones: close it if it should not be." : "Motion restored.");
   } else if (act === "purge") {
     const poll = polls.find((p) => p.id === id);
     const n = poll && poll.voteCount ? poll.voteCount : 0;
-    if (confirm(`Permanently delete this motion${n ? ` and its ${n} recorded vote(s)` : ""}? This cannot be undone.`)) {
+    if (confirm(`Permanently delete this motion${n ? ` and its ${n} recorded vote(s)` : ""}? This cannot be undone.${poll && poll.number ? ` Its number, ${poll.number}, can then go to another motion.` : ""}`)) {
       await guard(purgePoll(id), "Permanently deleted.", "Not allowed: only a motion in the Trash can be deleted permanently.");
     }
   }

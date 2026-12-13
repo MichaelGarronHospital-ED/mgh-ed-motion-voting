@@ -10,8 +10,8 @@ import {
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove, renumbers, groupIds,
-  trashPoll,
+  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
+  trashPoll, saveMissingNumbers, numbersToSave,
 } from "./db.js?v=voting-20";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
@@ -343,6 +343,7 @@ function healResults() {
   if (!S.ready || S.dbUpdate) return;
   const old = S.polls.filter((p) => p.status === "closed" && !p.result && (p.closedAt === undefined || p.closedAt === null) && !p._pending);
   if (old.length && !catchUpRunning && !catchUpBlocked) runCatchUp();
+  else if (!catchUpRunning) healNumbers();
   const now = Date.now();
   S.polls.filter((p) => p.status === "closed" && !p.result && tsMillis(p.closedAt) !== null && !S.saving.has(p.id)).forEach((p) => {
     if (!retryAt.has(p.id)) {
@@ -379,7 +380,30 @@ async function runCatchUp() {
       S.catchup = { kind: "offline", text: `${n} earlier result${n === 1 ? " is" : "s are"} not saved yet: no connection. They save on the next sign-in.` };
       catchUpBlocked = true;
     }
-  } finally { catchUpRunning = false; R.results(); }
+  } finally { catchUpRunning = false; R.results(); healNumbers(); }
+}
+// Right after the results catch-up, behind the same gate: opened motions whose
+// agenda number was never saved (or was saved twice by older data) get the
+// number they show saved (db.js saveMissingNumbers, voting-21). Never while
+// this laptop has writes pending. Each motion and number is tried once per
+// page; a failure is said once and not tried again until the next sign-in.
+let numbersRunning = false, numbersBlocked = false;
+const numbersTried = new Set();
+async function healNumbers() {
+  if (!S.ready || S.dbUpdate || S.pending || S.offline || numbersRunning || numbersBlocked) return;
+  const todo = numbersToSave(S.polls).filter((r) => !numbersTried.has(`${r.id}:${r.number}`));
+  if (!todo.length) return;
+  todo.forEach((r) => numbersTried.add(`${r.id}:${r.number}`));
+  numbersRunning = true;
+  try {
+    const n = await saveMissingNumbers();
+    if (n) toast(n === 1 ? "Saved the agenda number of 1 earlier motion. Nothing it shows has changed."
+      : `Saved the agenda numbers of ${n} earlier motions. Nothing they show has changed.`);
+  } catch (e) {
+    numbersBlocked = true;
+    console.warn("number catch-up failed", e);
+    await actionFailed(e, "Agenda numbers of earlier motions were not saved: the database refused it.");
+  } finally { numbersRunning = false; }
 }
 R.retryCatchUp = () => { catchUpBlocked = false; S.catchup = null; healResults(); R.results(); };
 async function backgroundSave(id) {
@@ -532,33 +556,6 @@ async function actionFailed(e, refusedText) {
 }
 R.actionFailed = actionFailed;
 
-// The voted motion that keeps a draft in its meeting (draftsToMove): the
-// first voted one below the highest draft above it (or itself) that stays.
-function votedWith(id) {
-  const byId = (x) => S.polls.find((q) => q.id === x);
-  let a = byId(id);
-  while (a && a.amends && (byId(a.amends) || {}).status === "draft") a = byId(a.amends);
-  const ids = a ? [a.id] : [];
-  for (let i = 0; i < ids.length; i++) {
-    const kids = S.polls.filter((x) => x.amends === ids[i]);
-    const v = kids.find((x) => x.status !== "draft" && !x.deleted) || kids.find((x) => x.status !== "draft");
-    if (v) return v;
-    kids.forEach((x) => ids.push(x.id));
-  }
-  return null;
-}
-// The voted motion after a draft on its agenda that keeps it in its meeting
-// (draftsToMove, round 3): taking the draft, or a draft above it, out would
-// change that motion's number.
-function votedAfter(id) {
-  const byId = (x) => S.polls.find((q) => q.id === x);
-  for (let a = byId(id); a && a.status === "draft"; a = a.amends ? byId(a.amends) : null) {
-    const v = renumbers(S.polls, groupIds(S.polls, a.id))[0];
-    if (v) return v;
-  }
-  return null;
-}
-
 // A motion an older console left open in the Trash with no vote yet goes back
 // to a draft (trashPoll) before Open, Re-open or End meeting closes the open
 // motion: nothing hidden is closed with a result nobody voted, and nobody is
@@ -585,22 +582,14 @@ async function openFlow(id) {
   if (main && main.status === "closed" && !confirm("The main motion has already been voted. Open this amendment anyway?")) return;
   let m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
   // Its meeting was left open from an earlier day: end it, and open this
-  // motion (with its amendments not voted yet) in today's meeting instead. A
-  // motion already voted stays in that meeting's records, and so does a motion
-  // with a voted amendment (count.js draftsToMove): it opens there, asked first.
+  // motion (with its amendments) in today's meeting instead. A group with a
+  // motion opened or voted there stays with that day's records (count.js
+  // draftsToMove: whole group or nothing): it opens there, asked first.
   let top = p;
   while (top.amends) top = S.polls.find((x) => x.id === top.amends) || { id: top.id };
   const stale = m && m.status === "open" && R.staleOpenMeeting() && R.staleOpenMeeting().id === m.id;
   if (stale && !draftsToMove(S.polls, top.id).includes(id)) {
-    const v = votedWith(id), after = v ? null : votedAfter(id);
-    const name = (x) => `${x.amends ? "amendment" : "motion"} ${n(x.id)}`;
-    if (after || !v) {
-      const what = after && n(after.id) ? name(after) : "a motion";
-      if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and ${what}, after this one on its agenda, was voted in it. This motion stays in that meeting, so that day's records keep the numbers they were voted under. Open it there?`)) return;
-    } else {
-      const what = n(v.id) ? name(v) : "an amendment to it";
-      if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and ${what} was voted in it. This motion stays in that meeting with it, so that day's records keep them together. Open it there?`)) return;
-    }
+    if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and a motion in this group was opened or voted in it. This motion opens there, so its results stay together. Open it there?`)) return;
   } else if (stale) {
     if (!confirm(`${R.staleAsk(m)} This motion moves to today's meeting.`)) return;
     if (!(await R.endFlow(m.id))) return;

@@ -82,47 +82,29 @@ class TestCountingRules(Base):
               { id: 'a', order: 0 }, { id: 'b', order: 1, deleted: true }, { id: 'c', order: 2 }]);""")
         self.assertEqual(nums, {"a": "1", "c": "2"})
 
-    def test_drafts_to_move_keep_a_voted_amendment_with_its_motion(self):
-        """Which drafts of a group leave a meeting left open from an earlier
-        day (voting-21): a draft goes with its parent, or alone under a voted
-        one, but never while something below it was voted, and never away
-        from a parent draft that stays."""
+    def test_drafts_to_move_take_the_whole_group_or_nothing(self):
+        """Which motions of a group leave a meeting left open from an earlier
+        day (voting-21): the whole group when nothing in it was opened, top
+        first; none when any motion in it (an amendment, or one in the Trash)
+        was opened or voted: it stays with that day's records."""
         got = self.unit("""
-            const P = (id, status, amends) => ({ id, status, ...(amends ? { amends } : {}) });
+            const P = (id, status, amends, extra) => ({ id, status, ...(amends ? { amends } : {}), ...(extra || {}) });
             const polls = [
-              P('m', 'draft'), P('ma', 'closed', 'm'), P('mb', 'draft', 'm'), P('mb1', 'draft', 'mb'),
-              P('c', 'closed'), P('ca', 'draft', 'c'), P('ca1', 'closed', 'ca'), P('ca2', 'draft', 'ca'),
-              P('cb', 'draft', 'c'), P('cb1', 'draft', 'cb'), P('cc', 'closed', 'c'), P('cc1', 'draft', 'cc'),
-              P('d', 'draft'), P('da', 'draft', 'd')];
-            return ['m', 'c', 'd'].map((t) => c.draftsToMove(polls, t).sort());""")
-        self.assertEqual(got, [[], ["cb", "cb1", "cc1"], ["d", "da"]])
+              P('m', 'draft'), P('ma', 'closed', 'm'), P('mb', 'draft', 'm'),
+              P('d', 'draft'), P('da', 'draft', 'd'), P('da1', 'draft', 'da'),
+              P('t', 'draft'), P('ta', 'closed', 't', { deleted: true }),
+              P('o', 'draft'), P('oa', 'open', 'o')];
+            return ['m', 'd', 't', 'o'].map((t) => c.draftsToMove(polls, t));""")
+        self.assertEqual(got, [[], ["d", "da", "da1"], [], []])
 
-    def test_a_draft_before_a_voted_motion_stays_so_its_number_holds(self):
-        """Voting-21, round 3: a draft placed before a voted motion on a
-        meeting's agenda stays in that meeting. Taking it out would move the
-        voted motion up a number in that day's records and earlier results."""
+    def test_group_opened(self):
         got = self.unit("""
-            const P = (id, status, order, amends) => ({ id, status, order, meetingId: 'old', ...(amends ? { amends } : {}) });
-            const polls = [
-              P('aa1', 'draft', 0), P('bb2', 'closed', 1),
-              P('aa2a', 'draft', 0, 'bb2'), P('bb2b', 'closed', 1, 'bb2'), P('cc2c', 'draft', 2, 'bb2'),
-              P('dd3', 'draft', 2), P('dd3a', 'draft', 0, 'dd3')];
-            return {
-              first: c.draftsToMove(polls, 'aa1'),
-              under: c.draftsToMove(polls, 'bb2').sort(),
-              last: c.draftsToMove(polls, 'dd3'),
-              hit: c.renumbers(polls, ['aa1']).map((p) => p.id).sort(),
-              hitAmend: c.renumbers(polls, ['aa2a']).map((p) => p.id),
-              none: c.renumbers(polls, ['dd3', 'dd3a']),
-              group: c.groupIds(polls, 'bb2'),
-            };""")
-        self.assertEqual(got["first"], [])                  # motion 2 was voted after it
-        self.assertEqual(got["under"], ["cc2c"])            # 2a stays (2b was voted after it); 2c may go
-        self.assertEqual(got["last"], ["dd3", "dd3a"])      # nothing voted after it
-        self.assertEqual(got["hit"], ["bb2", "bb2b"])
-        self.assertEqual(got["hitAmend"], ["bb2b"])
-        self.assertEqual(got["none"], [])
-        self.assertEqual(got["group"], ["bb2", "aa2a", "bb2b", "cc2c"])
+            const P = (id, status, amends, extra) => ({ id, status, ...(amends ? { amends } : {}), ...(extra || {}) });
+            const polls = [P('a', 'draft'), P('a1', 'draft', 'a'), P('b', 'draft'), P('b1', 'draft', 'b'),
+              P('b11', 'closed', 'b1', { deleted: true }), P('c', 'open'), P('d', 'draft', null, { number: '4' })];
+            return ['a', 'b', 'c', 'd', 'b1'].map((id) => c.groupOpened(polls, id));""")
+        # A draft that keeps a number (opened by mistake, back to a draft) is not opened.
+        self.assertEqual(got, [False, True, True, False, True])
 
     def test_agenda_end_counts_an_amendment_that_came_on_alone(self):
         """Fix round 4: an amendment whose motion is in another meeting is a
@@ -140,38 +122,146 @@ class TestCountingRules(Base):
                      noMeeting: c.agendaEnd(polls, null, null) };""")
         self.assertEqual(got, {"main": 1, "kids": 4, "away": 1, "empty": -1, "noMeeting": 3})
 
-    def test_a_revote_copy_never_renumbers_a_motion_voted_after_it(self):
-        """Fix round 4: a re-vote copy goes right after the original, unless a
-        motion voted after the original would change number; then last."""
-        got = self.unit("""
-            const P = (id, order, status, amends) => ({ id, order, status, meetingId: 'y', ...(amends ? { amends } : {}) });
-            const voted = [P('a', 0, 'closed'), P('b', 1, 'closed')];
-            const drafts = [P('a', 0, 'closed'), P('b', 1, 'draft')];
-            const kids = [P('a', 0, 'closed'), P('a1', 0, 'closed', 'a'), P('a2', 1, 'closed', 'a'), P('b', 1, 'closed')];
-            const copyOf = (p) => ({ meetingId: 'y', status: 'draft', ...(p.amends ? { amends: p.amends } : {}) });
-            return [c.revoteOrder(voted, voted[0], copyOf(voted[0])), c.revoteOrder(drafts, drafts[0], copyOf(drafts[0])),
-                    c.revoteOrder(kids, kids[1], copyOf(kids[1])), c.revoteOrder(voted, voted[1], copyOf(voted[1]))];""")
-        self.assertEqual(got, [2, 0.5, 2, 1.5])
+    # ---- kept numbers (voting-21) ------------------------------------------
+    SCEN = """
+        let t = 0;
+        const P = (id, order, extra = {}) => ({ id, order, status: 'draft', meetingId: 'm', createdAt: ++t, ...extra });
+        const V = (id, order, number, extra = {}) => P(id, order, { status: 'closed', number, ...extra });
+        const N = (polls) => c.agendaNumbers(polls);
+    """
 
-    def test_a_reorder_that_renumbers_a_voted_motion_is_found(self):
-        """Voting-21, fix round 5: Up/Down never changes the number of a
-        motion already voted (open or closed), nor of a voted amendment below
-        a moved draft. reorderRenumbers names the voted motions that would."""
-        got = self.unit("""
-            const P = (id, status, order, amends) => ({ id, status, order, meetingId: 't', ...(amends ? { amends } : {}) });
-            const polls = [P('c1', 'closed', 0), P('d2', 'draft', 1), P('d3', 'draft', 2), P('d3a', 'closed', 0, 'd3'),
-              P('d4', 'draft', 3), P('o5', 'open', 4)];
-            const ids = (list) => list.map((p) => p.id);
+    def test_kept_numbers_scenarios(self):
+        """Once a motion opens, its saved number is its number for good; every
+        saved number in the meeting (Trash and Archived too) is reserved;
+        drafts take the next free number in agenda order. Each case is a way
+        the chair changes the agenda after a vote."""
+        got = self.unit(self.SCEN + """
             return {
-              pastVoted: ids(c.reorderRenumbers(polls, { d2: { order: 0 }, c1: { order: 1 } })),
-              votedBelow: ids(c.reorderRenumbers(polls, { d2: { order: 2 }, d3: { order: 1 } })),
-              open: ids(c.reorderRenumbers(polls, { d4: { order: 4 }, o5: { order: 3 } })),
-              draftsOnly: ids(c.reorderRenumbers([P('x', 'draft', 0), P('y', 'draft', 1)], { x: { order: 1 }, y: { order: 0 } })),
-              sameNumbers: ids(c.reorderRenumbers(polls, { c1: { order: -1 } })),
-              nothing: ids(c.reorderRenumbers(polls, {})),
+              trashBeforeVoted: N([P('A', 0, { deleted: true }), V('B', 1, '2'), P('C', 2)]),
+              restoredBeforeVoted: N([P('A', 0), V('B', 1, '2'), V('C', 2, '3')]),
+              votedTrashedNewOne: N([V('a', 0, '1'), V('b', 1, '2'), V('c', 2, '3', { deleted: true }), P('n', 3)]),
+              votedTrashedRestored: N([V('a', 0, '1'), V('b', 1, '2'), V('c', 2, '3'), V('n', 3, '4')]),
+              draftAboveVoted: N([P('x', -1), V('d1', 0, '1'), P('y', 1)]),
+              amendmentVotedFirst: N([P('X', 0, { deleted: true }), P('M', 1), V('Ma', 0, '2a', { amends: 'M' }), P('Mb', 1, { amends: 'M' }), P('Y', 2)]),
+              revoteCopy: N([V('a', 0, '1'), V('b', 1, '2'), P('rv', 1.5), V('c', 2, '3'), P('d', 3)]),
+              legacyDuplicate: N([V('b', 1, '2'), V('c', 2, '2'), P('d', 3)]),
+              openedNoNumber: N([V('a', 0, '1'), V('z', 5, undefined), P('d', 6)]),
+              subAmendmentVoted: N([P('X', 0, { deleted: true }), P('M', 1), P('Ma', 0, { amends: 'M' }), V('Ma1', 0, '2a.1', { amends: 'Ma' })]),
+              orphanAmendment: N([V('a', 0, '1'), P('M', 1, { deleted: true }), V('Ma', 0, '2a', { amends: 'M' }), P('d', 2)]),
+              byMistakeInTrash: N([V('a', 0, '1'), P('o', 1, { number: '2', deleted: true }), P('d3', 2)]),
+              archivedDraft: N([P('A', 0), P('T', 1, { archived: true }), P('C', 2)]),
+              archivedVoted: N([P('A', 0), V('T', 1, '2', { archived: true }), P('C', 2)]),
+              archivedParentOfVoted: N([P('A', 0), P('T', 1, { archived: true }), V('Ta', 0, '2a', { amends: 'T', archived: true }), P('C', 2)]),
             };""")
-        self.assertEqual(got, {"pastVoted": ["c1"], "votedBelow": ["d3a"], "open": ["o5"],
-                               "draftsOnly": [], "sameNumbers": [], "nothing": []})
+        self.assertEqual(got["trashBeforeVoted"], {"B": "2", "C": "3"})
+        self.assertEqual(got["restoredBeforeVoted"], {"A": "1", "B": "2", "C": "3"})
+        self.assertEqual(got["votedTrashedNewOne"], {"a": "1", "b": "2", "n": "4"})      # 3 stays reserved
+        self.assertEqual(got["votedTrashedRestored"], {"a": "1", "b": "2", "c": "3", "n": "4"})
+        self.assertEqual(got["draftAboveVoted"], {"x": "2", "d1": "1", "y": "3"})       # out of sequence: 2, 1, 3
+        self.assertEqual(got["amendmentVotedFirst"], {"M": "2", "Ma": "2a", "Mb": "2b", "Y": "3"})
+        self.assertEqual(got["revoteCopy"], {"a": "1", "b": "2", "rv": "4", "c": "3", "d": "5"})
+        self.assertEqual(got["legacyDuplicate"], {"b": "2", "c": "3", "d": "4"})        # the second walks on
+        self.assertEqual(got["openedNoNumber"], {"a": "1", "z": "2", "d": "3"})
+        self.assertEqual(got["subAmendmentVoted"], {"M": "2", "Ma": "2a", "Ma1": "2a.1"})
+        self.assertEqual(got["orphanAmendment"], {"a": "1", "Ma": "2a", "d": "3"})
+        self.assertEqual(got["byMistakeInTrash"], {"a": "1", "d3": "3"})                # 2 is not handed on
+        self.assertEqual(got["archivedDraft"], {"A": "1", "C": "2"})                    # no number
+        self.assertEqual(got["archivedVoted"], {"A": "1", "T": "2", "C": "3"})
+        self.assertEqual(got["archivedParentOfVoted"], {"A": "1", "T": "2", "Ta": "2a", "C": "3"})
+
+    def test_opening_a_draft_changes_no_other_number(self):
+        """Opening each draft in turn, saving the number it shows (as
+        db.js openPoll does), changes no other motion's number."""
+        got = self.unit(self.SCEN + """
+            const polls = [P('a', 0), P('a1', 0, { amends: 'a' }), P('a2', 1, { amends: 'a' }), P('a21', 0, { amends: 'a2' }),
+              V('b', 1, '2'), P('x', 0.5), P('c', 2, { deleted: true, number: '4' }), P('d', 3), P('e', 4, { archived: true }), P('f', 5)];
+            const bad = [];
+            ['f', 'a21', 'x', 'a1', 'd', 'a', 'a2'].forEach((id) => {
+              const before = N(polls);
+              const p = polls.find((q) => q.id === id);
+              p.status = 'closed'; p.number = before[id];
+              const after = N(polls);
+              Object.keys(before).forEach((k) => { if (after[k] !== before[k]) bad.push([id, k, before[k], after[k]]); });
+            });
+            return { bad, end: N(polls) };""")
+        self.assertEqual(got["bad"], [])
+        self.assertEqual(len(set(got["end"].values())), len(got["end"]))
+
+    def test_numbers_to_save(self):
+        """The console's catch-up saves the number shown for an opened motion
+        with none, and for the second holder of a number saved twice; nothing
+        for drafts, the Trash, or motions in no meeting."""
+        got = self.unit(self.SCEN + """
+            return c.numbersToSave([V('a', 0, '1'), V('z', 1, undefined), V('b', 2, '3'), V('c', 3, '3'),
+              P('d', 4), V('t', 5, undefined, { deleted: true }), { id: 'e', status: 'closed', order: 0 },
+              { id: 'o', status: 'open', order: 7, meetingId: 'm2' }]);""")
+        self.assertEqual(got, [{"id": "z", "number": "2", "was": None}, {"id": "c", "number": "4", "was": "3"},
+                               {"id": "o", "number": "1", "was": None}])
+
+    def test_no_number_is_shown_twice_and_no_saved_number_moves(self):
+        """A seeded random chair (about 300 agendas of 40 steps): add, amend,
+        Up/Down (stepping over archived rows, as db.js movePoll), Trash,
+        Restore, Archive, Unarchive, Open (saving the number shown, as
+        db.js openPoll), Close and re-vote. No number is ever shown twice in
+        the meeting, no saved number ever moves (one in the Trash keeps it),
+        and opening a draft saves the number it showed and moves no other."""
+        fails = self.unit("""
+            let seed = 12345;
+            const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+            const fails = [];
+            for (let run = 0; run < 300 && fails.length < 5; run++) {
+              const polls = []; let nid = 0, t = 0;
+              const byId = (id) => polls.find((p) => p.id === id);
+              const depth = (p) => (p.amends && byId(p.amends) ? 1 + depth(byId(p.amends)) : 0);
+              const add = (amends) => {
+                const order = amends ? polls.filter((p) => p.amends === amends).reduce((m, p) => Math.max(m, p.order), -1) + 1 : c.agendaEnd(polls, 'm', null) + 1;
+                polls.push({ id: 'p' + (nid++), meetingId: 'm', status: 'draft', order, createdAt: ++t, ...(amends ? { amends } : {}) });
+              };
+              const nums = () => c.agendaNumbers(polls);
+              const pick = (l) => l[rnd(l.length)];
+              for (let i = 0; i < 4; i++) add();
+              for (let step = 0; step < 40; step++) {
+                const live = polls.filter((p) => !p.deleted);
+                const before = nums();
+                const a = rnd(11);
+                let opened = null;
+                if (a === 0) add();
+                else if (a === 1 && live.length) { const p = pick(live.filter((x) => !x.archived)); if (!p) continue; if (depth(p) < 2 && p.status !== 'closed') add(p.id); }
+                else if (a === 2 && live.length) {            // Up/Down, as db.js movePoll
+                  const p = pick(live.filter((x) => !x.archived)); if (!p) continue;
+                  const rows = c.agendaOrder(polls.map((x) => (x.archived ? { ...x, archived: false } : x))); const me = rows.find((r) => r.poll.id === p.id); if (!me) continue;
+                  const lvl = rows.filter((r) => r.parent === me.parent).map((r) => byId(r.poll.id)); const i = lvl.indexOf(p);
+                  const st = rnd(2) ? 1 : -1; let j = i + st; while (j >= 0 && j < lvl.length && lvl[j].archived) j += st;
+                  if (j >= 0 && j < lvl.length) { const s = lvl.slice(); [s[i], s[j]] = [s[j], s[i]]; s.forEach((x, k) => { x.order = k; }); }
+                }
+                else if (a === 3 && live.length) { const p = pick(live); if (!(p.status === 'open' && p.voteCount)) { p.deleted = true; if (p.status === 'open') p.status = 'draft'; } }
+                else if (a === 4) { const l = polls.filter((x) => x.deleted); if (l.length) pick(l).deleted = false; }
+                else if (a === 5 && live.length) { const p = pick(live); if (p.status !== 'open') c.groupIds(live, p.id).forEach((k) => { byId(k).archived = true; }); }
+                else if (a === 6) { const l = polls.filter((x) => x.archived && !x.deleted && !(x.amends && (byId(x.amends) || {}).archived)); if (l.length) pick(l).archived = false; }
+                else if (a === 7 || a === 8) {                // Open, as db.js openPoll
+                  const p = pick(live.filter((x) => x.status === 'draft')); if (!p) continue;
+                  polls.filter((x) => x.status === 'open').forEach((x) => { x.status = 'closed'; });
+                  const n = c.agendaNumbers(polls.map((x) => (x.id === p.id ? { ...x, archived: false } : x)))[p.id];
+                  const wasArch = !!p.archived; p.archived = false; p.status = 'open'; p.voteCount = rnd(2); if (n) p.number = n; opened = [p.id, n, wasArch];
+                }
+                else if (a === 9) { polls.filter((x) => x.status === 'open').forEach((x) => { x.status = 'closed'; }); }
+                else if (a === 10) {                          // Re-vote, same meeting
+                  const p = pick(polls.filter((x) => x.status === 'closed' && !x.deleted && !x.supersededBy)); if (!p) continue;
+                  p.supersededBy = 'p' + nid;
+                  polls.push({ id: 'p' + (nid++), meetingId: 'm', status: 'draft', order: (Number(p.order) || 0) + 0.5, createdAt: ++t, ...(p.amends ? { amends: p.amends } : {}) });
+                }
+                const after = nums();
+                const shown = Object.values(after);
+                if (new Set(shown).size !== shown.length) fails.push(['duplicate', run, step, shown]);
+                polls.forEach((p) => { if (p.number && p.id in after && after[p.id] !== p.number) fails.push(['moved', run, step, p.id, p.number, after[p.id]]); });
+                if (opened && !opened[2]) {
+                  if (before[opened[0]] !== undefined && before[opened[0]] !== opened[1] && !byId(opened[0]).archived) fails.push(['open-label', run, step, opened, before[opened[0]]]);
+                  Object.keys(before).forEach((id) => { if (id !== opened[0] && id in after && after[id] !== before[id]) fails.push(['open-moved', run, step, id, before[id], after[id]]); });
+                }
+              }
+            }
+            return fails;""")
+        self.assertEqual(fails, [])
 
     def test_own_ballot_state(self):
         """What a phone says about its own ballot (voting-21): gone, changed

@@ -43,11 +43,13 @@ beforeEach(async () => {
     chair: "", notes: "", checkIn: true, archived: false, deleted: false, createdAt: past(7200000) });
   await seed("polls/d1", draft("First draft", 0));
   await seed("polls/d2", draft("Second draft", 1));
-  await seed("polls/q1", { text: "Who should lead the project?", order: 2, status: "closed", voteCount: 25, archived: false,
-    deleted: false, meetingId: "m1", kind: "choice", style: "question", options: OPTS, optionIds: ["o1", "o2", "o3"], seats: 1,
-    threshold: "majority", rule: RULE, openedAt: past(900000), closedAt: CLOSED, closeOfOpenedAt: past(900000),
-    lockedGroups: {}, result: noMajority(), createdAt: past(999999) });
+  await seed("polls/q1", q1Doc());
 });
+// A question closed with a saved result (no saved agenda number: older data).
+const q1Doc = (extra = {}) => ({ text: "Who should lead the project?", order: 2, status: "closed", voteCount: 25, archived: false,
+  deleted: false, meetingId: "m1", kind: "choice", style: "question", options: OPTS, optionIds: ["o1", "o2", "o3"], seats: 1,
+  threshold: "majority", rule: RULE, openedAt: past(900000), closedAt: CLOSED, closeOfOpenedAt: past(900000),
+  lockedGroups: {}, result: noMajority(), createdAt: past(999999), ...extra });
 
 // The console as it stands after loading: the motions and meetings it knows,
 // and the board it read from the server (built now if missing), kept current
@@ -108,16 +110,55 @@ describe("motions (the real page code)", () => {
     assert.deepEqual([d1.text, d1.threshold], ["First draft, reworded", "twoThirds"]);
     assert.equal((await readRaw("config/live")).open.text, "Open motion, reworded");
   });
-  it("movePoll: a draft moves up the agenda; a saved motion keeps the number it was voted under (fix round 5)", async () => {
-    const { a } = await console_();
+  it("saveMissingNumbers: a closed motion with a saved result gets the number it shows, with a catch-up log entry (voting-21)", async () => {
+    const { a, refresh } = await console_();
     assert.equal((await readRaw("config/live")).results.q1.number, "3");
-    await assert.rejects(a.movePoll("q1", "up"), (e) => e.why === "renumber" && e.poll.id === "q1");
-    assert.equal((await readRaw("polls/q1")).order, 2);
+    let n;
+    await assertSucceeds((async () => { n = await a.saveMissingNumbers(); })());
+    assert.equal(n, 1);
+    assert.equal((await readRaw("polls/q1")).number, "3");
+    assert.equal((await readRaw("config/live")).results.q1.number, "3");
+    const log = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).filter((e) => e.action === "catch-up");
+    assert.equal(log.length, 1);
+    assert.deepEqual([log[0].before, log[0].after], [{ q1: null }, { q1: "3" }]);
+    await refresh();
+    assert.equal(await a.saveMissingNumbers(), 0, "nothing left to save");
+  });
+  it("movePoll: a draft and a saved motion move on the agenda; the saved number never changes (voting-21)", async () => {
+    await seed("polls/q1", q1Doc({ number: "3" }));
+    const { a, refresh } = await console_();
+    assert.equal((await readRaw("config/live")).results.q1.number, "3");
+    await assertSucceeds(a.movePoll("q1", "up"));
+    assert.deepEqual([(await readRaw("polls/q1")).order, (await readRaw("polls/d2")).order], [1, 2]);
+    assert.equal((await readRaw("config/live")).results.q1.number, "3");
+    await refresh();
     assert.equal(await a.movePoll("d2", "up"), true);
-    assert.equal((await readRaw("polls/d2")).order, 0);
-    assert.equal((await readRaw("polls/d1")).order, 1);
+    assert.equal((await readRaw("polls/d2")).order, 1);
     assert.equal((await readRaw("polls/q1")).order, 2);
+    assert.equal((await readRaw("polls/q1")).number, "3");
     assert.equal((await readRaw("config/live")).results.q1.number, "3");
+  });
+  it("moveToMeeting: a moved draft leaves its number behind; a closed motion from before meetings gets one; a voted group stays (voting-21)", async () => {
+    await seed("meetings/m2", { title: "Next month", date: "2026-12-20", status: "planned", chair: "", notes: "", checkIn: true,
+      archived: false, deleted: false, createdAt: past(7200000) });
+    await seed("polls/d1", draft("Opened by mistake, back to a draft", 0, { number: "1" }));
+    await seed("polls/e1", q1Doc({ meetingId: null, order: 0, text: "Voted before meetings" }));
+    const { a, refresh } = await console_();
+    // A group voted in its meeting never moves (why voted), and nothing is written.
+    await assert.rejects(a.moveToMeeting("q1", "m2"), (e) => e.why === "voted");
+    assert.equal((await readRaw("polls/q1")).meetingId, "m1");
+    assert.deepEqual(await logsFor("q1"), []);
+    // A draft that kept a number: moved, the number is deleted.
+    await assertSucceeds(a.moveToMeeting("d1", "m2"));
+    const d1 = await readRaw("polls/d1");
+    assert.deepEqual([d1.meetingId, "number" in d1], ["m2", false]);
+    await refresh();
+    // A closed motion from Earlier motions: moved in last, its number saved.
+    await assertSucceeds(a.moveToMeeting("e1", "m1"));
+    const e1 = await readRaw("polls/e1");
+    assert.deepEqual([e1.meetingId, e1.number], ["m1", "3"]);
+    assert.equal(e1.result.outcome, "noMajority");                       // its saved result never changes
+    assert.equal((await readRaw("config/live")).results.e1.number, "3");
   });
   it("movePoll steps over an archived motion: it keeps its place and number (fix round 11)", async () => {
     await seed("polls/d1", draft("First draft", 0, { archived: true }));
@@ -182,19 +223,21 @@ describe("motions (the real page code)", () => {
     assert.deepEqual([o1.deleted, o1.status], [false, "open"]);
     assert.deepEqual(await logsFor("o1"), []);
   });
-  it("restorePoll: a draft whose old place would renumber a voted motion comes back last, in one write the rules accept (fix round 7)", async () => {
+  it("restorePoll: back in its old place, in one write the rules accept; every saved number holds (voting-21)", async () => {
+    await seed("polls/q1", q1Doc({ number: "3" }));
     await seed("polls/t0", draft("Withdrawn", -1, { deleted: true }));
-    await seed("polls/qt", draft("Voted, then trashed", -2, { deleted: true, status: "closed" }));
+    await seed("polls/qt", q1Doc({ text: "Voted, then trashed", order: -2, deleted: true, number: "4" }));
     const { a, refresh } = await console_();
-    await assert.rejects(a.restorePoll("qt"), (e) => e.why === "renumber" && e.poll.id === "q1");
-    assert.equal((await readRaw("polls/qt")).deleted, true);
+    await assertSucceeds(a.restorePoll("qt"));
+    await refresh();
     await assertSucceeds(a.restorePoll("t0"));
-    const t0 = await readRaw("polls/t0");
-    assert.deepEqual([t0.deleted, t0.order], [false, 3]);
-    assert.equal((await readRaw("config/live")).results.q1.number, "3", "the voted motion keeps its number");
+    const t0 = await readRaw("polls/t0"), qt = await readRaw("polls/qt");
+    assert.deepEqual([t0.deleted, t0.order, qt.deleted, qt.order, qt.number], [false, -1, false, -2, "4"]);
+    const live = await readRaw("config/live");
+    assert.deepEqual([live.results.q1.number, live.results.qt.number], ["3", "4"], "the voted motions keep their numbers");
     await refresh();
     assert.deepEqual((await logsFor("t0")).map((e) => e.action), ["restore"]);
-    assert.deepEqual(await logsFor("qt"), []);
+    assert.deepEqual((await logsFor("qt")).map((e) => e.action), ["restore"]);
   });
   it("openPoll on an archived draft opens it and unarchives it, so voters see it", async () => {
     await seed("polls/d3", draft("Archived draft", 3, { archived: true }));

@@ -354,50 +354,79 @@ export function parseRoster(text, roster, same = {}) {
 // A meeting's motions in agenda order, numbered 1, 2, 2a, 2a.1, 3: main motions
 // by `order`, each followed by its amendments (`amends` = the motion they
 // change), each followed by amendments to that amendment (two levels at most).
-// Returns [{ poll, number, depth, parent }] (deleted motions left out).
+// Returns [{ poll, number, depth, parent }] (motions in the Trash left out, and
+// archived drafts: they have no number).
+// EVERY CALLER MUST PASS THE MEETING'S FULL LIST, Trash and Archived included:
+// a saved number in the Trash or under Archived is still reserved, and a
+// list without them would hand that number to a draft.
+//
+// Kept numbers (voting-21). Once a motion opens, the number saved then
+// (`number`, written by db.js openPoll) is its number everywhere, for good. A
+// motion that has not opened, but has an opened amendment, keeps that
+// amendment's number cut to its own level ("3a" keeps "3"). Every saved number
+// in the meeting, Trash and Archived included, is reserved. Drafts are
+// numbered in agenda order: each takes the next number at its level that no
+// motion holds and no earlier row shows, so a draft may skip a number or show
+// out of sequence (1, 3, 2). Older data with one saved number used twice
+// keeps it for the first on the agenda; the second walks on (and the console
+// saves its new number: numbersToSave).
 const letters = (i) => (i < 26 ? String.fromCharCode(97 + i) : letters(Math.floor(i / 26) - 1) + String.fromCharCode(97 + (i % 26)));
+const ABOVE = [/^(\d+)[a-z]/, /^(\d+[a-z]+)\./];   // the motion above an amendment's number, per level
+const savedNum = (p) => (typeof p.number === "string" && p.number ? p.number : null);
 export function agendaOrder(polls) {
-  const list = polls.filter((p) => !p.deleted);
+  const kidsAll = (id) => polls.filter((x) => x.amends === id);
+  // Held: opened (open or closed), a saved number, or an opened amendment
+  // below it (Trash included). A held motion keeps its number when archived;
+  // an archived draft has none.
+  const heldBelow = (id, seen = new Set()) => kidsAll(id).some((k) => !seen.has(k.id) && (seen.add(k.id), savedNum(k) || heldBelow(k.id, seen)));
+  const held = (p) => (p.status && p.status !== "draft") || !!savedNum(p) || heldBelow(p.id);
+  const list = polls.filter((p) => !p.deleted && (!p.archived || held(p)));
   const ids = new Set(list.map((p) => p.id));
   const byOrder = (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)
     || (tsMillis(a.createdAt) ?? 0) - (tsMillis(b.createdAt) ?? 0) || String(a.id).localeCompare(String(b.id));
   const kids = (id) => list.filter((p) => p.amends === id).sort(byOrder);
+  // Every saved number, and the numbers of the motions above each, is taken.
+  const taken = new Set();
+  polls.forEach((p) => { const s = savedNum(p); if (s) { taken.add(s); ABOVE.forEach((re) => { const m = re.exec(s); if (m) taken.add(m[1]); }); } });
+  const kept = (p, depth) => {
+    const own = savedNum(p);
+    if (own || depth > 1) return own;
+    for (const k of kidsAll(p.id).sort(byOrder)) {
+      const m = ABOVE[depth].exec(kept(k, depth + 1) || "");
+      if (m) return m[1];
+    }
+    return null;
+  };
+  const shown = new Set();
+  // fmt(i): the i-th number at this level; at(n): its index, or -1 if not of this level.
+  const level = (items, depth, fmt, at) => {
+    let i = 0;
+    return items.map((p) => {
+      let n = kept(p, depth);
+      if (n && shown.has(n)) n = null;          // older data: a kept number already shown walks on
+      if (n) i = Math.max(i, at(n) + 1);
+      else { while (taken.has(fmt(i)) || shown.has(fmt(i))) i += 1; n = fmt(i); i += 1; }
+      shown.add(n);
+      return [p, n];
+    });
+  };
+  const idx = (s) => { let v = 0; for (const c of s) v = v * 26 + (c.charCodeAt(0) - 96); return v - 1; };
   const out = [];
-  list.filter((p) => !p.amends || !ids.has(p.amends)).sort(byOrder).forEach((m, i) => {
-    const n = String(i + 1);
+  level(list.filter((p) => !p.amends || !ids.has(p.amends)).sort(byOrder), 0,
+    (i) => String(i + 1), (n) => (/^\d+$/.test(n) ? Number(n) - 1 : -1)).forEach(([m, n]) => {
     out.push({ poll: m, number: n, depth: 0, parent: null });
-    kids(m.id).forEach((a, j) => {
-      const an = n + letters(j);
+    level(kids(m.id), 1, (j) => n + letters(j), (x) => (x.startsWith(n) && /^[a-z]+$/.test(x.slice(n.length)) ? idx(x.slice(n.length)) : -1)).forEach(([a, an]) => {
       out.push({ poll: a, number: an, depth: 1, parent: m.id });
-      kids(a.id).forEach((b, k) => out.push({ poll: b, number: `${an}.${k + 1}`, depth: 2, parent: a.id }));
+      level(kids(a.id), 2, (k) => `${an}.${k + 1}`, (x) => (x.startsWith(an + ".") && /^\d+$/.test(x.slice(an.length + 1)) ? Number(x.slice(an.length + 1)) - 1 : -1))
+        .forEach(([b, bn]) => out.push({ poll: b, number: bn, depth: 2, parent: a.id }));
     });
   });
   return out;
 }
-// The drafts of a motion's group (the motion and every amendment below it)
-// that may leave a meeting left open from an earlier day (voting-21). A
-// voted motion stays with that day's records, and so does every draft above
-// it, so a voted amendment is never cut off from its motion (agendaOrder would
-// then number it as a motion of its own and renumber the saved results). A
-// draft goes with its parent, or by itself when its parent was voted; a draft
-// under a draft that stays stays too. A draft placed before a voted motion on
-// the agenda stays as well (round 3): taking it out would move that voted
-// motion up a number in the day's records (renumbers). Returns ids, top first.
-export function draftsToMove(polls, topId) {
-  const kids = (id) => polls.filter((p) => p.amends === id);
-  const byId = Object.fromEntries(polls.map((p) => [p.id, p]));
-  const votedBelow = (id) => kids(id).some((k) => k.status !== "draft" || votedBelow(k.id));
-  const out = [];
-  const walk = (id, parentStays) => {
-    const p = byId[id];
-    if (!p) return;
-    const moves = p.status === "draft" && !parentStays && !votedBelow(id) && !renumbers(polls, groupIds(polls, id)).length;
-    if (moves) out.push(id);
-    // Below a voted motion, each draft starts afresh; below a draft, it follows.
-    kids(id).forEach((k) => walk(k.id, p.status === "draft" && !moves));
-  };
-  walk(topId, false);
-  return renumbers(polls, out).length ? [] : out;
+export function agendaNumbers(polls) {
+  const out = {};
+  agendaOrder(polls).forEach((r) => { out[r.poll.id] = r.number; });
+  return out;
 }
 // A motion and every amendment below it: ids, top first.
 export function groupIds(polls, id) {
@@ -405,35 +434,37 @@ export function groupIds(polls, id) {
   for (let i = 0; i < ids.length; i++) polls.filter((p) => p.amends === ids[i] && !ids.includes(p.id)).forEach((p) => ids.push(p.id));
   return ids;
 }
-// The voted motions (open or closed) left in a meeting whose agenda number
-// would change if the motions `ids` left it (voting-21, round 3). The records
-// and the voters' earlier results number a meeting's motions from its agenda,
-// so a voted motion must keep the number the room voted it under.
-export function renumbers(polls, ids) {
-  const gone = new Set(ids);
-  const mids = new Set(polls.filter((p) => gone.has(p.id) && p.meetingId).map((p) => p.meetingId));
+// Has any motion of this group (the motion and every amendment below it,
+// Trash included) been opened? Its results belong to the meeting it was voted
+// in, so the group never moves to another meeting (voting-21).
+export function groupOpened(polls, id) {
+  const byId = Object.fromEntries(polls.map((p) => [p.id, p]));
+  return groupIds(polls, id).some((k) => byId[k] && byId[k].status && byId[k].status !== "draft");
+}
+// The motions of a group that leave a meeting left open from an earlier day
+// (voting-21): the whole group when nothing in it was opened, else none (it
+// stays with that day's records and opens there). Returns ids, top first.
+export function draftsToMove(polls, topId) {
+  return groupOpened(polls, topId) ? [] : groupIds(polls, topId);
+}
+// Agenda numbers to save (voting-21): opened motions in a meeting (open or
+// closed, not in the Trash) whose number on the agenda is not the one saved.
+// That is a motion with none (closed in Earlier motions, then moved into a
+// meeting by an older console) and the second holder of a number saved twice
+// by older data. Saving them keeps what is shown and fixes it for good.
+// Returns [{ id, number, was }] (`was`: the old saved number, or null).
+export function numbersToSave(polls) {
+  const byMeeting = {};
+  polls.forEach((p) => { if (p.meetingId) (byMeeting[p.meetingId] = byMeeting[p.meetingId] || []).push(p); });
   const out = [];
-  mids.forEach((mid) => {
-    const here = polls.filter((p) => p.meetingId === mid);
-    const before = agendaNumbers(here), after = agendaNumbers(here.filter((p) => !gone.has(p.id)));
-    here.forEach((p) => {
-      if (!gone.has(p.id) && !p.deleted && p.status && p.status !== "draft" && before[p.id] !== after[p.id]) out.push(p);
+  Object.values(byMeeting).forEach((list) => {
+    const nums = agendaNumbers(list);
+    list.forEach((p) => {
+      if (p.deleted || (p.status !== "open" && p.status !== "closed")) return;
+      const n = nums[p.id];
+      if (n && n !== savedNum(p)) out.push({ id: p.id, number: n, was: savedNum(p) });
     });
   });
-  return out;
-}
-// The voted motions (open or closed) of one meeting whose agenda number would
-// change if `changes` ({ id: { order } }) were saved (fix round 5): Up/Down
-// never moves a voted motion, nor a draft past one, nor a draft that holds a
-// voted amendment, so every voted motion keeps the number the room voted under.
-export function reorderRenumbers(polls, changes) {
-  const before = agendaNumbers(polls);
-  const after = agendaNumbers(polls.map((p) => (changes[p.id] ? { ...p, ...changes[p.id] } : p)));
-  return polls.filter((p) => !p.deleted && p.status && p.status !== "draft" && before[p.id] !== after[p.id]);
-}
-export function agendaNumbers(polls) {
-  const out = {};
-  agendaOrder(polls).forEach((r) => { out[r.poll.id] = r.number; });
   return out;
 }
 // The highest `order` at one level of a meeting's agenda (meetingId null:
@@ -441,7 +472,7 @@ export function agendaNumbers(polls) {
 // one not in that meeting, the main level: every motion agendaOrder numbers as
 // a main motion, including an amendment that moved on without its motion.
 // Trashed motions count too, so a restored one never shares a place.
-// Whatever is added at max + 1 comes last, so no number before it changes.
+// Whatever is added at max + 1 comes last.
 export function agendaEnd(polls, meetingId, amends) {
   const here = polls.filter((p) => (meetingId ? p.meetingId === meetingId : !p.meetingId));
   const shown = new Set(here.filter((p) => !p.deleted).map((p) => p.id));
@@ -449,39 +480,6 @@ export function agendaEnd(polls, meetingId, amends) {
     ? here.filter((p) => p.amends === amends)
     : here.filter((p) => !p.amends || !shown.has(p.amends));
   return level.reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);
-}
-// Where a motion in the Trash goes back on its meeting's agenda (fix round 7):
-// its old place, unless that would change the number of a motion already
-// voted; then a draft goes last at its level, as a move or a re-vote does
-// (`last` names the voted motion that keeps its number). Refused (`refused`:
-// the voted motion whose number would change) for a voted motion, whose number
-// is in the records, and when even last would change one (its own amendment,
-// voted on its own while it was in the Trash). Returns { patch } to save.
-export function restorePlace(polls, id) {
-  const p = polls.find((x) => x.id === id);
-  const here = p && p.meetingId ? polls.filter((x) => x.meetingId === p.meetingId) : [];
-  const back = { deleted: false };
-  const hit = here.length ? reorderRenumbers(here, { [id]: back })[0] : null;
-  if (!hit) return { patch: back };
-  // A motion left open with no vote comes back as a draft (db.js restorePoll).
-  const unvoted = p.status === "open" && !((p.voteCount || 0) > 0) && !p.result;
-  if (p.status && p.status !== "draft" && !unvoted) return { refused: hit };
-  const end = { deleted: false, order: agendaEnd(here, p.meetingId, p.amends || null) + 1 };
-  const still = reorderRenumbers(here, { [id]: end })[0];
-  return still ? { refused: still } : { patch: end, last: hit };
-}
-// Where a re-vote or run-off copy goes on its meeting's agenda (fix round 4):
-// right after the original, unless that would change the number of a motion
-// already voted after it (the records and earlier results keep the number the
-// room voted under); then last at the original's level.
-export function revoteOrder(polls, original, copy) {
-  const after = (Number(original.order) || 0) + 0.5;
-  const mid = copy.meetingId || null;
-  const here = polls.filter((p) => (mid ? p.meetingId === mid : !p.meetingId));
-  const before = agendaNumbers(here);
-  const withCopy = agendaNumbers([...here, { ...copy, id: "~copy", order: after, createdAt: Number.MAX_SAFE_INTEGER }]);
-  const moves = here.some((p) => !p.deleted && p.status && p.status !== "draft" && before[p.id] !== withCopy[p.id]);
-  return moves ? agendaEnd(polls, mid, copy.amends || null) + 1 : after;
 }
 
 // Read a pasted agenda: one motion per line. Leading numbering and bullets

@@ -12,7 +12,6 @@ import {
 } from "./db.js?v=voting-20";
 import { escapeHtml, labelOf, fmt, toast, voteWords } from "./util.js?v=voting-20";
 import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-20";
-import { amendsNumber } from "./board.js?v=voting-20";
 import { $, S, R, catLabel, groupLabel, download, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
 
 export function wireRecords() {
@@ -135,7 +134,7 @@ const when = (t) => { const ms = tsMillis(t); return ms === null ? "" : new Date
 const ruleWords = (r) => !r ? "" : `${r.threshold === "twoThirds" ? "Two-thirds of the points cast" : "More points in favour than against"}; quorum ${r.quorumPercent}%; points ${r.weights["1"]} / ${r.weights["2"]} / ${r.weights.courtesy}${r.tieRule === "fails" ? "; a tie does not pass" : ""}`;
 async function gatherMeeting(meetingId) {
   const m = currentMeetings().find((x) => x.id === meetingId);
-  const rows = agendaOrder(S.polls.filter((p) => p.meetingId === meetingId));
+  const rows = agendaOrder(S.polls.filter((p) => p.meetingId === meetingId));   // the meeting's full list: archived drafts take no row
   const votes = await Promise.all(rows.map((r) => getVotesFor(r.poll.id)));
   let log = [], attendance = [];
   try { log = await getLogForMeeting(meetingId); } catch (e) { console.warn(e); }
@@ -162,14 +161,6 @@ function meetingTables({ m, recs, log, attendance = [] }) {
   const att = Object.fromEntries(attendance.map((a) => [a.slug, a]));
   const same = samePhone(recs, attendance);
   const numOf = Object.fromEntries(recs.map((r) => [r.poll.id, r.number]));
-  // A motion in another meeting (an amendment moved on to today): its number
-  // there, with that meeting's date (board.js amendsNumber).
-  const amendsOf = (p) => {
-    if (numOf[p.amends]) return numOf[p.amends];
-    const main = S.polls.find((x) => x.id === p.amends);
-    const r = main && R.numbers ? R.numbers()[main.id] : null;
-    return main ? amendsNumber(main, p, r ? r.number : undefined, currentMeetings()) || "" : "";
-  };
   const people = new Map();   // slug -> { name, group, motions }
   recs.forEach((r) => r.votes.forEach((v) => {
     const e = people.get(v.slug) || { name: v.name, group: v.isWriteIn ? "writein" : groupForVote(v, r.poll), motions: [] };
@@ -193,7 +184,7 @@ function meetingTables({ m, recs, log, attendance = [] }) {
     if (p.revoteOf) notes.push(`Re-vote. Reason: ${p.revoteReason || ""}`);
     if (p.supersededBy) notes.push("Replaced by a re-vote");
     if ((p.priorResults || []).length) notes.push(`Re-opened ${p.priorResults.length} time(s); earlier count: ${outcomeWords(p.priorResults[p.priorResults.length - 1], "record")}`);
-    motions.push([r.number, p.text, p.amends ? amendsOf(p) : "", p.amends ? "Amendment" : "Motion", p.mover || "", p.seconder || "",
+    motions.push([r.number, p.text, p.amends ? (numOf[p.amends] || "") : "", p.amends ? "Amendment" : "Motion", p.mover || "", p.seconder || "",
       // A draft has no Opened time, as on the console: one opened by mistake
       // and put back to a draft keeps its old openedAt (fix round 11).
       p.status !== "draft" ? when(p.openedAt) : "", p.status === "closed" ? when(p.closedAt) : "", ruleWords(t.rule), r.result,

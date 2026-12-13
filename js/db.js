@@ -16,7 +16,7 @@ import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
 } from "./count.js?v=voting-20";
 import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-20";
-import { agendaOrder, agendaNumbers, draftsToMove, renumbers, reorderRenumbers, agendaEnd, revoteOrder, restorePlace } from "./count.js?v=voting-20";
+import { agendaOrder, agendaNumbers, draftsToMove, agendaEnd, groupIds, numbersToSave } from "./count.js?v=voting-20";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -478,23 +478,21 @@ export async function purgeMeeting(id) {
 }
 
 // Move a motion (with its amendments) to another meeting, at the end of its
-// agenda. Allowed on closed motions: it never changes a result.
-// opts.draftsOnly (voting-21): only the drafts count.js draftsToMove picks
-// move; a voted one stays in the meeting it was voted in, so that meeting's
-// records keep it, and a draft with a voted amendment stays with it. A moved
-// draft whose parent stays goes to the end of the new agenda by itself.
-// A group with an open vote never moves: its result belongs to the meeting it
-// is voted in. Nor one that would change the number of a voted motion left
-// behind (count.js renumbers): that meeting's records keep the numbers the
-// room voted under. Returns how many motions moved.
+// agenda. A group with a motion opened or voted in a meeting (Trash included),
+// or with an open vote, never moves (why "voted"): its results belong to the
+// meeting it was voted in, and so do the numbers saved there. Re-vote it in
+// the other meeting instead. A moved draft leaves its old number behind (it was never shown as a
+// vote), and a motion voted before meetings (Earlier motions) gets the number
+// it takes at the end of the new agenda, saved as openPoll would have.
+// opts.draftsOnly (voting-21): the group moves only when nothing in it was
+// opened (count.js draftsToMove: whole group or nothing). Returns how many
+// motions moved.
 export async function moveToMeeting(pollId, meetingId, opts = {}) {
-  const all = [pollId];
-  for (let i = 0; i < all.length; i++) knownPolls.filter((p) => p.amends === all[i]).forEach((p) => all.push(p.id));
-  if (!opts.draftsOnly && all.some((id) => (knownPolls.find((p) => p.id === id) || {}).status === "open")) {
-    throw Object.assign(new Error("a motion is open"), { code: "failed-precondition", why: "open" });
-  }
-  if (!opts.draftsOnly && renumbers(knownPolls, all).length) {
-    throw Object.assign(new Error("a voted motion would be renumbered"), { code: "failed-precondition", why: "renumber" });
+  const all = groupIds(knownPolls, pollId);
+  const byId = Object.fromEntries(knownPolls.map((p) => [p.id, p]));
+  const opened = (q) => !!q && ((q.meetingId && q.status && q.status !== "draft") || q.status === "open");
+  if (!opts.draftsOnly && all.some((id) => opened(byId[id]))) {
+    throw Object.assign(new Error("a motion in it was voted in its meeting"), { code: "failed-precondition", why: "voted" });
   }
   const group = opts.draftsOnly ? draftsToMove(knownPolls, pollId) : all;
   if (!group.length) return 0;
@@ -502,36 +500,49 @@ export async function moveToMeeting(pollId, meetingId, opts = {}) {
   let top = agendaEnd(knownPolls, meetingId, null);   // after every main motion, an amendment that came on alone too
   const changes = {}, roots = [];
   group.forEach((id) => {
-    const p = knownPolls.find((x) => x.id === id) || {};
+    const p = byId[id] || {};
     if (id === pollId || !moving.has(p.amends)) { top += 1; changes[id] = { meetingId, order: top }; roots.push(id); }
     else changes[id] = { meetingId };
+  });
+  // Drafts carry no number to the new meeting (one opened by mistake and put
+  // back keeps its number reserved only where it was shown).
+  group.forEach((id) => { if (byId[id] && (byId[id].status || "draft") === "draft" && byId[id].number) changes[id].number = null; });
+  // Opened before meetings: the number it takes there (agendaOrder over the
+  // new meeting's full list, with the move applied), saved for good.
+  const there = simulate(changes).filter((p) => p.meetingId === meetingId);
+  const nums = agendaNumbers(there);
+  group.forEach((id) => {
+    const p = byId[id] || {};
+    if (p.status && p.status !== "draft" && !p.meetingId && nums[id]) changes[id].number = nums[id];
   });
   const m = knownMeetings.find((x) => x.id === meetingId) || {};
   await withBoard(async () => {
     const b = writeBatch(db);
-    Object.entries(changes).forEach(([id, ch]) => b.update(pollRef(id), ch));
+    Object.entries(changes).forEach(([id, ch]) => b.update(pollRef(id), ch.number === null ? { ...ch, number: deleteField() } : ch));
     roots.forEach((id) => writeLog(b, { action: "move", pollId: id, meetingId, text: `${textOf(id)} moved to ${m.title || "a meeting"}, ${m.date || ""}` }));
-    patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));
+    patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));   // number null: none (count.js savedNum)
     await b.commit();
   });
   return group.length;
 }
 // Move a motion up or down its agenda (amendments move with their motion).
-// Swaps places with its neighbour at the same level; renumbers that level if
-// two shared an order. Returns false at the top or bottom. Refuses (why
-// "renumber", poll: the first voted motion hit) a move that would change the
-// number of a motion already voted: the records and the voters' earlier
-// results keep the number the room voted under (fix round 5).
+// Swaps places with its neighbour at the same level; rewrites that level's
+// `order` if two shared one. Returns false at the top or bottom. A number
+// already shown never changes (count.js agendaOrder keeps it), so nothing is
+// refused (voting-21).
 export async function movePoll(pollId, dir) {
   const p = knownPolls.find((x) => x.id === pollId);
   if (!p) return false;
   // Its level as agendaOrder numbers it: an amendment that came on without its
   // motion is a main motion here (fix round 4).
+  // The meeting's full list (Trash and Archived too). An archived draft has no
+  // number but keeps its place, so the level counts it (and steps over it).
   const here = knownPolls.filter((x) => x.meetingId === p.meetingId);
-  const rows = agendaOrder(here);
+  const byId = Object.fromEntries(here.map((x) => [x.id, x]));
+  const rows = agendaOrder(here.map((x) => (x.archived ? { ...x, archived: false } : x)));
   const mine = rows.find((r) => r.poll.id === pollId);
   if (!mine) return false;
-  const level = rows.filter((r) => r.parent === mine.parent).map((r) => r.poll);
+  const level = rows.filter((r) => r.parent === mine.parent).map((r) => byId[r.poll.id]);
   const i = level.findIndex((x) => x.id === pollId);
   // It swaps with the next motion the chair can see: an archived one keeps its
   // number but has no row on the agenda, so it keeps its place (fix round 11).
@@ -543,8 +554,6 @@ export async function movePoll(pollId, dir) {
   [swapped[i], swapped[j]] = [swapped[j], swapped[i]];
   const changes = {};
   swapped.forEach((x, k) => { if ((Number(x.order) || 0) !== k || level[k].id !== x.id) changes[x.id] = { order: k }; });
-  const hit = reorderRenumbers(here, changes)[0];
-  if (hit) throw Object.assign(new Error("a voted motion would be renumbered"), { code: "failed-precondition", why: "renumber", poll: hit });
   await withBoard(async () => {
     const b = writeBatch(db);
     Object.entries(changes).forEach(([id, ch]) => b.update(pollRef(id), ch));
@@ -1095,14 +1104,12 @@ export async function trashPoll(pollId) {
   if (p.status === "open") return asDraftAgain(pollId, { deleted: true }, log, true);
   await updateWithBoard(pollId, { deleted: true }, log);
 }
-// Back in its old place, or last on the agenda when its old place would change
-// a voted motion's number (count.js restorePlace, fix round 7). Refuses (why
-// "renumber", poll: the voted motion) when no place keeps every voted number.
+// Back in its old place. Its saved number was reserved while it was in the
+// Trash, so it comes back under it, and no other number changes (voting-21).
 // A motion an older console left open in the Trash with no vote comes back as
 // a draft, never as a live vote (fix round 10).
 export async function restorePoll(pollId) {
-  const { patch, refused } = restorePlace(knownPolls, pollId);
-  if (refused) throw Object.assign(new Error("a voted motion would be renumbered"), { code: "failed-precondition", why: "renumber", poll: refused });
+  const patch = { deleted: false };
   const p = knownPolls.find((x) => x.id === pollId) || {};
   const log = { action: "restore", pollId, text: textOf(pollId) };
   if (openUnvoted(p)) return asDraftAgain(pollId, patch, log, false);
@@ -1118,7 +1125,8 @@ function setPurgeList(l) { try { localStorage.setItem(PURGE_KEY, JSON.stringify(
 export async function purgePoll(pollId) {
   const p = knownPolls.find((x) => x.id === pollId) || {};
   const b = writeBatch(db);
-  writeLog(b, { action: "purge", pollId, text: p.text, before: resultSummary(p.result) });
+  // Its number goes in the log: once deleted, that number can go to another motion.
+  writeLog(b, { action: "purge", pollId, text: p.text, before: { ...(resultSummary(p.result) || {}), number: p.number || null } });
   b.delete(pollRef(pollId));
   await b.commit();
   setPurgeList([...new Set([...purgeList(), pollId])]);
@@ -1176,7 +1184,8 @@ export async function openPoll(pollId) {
   const patch = { status: "open", archived: false, openedAt: serverTimestamp() };
   if (!p.rule) patch.rule = ruleFromSettings(settings, p.threshold);
   if (p.meetingId) {
-    const num = agendaNumbers(knownPolls.filter((x) => x.meetingId === p.meetingId))[pollId];
+    // The meeting's full list (Trash and Archived too); opening unarchives it.
+    const num = agendaNumbers(knownPolls.filter((x) => x.meetingId === p.meetingId).map((x) => (x.id === pollId ? { ...x, archived: false } : x)))[pollId];
     if (num && num !== p.number) patch.number = num;     // the agenda number, saved when it opens
   }
   // A motion in a meeting nobody has started: opening it starts the meeting
@@ -1360,6 +1369,27 @@ export async function saveMissingResults(polls) {
   }
   return { saved, flagged };
 }
+// Catch-up of agenda numbers (voting-21): opened motions in a meeting whose
+// number on the agenda is not the one saved (count.js numbersToSave: none
+// saved, or a number saved twice by older data) get it saved, so it never
+// changes again. Nothing shown changes. One batch with one "catch-up" log
+// entry (each motion's old and new number) and the board patch. The console
+// runs it only once the load gate is open and nothing is pending, like
+// saveMissingResults. Returns how many numbers were saved.
+export async function saveMissingNumbers() {
+  const rows = numbersToSave(knownPolls).filter((r) => !(knownPolls.find((p) => p.id === r.id) || {})._pending).slice(0, 400);
+  if (!rows.length) return 0;
+  const changes = Object.fromEntries(rows.map((r) => [r.id, { number: r.number }]));
+  await withBoard(async () => {
+    const b = writeBatch(db);
+    rows.forEach((r) => b.update(pollRef(r.id), { number: r.number }));
+    writeLog(b, { action: "catch-up", text: `Saved the agenda numbers of ${rows.length} earlier motion${rows.length === 1 ? "" : "s"}`,
+      before: Object.fromEntries(rows.map((r) => [r.id, r.was])), after: Object.fromEntries(rows.map((r) => [r.id, r.number])) });
+    patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));
+    await b.commit();
+  });
+  return rows.length;
+}
 // Re-open a closed motion ("closed by mistake"). Needs a reason, and the
 // result saved first (so the earlier count is never lost): it moves to
 // priorResults, and the frozen categories go into the log entry's "before"
@@ -1431,8 +1461,7 @@ export async function runoffMotion(pollId, reason) {
     createdAt: serverTimestamp(), revoteOf: pollId, round: (p.round || 1) + 1, revoteReason: String(reason).slice(0, 1000),
     threshold: "majority", ...choiceFields({ style: p.style, options: top, seats: 1 }),
   };
-  if (p.meetingId) copy.meetingId = p.meetingId;
-  copy.order = revoteOrder(knownPolls, p, copy);   // as a re-vote: no voted motion changes number
+  if (p.meetingId) copy.meetingId = p.meetingId;   // right after the original; it never carries a number
   await withBoard(async () => {
     const b = writeBatch(db);
     b.set(ref, copy);
@@ -1446,8 +1475,8 @@ export async function runoffMotion(pollId, reason) {
 
 // A clean re-vote of a closed motion with a saved result (the normal way to
 // contest one). One batch: a draft copy right after the original (same
-// wording, editable before opening; last at its level instead when a motion
-// voted after the original would change number: count.js revoteOrder), linked both ways; a "revote" log entry;
+// wording, editable before opening; it takes the next free number, so no
+// number shown changes), linked both ways; a "revote" log entry;
 // the board marks the original "Replaced by a re-vote". Returns the new id.
 export async function revoteMotion(pollId, reason, meetingId) {
   const p = knownPolls.find((x) => x.id === pollId);
@@ -1463,7 +1492,7 @@ export async function revoteMotion(pollId, reason, meetingId) {
     // the original's meeting has ended: the re-vote goes to the open (or chosen) meeting
     copy.meetingId = meetingId; delete copy.amends;
     copy.order = agendaEnd(knownPolls, meetingId, null) + 1;
-  } else copy.order = revoteOrder(knownPolls, p, copy);   // after the original, unless a voted motion would change number
+  }   // else right after the original (order + 0.5); the copy never carries a number
   await withBoard(async () => {
     const b = writeBatch(db);
     b.set(ref, copy);

@@ -55,7 +55,8 @@ describe("meetings", () => {
     await new Promise((r) => setTimeout(r, 200));
     let live = await readRaw("config/live");
     assert.equal(live.meeting.id, id);
-    await assertSucceeds(a.moveToMeeting("p1", id));      // a closed motion can move; its result never changes
+    await assertSucceeds(a.moveToMeeting("p1", id));      // a motion voted before meetings can move; its result never changes
+    assert.equal((await readRaw("polls/p1")).number, "1", "it gets the number it takes there, saved (voting-21)");
     await sync();
     await new Promise((r) => setTimeout(r, 200));
     live = await readRaw("config/live");
@@ -76,13 +77,15 @@ describe("meetings", () => {
     un();
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
-  it("the real move of only the drafts (voting-21): a voted main motion stays, its draft amendments move with their own place", async () => {
+  it("the real move of a group left in an earlier meeting (voting-21): the whole group or nothing", async () => {
     const a = await app();
     as(leader());
     const result = { v: 1, kind: "motion", outcome: "pass", totalVotes: 1, quorumCount: 1, quorumNeeded: 1, eligible: 1, rule: {}, savedAt: past(), weight: { favour: 1, against: 0, abstain: 0 }, count: { favour: 1, against: 0, abstain: 0 } };
-    await seed("polls/c1", { text: "Main motion", order: 0, status: "closed", voteCount: 1, archived: false, deleted: false, meetingId: "m1", result });
+    await seed("polls/c1", { text: "Main motion", order: 0, status: "closed", voteCount: 1, archived: false, deleted: false, meetingId: "m1", result, number: "1" });
     await seed("polls/d1b", { text: "Second amendment", order: 1, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1", amends: "c1" });
     await seed("polls/d1c", { text: "Amendment to it", order: 0, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1", amends: "d1b" });
+    await seed("polls/d5", { text: "A draft motion", order: 1, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1" });
+    await seed("polls/d5a", { text: "Its draft amendment", order: 0, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1", amends: "d5" });
     await seed("meetings/m2", { title: "Today", date: "2026-11-21", status: "planned", deleted: false });
     const polls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
     const meetings = async () => (await getDocs(collection(leader(), "meetings"))).docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -91,19 +94,22 @@ describe("meetings", () => {
     await sync();
     await a.ensureBoard();
     await sync();
-    let moved;
-    await assertSucceeds((async () => { moved = await a.moveToMeeting("c1", "m2", { draftsOnly: true }); })());
-    assert.equal(moved, 2);
-    assert.equal((await readRaw("polls/c1")).meetingId, "m1");
+    // A group voted in its meeting stays there, its drafts too.
+    assert.equal(await a.moveToMeeting("c1", "m2", { draftsOnly: true }), 0);
+    for (const id of ["c1", "d1b", "d1c"]) assert.equal((await readRaw(`polls/${id}`)).meetingId, "m1");
     assert.deepEqual((await readRaw("polls/c1")).result, result);
-    assert.equal((await readRaw("polls/d1b")).meetingId, "m2");
-    assert.equal((await readRaw("polls/d1b")).order, 0);
-    assert.equal((await readRaw("polls/d1c")).meetingId, "m2");
+    // A group of drafts moves whole, at the end of the new agenda.
+    let moved;
+    await assertSucceeds((async () => { moved = await a.moveToMeeting("d5", "m2", { draftsOnly: true }); })());
+    assert.equal(moved, 2);
+    assert.equal((await readRaw("polls/d5")).meetingId, "m2");
+    assert.equal((await readRaw("polls/d5")).order, 0);
+    assert.equal((await readRaw("polls/d5a")).meetingId, "m2");
     const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).filter((e) => e.action === "move");
-    assert.deepEqual(logs.map((e) => e.pollId), ["d1b"]);
+    assert.deepEqual(logs.map((e) => e.pollId), ["d5"]);
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
-  it("the real move (voting-21): a draft with a voted amendment stays with it, and a group with an open vote never moves", async () => {
+  it("the real move (voting-21): a draft with a voted amendment stays with it, and a group with an open vote never moves (why voted)", async () => {
     const a = await app();
     as(leader());
     const result = { v: 1, kind: "motion", outcome: "pass", totalVotes: 1, quorumCount: 1, quorumNeeded: 1, eligible: 1, rule: {}, savedAt: past(), weight: { favour: 1, against: 0, abstain: 0 }, count: { favour: 1, against: 0, abstain: 0 } };
@@ -118,29 +124,31 @@ describe("meetings", () => {
     a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings());
     await a.ensureBoard();
     assert.equal(await a.moveToMeeting("d2", "m2", { draftsOnly: true }), 0);
-    await assert.rejects(a.moveToMeeting("d3", "m2"), (e) => e.why === "open");
+    assert.equal(await a.moveToMeeting("d3", "m2", { draftsOnly: true }), 0);
+    await assert.rejects(a.moveToMeeting("d2", "m2"), (e) => e.why === "voted");
+    await assert.rejects(a.moveToMeeting("d3", "m2"), (e) => e.why === "voted");
     for (const id of ["d2", "c2a", "d3", "o3a"]) assert.equal((await readRaw(`polls/${id}`)).meetingId, "m1");
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
-  it("the real move (voting-21, round 3): a draft before a voted motion stays, so the voted motion keeps its number", async () => {
+  it("the real move (voting-21): a draft before a voted motion moves on, and the voted motion keeps its number", async () => {
     const a = await app();
     as(leader());
     const result = { v: 1, kind: "motion", outcome: "pass", totalVotes: 1, quorumCount: 1, quorumNeeded: 1, eligible: 1, rule: {}, savedAt: past(), weight: { favour: 1, against: 0, abstain: 0 }, count: { favour: 1, against: 0, abstain: 0 } };
     await seed("polls/e1", { text: "Tabled motion", order: 0, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m5" });
-    await seed("polls/f2", { text: "Voted motion", order: 1, status: "closed", voteCount: 1, archived: false, deleted: false, meetingId: "m5", result });
+    await seed("polls/f2", { text: "Voted motion", order: 1, status: "closed", voteCount: 1, archived: false, deleted: false, meetingId: "m5", result, number: "2" });
     await seed("polls/g3", { text: "Last motion", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m5" });
     await seed("meetings/m5", { title: "Earlier", date: "2026-11-20", status: "open", deleted: false });
     await seed("meetings/m6", { title: "Today", date: "2026-11-21", status: "planned", deleted: false });
-    const polls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
-    const meetings = async () => (await getDocs(collection(leader(), "meetings"))).docs.map((d) => ({ id: d.id, ...d.data() }));
-    a.forgetBoard();
-    a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings());
-    await a.ensureBoard();
-    assert.equal(await a.moveToMeeting("e1", "m6", { draftsOnly: true }), 0);
-    await assert.rejects(a.moveToMeeting("e1", "m6"), (e) => e.why === "renumber");
-    assert.equal((await readRaw("polls/e1")).meetingId, "m5");
-    assert.equal(await a.moveToMeeting("g3", "m6", { draftsOnly: true }), 1);   // nothing voted after it
+    await load(a);
+    assert.equal((await readRaw("config/live")).results.f2.number, "2");
+    assert.equal(await a.moveToMeeting("e1", "m6", { draftsOnly: true }), 1);
+    assert.equal((await readRaw("polls/e1")).meetingId, "m6");
+    await load(a);
+    assert.equal(await a.moveToMeeting("g3", "m6"), 1);
     assert.equal((await readRaw("polls/g3")).meetingId, "m6");
+    assert.equal((await readRaw("polls/f2")).number, "2");
+    assert.equal((await readRaw("config/live")).results.f2.number, "2");
+    assert.deepEqual(await agendaOf(a, "m5"), { f2: "2" });
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
 
@@ -206,17 +214,19 @@ describe("meetings", () => {
     await load(a);
     assert.equal(await a.movePoll("ee", "up"), true);
     assert.deepEqual(await agendaOf(a, "t"), { a1: "1", ee: "2", dd: "3" });
-    // Fix round 5: a second Move up would put the draft above the voted
-    // amendment, which the room voted on as motion 1. Refused, nothing written;
-    // so is Move down on the amendment itself.
+    // Voting-21: a second Move up puts the draft above the voted amendment,
+    // and Move down moves the amendment itself. Both are accepted; the room
+    // voted on it as motion 1, and it stays motion 1 everywhere.
     await load(a);
-    await assert.rejects(a.movePoll("ee", "up"), (e) => e.why === "renumber" && e.poll.id === "a1");
-    await assert.rejects(a.movePoll("a1", "down"), (e) => e.why === "renumber" && e.poll.id === "a1");
-    assert.deepEqual(await agendaOf(a, "t"), { a1: "1", ee: "2", dd: "3" });
-    assert.equal((await readRaw("polls/a1")).order, 0);
+    assert.equal(await a.movePoll("ee", "up"), true);
+    await load(a);
+    assert.equal(await a.movePoll("a1", "down"), true);
+    assert.deepEqual(await agendaOf(a, "t"), { ee: "2", dd: "3", a1: "1" });
+    assert.equal((await readRaw("polls/a1")).number, "1");
+    assert.equal((await readRaw("config/live")).results.a1.number, "1");
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
-  it("the real Up/Down (fix round 5): a draft never moves past a voted motion, nor one with a voted amendment", async () => {
+  it("the real Up/Down (voting-21): a draft moves past a voted motion and one with a voted amendment; no saved number changes", async () => {
     const a = await app();
     as(leader());
     await seed("meetings/t", { title: "Today", date: "2026-11-21", status: "open", deleted: false });
@@ -226,13 +236,21 @@ describe("meetings", () => {
     await seed("polls/v3a", voted("Voted amendment of draft three", 0, "t", { amends: "d3", createdAt: past(60000), number: "3a" }));
     await seed("polls/d4", draft("Draft four", 3, "t", { createdAt: past(50000) }));
     await load(a);
-    await assert.rejects(a.movePoll("d2", "up"), (e) => e.why === "renumber" && e.poll.id === "v1");
-    await assert.rejects(a.movePoll("d2", "down"), (e) => e.why === "renumber" && e.poll.id === "v3a");
-    await assert.rejects(a.movePoll("d4", "up"), (e) => e.why === "renumber" && e.poll.id === "v3a");
-    assert.deepEqual(await agendaOf(a, "t"), { v1: "1", d2: "2", d3: "3", v3a: "3a", d4: "4" });
+    assert.equal(await a.movePoll("d2", "up"), true);
+    await load(a);
+    assert.equal(await a.movePoll("d2", "down"), true);
+    await load(a);
+    assert.equal(await a.movePoll("d2", "down"), true);
+    await load(a);
+    assert.equal(await a.movePoll("d4", "up"), true);
+    // Drafts take the next free number: d2, now after motion 3, shows 5.
+    assert.deepEqual(await agendaOf(a, "t"), { v1: "1", d3: "3", v3a: "3a", d4: "4", d2: "5" });
+    assert.deepEqual([(await readRaw("polls/v1")).number, (await readRaw("polls/v3a")).number], ["1", "3a"]);
+    const live = await readRaw("config/live");
+    assert.deepEqual([live.results.v1.number, live.results.v3a.number], ["1", "3a"]);
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
-  it("the real re-vote (fix round 4): the copy goes after the original unless a voted motion would change number", async () => {
+  it("the real re-vote (voting-21): the copy goes right after the original, and no voted motion changes number", async () => {
     const a = await app();
     as(leader());
     await seed("meetings/y", { title: "Ended", date: "2026-11-20", status: "closed", deleted: false });
@@ -243,19 +261,20 @@ describe("meetings", () => {
     await seed("polls/rc", draft("A draft left over", 2, "y", { createdAt: past(70000) }));
     await load(a);
     const r1 = await a.revoteMotion("ra", "Two ballots were cast under the wrong name.", "y");
-    assert.equal((await readRaw(`polls/${r1}`)).order, 3);              // after the draft: motion 2 keeps its number
+    assert.equal((await readRaw(`polls/${r1}`)).order, 0.5);            // right after it: motion 2 keeps its number anyway
     await load(a);
     const r2 = await a.revoteMotion("ra1", "Two ballots were cast under the wrong name.", "y");
     assert.equal((await readRaw(`polls/${r2}`)).amends, "ra");
-    assert.equal((await readRaw(`polls/${r2}`)).order, 2);              // last amendment: 1b keeps its letter
+    assert.equal((await readRaw(`polls/${r2}`)).order, 0.5);            // right after 1a: 1b keeps its letter
     await load(a);
     const r3 = await a.revoteMotion("rb", "Two ballots were cast under the wrong name.", "y");
-    assert.equal((await readRaw(`polls/${r3}`)).order, 1.5);            // nothing voted after it: right after it
+    assert.equal((await readRaw(`polls/${r3}`)).order, 1.5);
     assert.deepEqual(await agendaOf(a, "y"),
-      { ra: "1", ra1: "1a", ra2: "1b", [r2]: "1c", rb: "2", [r3]: "3", rc: "4", [r1]: "5" });
+      { ra: "1", ra1: "1a", [r2]: "1c", ra2: "1b", [r1]: "3", rb: "2", [r3]: "4", rc: "5" });
+    for (const [id, n] of [["ra", "1"], ["rb", "2"], ["ra1", "1a"], ["ra2", "1b"]]) assert.equal((await readRaw(`polls/${id}`)).number, n);
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
-  it("the real run-off (fix round 4): the copy goes last when a motion was voted after the question", async () => {
+  it("the real run-off (voting-21): the copy goes right after the question, and the motion voted after it keeps its number", async () => {
     const a = await app();
     as(leader());
     const opts = [{ id: "o1", label: "Option A" }, { id: "o2", label: "Option B" }, { id: "o3", label: "Option C" }];
@@ -271,8 +290,9 @@ describe("meetings", () => {
     await seed("polls/rb", voted("A motion voted after it", 1, "y", { createdAt: past(80000), number: "2" }));
     await load(a);
     const r = await a.runoffMotion("qq", "Nobody had more than half.");
-    assert.equal((await readRaw(`polls/${r}`)).order, 2);                // not 0.5: motion 2 keeps its number
-    assert.deepEqual(await agendaOf(a, "y"), { qq: "1", rb: "2", [r]: "3" });
+    assert.equal((await readRaw(`polls/${r}`)).order, 0.5);
+    assert.deepEqual(await agendaOf(a, "y"), { qq: "1", [r]: "3", rb: "2" });
+    assert.equal((await readRaw("config/live")).results.rb.number, "2");
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
   it("the real re-vote into another meeting (fix round 4): the copy goes after an amendment that came on by itself", async () => {
