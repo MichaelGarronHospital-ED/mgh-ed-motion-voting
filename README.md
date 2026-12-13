@@ -3,7 +3,7 @@
 A free, mobile-friendly weighted-voting site for live meeting motions.
 Static frontend on **GitHub Pages** + **Firebase Firestore** for real-time vote storage.
 
-- **Voters:** `index.html`: pick your name, tap *In favour / Against / Abstain*.
+- **Voters:** `index.html`: pick your name (the phone asks "Vote as <Name>?"), tap *In favour / Against / Abstain*.
 - **Admin console:** `admin-9f4k2x7q.html`: manage motions, see live weighted tally,
   quorum meter, per-person table + CSV export. Admin-password-protected + unguessable URL.
 
@@ -180,15 +180,20 @@ the record.
 
 ## Notes
 - **Duplicate detection:** one row per name. If the same name votes from two
-  different devices it's **flagged for review** (highlighted in the Voters tab):
-  votes are not silently blocked, so a genuine vote change still works.
+  different devices it's **flagged for review** (highlighted in Who voted):
+  votes are not silently blocked, so a genuine vote change still works. One phone
+  used for more than one name anywhere in the meeting (a vote on any motion, or a
+  check-in) shows "Same phone as" in Who voted, on the Attendance card and in the
+  meeting's Excel file. A flag is a reason to ask, not proof.
 - **Write-ins:** new/unlisted members can add their name; they're recorded with
   **0 weight** and a *NEW* tag until a weight is assigned in the Admin console's Voters tab.
 - Identity is trust-based (anyone with the link can pick a name). Appropriate for
   a known group; the structure supports adding per-person PINs later if wanted.
-- **Device lock:** once someone votes on a device, it's locked to that name (can't
-  switch names and vote again). Voters **can still change their own choice** until
-  the motion closes.
+- **Device lock:** once someone votes on a device, it's locked to that name. "Switch
+  voter" lets a colleague borrow the phone; it says the vote already cast stays counted,
+  and to tell the chair if it was not theirs (only Admin can remove a vote). Each name
+  keeps its own receipt and check-in on the phone. Voters **can still change their own
+  choice** until the motion closes.
 
 ## Sign-in (Firebase Auth): the ED and Admin passwords
 

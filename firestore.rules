@@ -352,9 +352,11 @@ service cloud.firestore {
 //    longer works: every voter has the same uid. Preventing it would need a
 //    per-person secret (a PIN or a personal sign-in). This is the documented
 //    trade-off in CLAUDE.md ("duplicate votes are flagged, not blocked"): the
-//    app flags the same name from 2+ devices and one device under 2+ names for
-//    leadership review. It holds because voting happens in a room of
-//    colleagues, not because the rules prevent it.
+//    app flags for Admin review the same name from 2+ devices on a motion, and
+//    one device under 2+ names anywhere in the meeting, ballots and check-ins
+//    (since voting-21; before, within one motion only). A flag is a prompt to
+//    ask, not proof. It holds because voting happens in a room of colleagues,
+//    not because the rules prevent it.
 //
 //  • What the ballot rules DO stop: a second ballot for one name under another
 //    document id (the id must equal the slug), a choice other than favour /

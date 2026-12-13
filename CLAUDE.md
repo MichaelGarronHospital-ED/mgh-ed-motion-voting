@@ -311,8 +311,12 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   it fails at once and is never queued. A vote receipt (`count.js receiptCode`: the motion, the name,
   what was recorded and how many times it changed) shows what was recorded under a
   name, not who tapped; the Admin console shows the same code from the stored ballot, so nothing
-  extra is stored. There are no proxy votes. Say these limits plainly; HONEST LIMITS in
-  `firestore.rules` lists them.
+  extra is stored. Since voting-21 a phone keeps a receipt and a check-in per motion (or
+  meeting) AND per name (`bySlug` in `ed_receipts` and `ed_checkin`; the top level stays the
+  newest, in the old shape, for a tab of the previous release; read through `receiptFor` and
+  `checkInOf`), so on a shared phone the next person's vote never hides the first one's.
+  "Not you?" after a check-in asks first: the check-in stays, tell the chair. There are no
+  proxy votes. Say these limits plainly; HONEST LIMITS in `firestore.rules` lists them.
 - **The projector never shows the for and against split** unless the Admin console ticks "Show
   the live count", and never a verdict before the result is saved (or, with an Admin
   sign-in only, counted once after 30 s; with the ED password it waits). Its timer never
@@ -338,6 +342,17 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   service has to be added there, and inline scripts and `onclick=` handlers are blocked.
 - Duplicate votes are **flagged, not blocked** (a genuine vote change must still
   work); write-ins land at 0 weight with a *NEW* tag until the Admin console assigns one.
+  **One name per phone** (voting-21): a tap on a name asks "Vote as <Name>?" first (only
+  "Yes, that's me" sets it). After a vote the phone is locked to that name; "Switch voter"
+  says the vote already cast stays counted and to tell the chair if it was not theirs, and
+  keeps the device id (`ed_session_id`). Neither Not you? nor Switch voter works while a
+  vote is sending, and every tab follows the phone's name (`storage`, `pageshow`,
+  `visibilitychange`; a tab whose name moved sends nothing). Back to a name this phone
+  voted under on the open motion, the vote shows again and the phone is locked to it.
+  The console checks one phone (device id) under 2+ names across the whole meeting, its
+  ballots and check-ins (`count.js sharedDevices`): "Same phone as" in Who voted (counted
+  in "to review"; closed motions' ballots read once and kept), on the Attendance card,
+  and a column in the meeting's Excel (the print says how many).
   The rules *cannot* enforce one-ballot-per-person: every voter signs in as the
   same ED account, so anyone with the ED password can write any name's ballot.
   That is the accepted trade-off; the limits are spelled out under **HONEST
