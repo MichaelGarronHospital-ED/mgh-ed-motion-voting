@@ -135,6 +135,9 @@ guess, not what Google will do.
 - **`../firestore.rules`.** These tests stub Firestore, so they say nothing
   about the server-side rules. The rules have their own tests in `rules/`, run
   against the Firestore emulator (needs Java): `cd rules && npm install && npm test`.
+  One file per topic; `rules/rules.frozen.test.mjs` pins the locks on saved,
+  re-opened and re-voted motions, results and ballots one check at a time (each
+  refused write has a twin, the same write without its bad part, that must pass).
   The limits the rules deliberately do *not* enforce are written down at the
   bottom of `../firestore.rules`.
 - **The real password check.** `harness.open_admin` gets past the Admin

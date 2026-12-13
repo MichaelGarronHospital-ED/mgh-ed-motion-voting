@@ -18,7 +18,8 @@ import {
   doc, collection, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp,
   deleteField, Timestamp, query, limit,
 } from "firebase/firestore";
-import { setUp, tearDown, testEnv, ed, leader, seed, readRaw, past, ballotFor, app, as } from "./helpers.mjs";
+import { setUp, tearDown, testEnv, ed, leader, seed, readRaw, past, ballotFor, app, as,
+  closeAndSave as saveAfterClose, resultObj, reopenWrites } from "./helpers.mjs";
 
 before(setUp);
 after(tearDown);
@@ -39,19 +40,7 @@ beforeEach(async () => {
   await seed("polls/d1", { text: "Draft", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false });
 });
 
-async function closeAndSave(id = "m1") {
-  const a = await app();
-  as(leader());
-  const votes = await a.getVotesFromServer(id);
-  await a.closeMotion(id, { openedAt: OPENED, votes });
-  return a.saveResult(id);
-}
-const resultObj = (extra = {}) => ({
-  v: 1, kind: "motion", outcome: "pass", weight: { favour: 1, against: 0.5, abstain: 0 },
-  count: { favour: 1, against: 1, abstain: 0 }, totalVotes: 2, quorumCount: 2, quorumNeeded: 24, eligible: 48,
-  rule: { v: 1, weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 50, threshold: "majority", tieRule: "tie" },
-  closedAt: null, savedAt: serverTimestamp(), savedBy: "close", ...extra,
-});
+const closeAndSave = (id = "m1") => saveAfterClose(id, OPENED);
 
 describe("closing and saving (the real closeMotion and saveResult)", () => {
   it("closes, saves once, and the saved result is what the ballots say", async () => {
@@ -160,15 +149,6 @@ describe("re-opening", () => {
     const p = await readRaw("polls/old");
     assert.equal(p.priorResults[0].savedBy, "close");
   });
-  async function reopenWrites(L, logData, priorOverride) {
-    const cur = await readRaw("polls/m1");
-    const b = writeBatch(L);
-    const logRef = doc(collection(L, "log"));
-    if (logData) b.set(logRef, { at: serverTimestamp(), ...logData });
-    b.update(doc(L, "polls/m1"), { status: "open", openedAt: serverTimestamp(), result: deleteField(), lockedGroups: deleteField(),
-      priorResults: priorOverride || [...(cur.priorResults || []), cur.result], reopenCount: 1, lastLog: logRef.id });
-    return b.commit();
-  }
   it("with no log, a log for another motion, or a wrong priorResults: refused", async () => {
     await closeAndSave();
     const L = leader();
