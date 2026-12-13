@@ -86,6 +86,18 @@ class TestChoiceCounting(Base):
         r = self.count(1, "majority", [["1", ["o1"]], ["1", ["o1"]], ["1", ["o2"]], ["1", None]], style="question")
         self.assertEqual(r["outcome"], "decided")         # abstentions not counted: 2 of 3
 
+    def test_more_than_half_applies_only_to_one_seat(self):
+        # Two seats: Dr A 2 pts, Dr B 2 pts, Dr C 1 pt of 5 cast. Neither leader
+        # has more than half, and that does not matter with two seats.
+        r = self.count(2, "majority", [["1", ["o1", "o2"]], ["1", ["o1", "o2"]], ["1", ["o3"]]])
+        self.assertEqual((r["outcome"], r["winners"], r["words"]), ("decided", ["o1", "o2"], "Elected: Dr A, Dr B"))
+
+    def test_as_many_options_with_points_as_seats(self):
+        r = self.count(2, "plurality", [["1", ["o1", "o2"]], ["1", ["o1", "o2"]]])
+        self.assertEqual((r["outcome"], r["winners"], r["note"], r["words"]), ("decided", ["o1", "o2"], "", "Elected: Dr A, Dr B"))
+        r = self.count(1, "plurality", [["1", ["o2"]], ["1", ["o2"]]], style="question")
+        self.assertEqual((r["outcome"], r["winners"], r["note"], r["words"]), ("decided", ["o2"], "", "Chosen: Dr B"))
+
 
 class TestChoiceConsole(Base):
     def test_add_an_election_from_the_console(self):

@@ -127,14 +127,20 @@ class TestRosterAndQuorum(Base):
         # document carrying the same slug counted that person twice.
         pg = self.admin()
         name = h.GROUP1[0]
-        # Ballots first: an old closed motion already has its ballots when the
-        # console signs in (it saves the result of such a motion straight away).
-        h.seed_ballots(pg, "p1", [name], choice="favour")
-        h.seed_poll(pg, status="closed", vote_count=2)
+        # Both ballots first: an old closed motion already has its ballots when the
+        # console signs in (it saves the result of such a motion straight away),
+        # so the saved count must meet the duplicate. The duplicate is seeded
+        # first, so it is read first: the ballot under its own slug must win on
+        # purpose, not by order.
         pg.evaluate(
             "([s, n]) => window.__store.set('polls/p1/votes/dup-' + s, {name:n, slug:s,"
             " choice:'against', group:'1', weight:1, flagged:false, submissionCount:1})",
             [h.slugify(name), name])
+        h.seed_ballots(pg, "p1", [name], choice="favour")
+        h.seed_poll(pg, status="closed", vote_count=2)
+        pg.wait_for_function("() => (window.__store.get('polls/p1') || {}).result")
+        saved = h.get(pg, "polls/p1")["result"]
+        self.assertEqual((saved["totalVotes"], saved["count"]["favour"], saved["count"]["against"]), (1, 1, 0))
         h.tab(pg, "results")
         pg.wait_for_timeout(300)
         body = pg.inner_text("#results-body")

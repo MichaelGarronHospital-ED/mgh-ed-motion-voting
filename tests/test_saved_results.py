@@ -84,6 +84,23 @@ class TestClosing(Base):
         self.assertIn("Result saved at", pg.inner_text("#results-body"))
         self.assertIn("A saved result can't be changed", pg.text_content("#results-body .saved-line .info-pop"))   # behind its (i)
 
+    def test_saved_result_is_counted_from_the_server_not_the_cache(self):
+        """The saved result counts the ballots the server holds, never the browser's
+        own copy, which can be behind after a Wi-Fi blip."""
+        pg = self.admin()
+        seed_open(pg, ballots=h.GROUP1[:1])
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.staleCache('polls/p1/votes')")   # the cache stops at 1 ballot
+        h.seed_ballots(pg, "p1", h.GROUP1[1:4], choice="favour")
+        h.seed_ballots(pg, "p1", h.GROUP1[4:6], choice="against")
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "voteCount": 6})
+        pg.wait_for_timeout(300)
+        h.tab(pg, "results")
+        pg.click("#r-close")
+        r = wait_result(pg)["result"]
+        self.assertEqual((r["totalVotes"], r["count"]["favour"], r["count"]["against"]), (6, 4, 2))
+        self.assertEqual((r["weight"]["favour"], r["weight"]["against"]), (4, 2))
+
     def test_saved_result_matches_the_live_count(self):
         """M2: a write-in given a category who did not vote stays eligible after close."""
         pg = self.admin()
