@@ -542,7 +542,8 @@ async function openFlow(id) {
   if (main && main.status === "closed" && !confirm("The main motion has already been voted. Open this amendment anyway?")) return;
   let m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
   // Its meeting was left open from an earlier day: end it, and open this
-  // motion (with its amendments) in today's meeting instead.
+  // motion (with its amendments not voted yet) in today's meeting instead. A
+  // motion already voted stays in that meeting's records.
   if (m && m.status === "open" && R.staleOpenMeeting() && R.staleOpenMeeting().id === m.id) {
     if (!confirm(`${R.staleAsk(m)} This motion moves to today's meeting.`)) return;
     if (!(await R.endFlow(m.id))) return;
@@ -551,7 +552,7 @@ async function openFlow(id) {
     let today;
     try {
       today = await R.todaysMeeting();
-      await moveToMeeting(top.id, today);
+      await moveToMeeting(top.id, today, { draftsOnly: true });
       historyChanged();
     } catch (e) { await actionFailed(e, "Not allowed: the database refused the change."); return; }
     m = currentMeetings().find((x) => x.id === today && !x.deleted);

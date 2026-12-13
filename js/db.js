@@ -479,20 +479,33 @@ export async function purgeMeeting(id) {
 
 // Move a motion (with its amendments) to another meeting, at the end of its
 // agenda. Allowed on closed motions: it never changes a result.
-export async function moveToMeeting(pollId, meetingId) {
-  const group = [pollId];
-  for (let i = 0; i < group.length; i++) knownPolls.filter((p) => p.amends === group[i]).forEach((p) => group.push(p.id));
-  const top = knownPolls.filter((p) => p.meetingId === meetingId && !p.amends).reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);
-  const changes = {};
-  group.forEach((id) => { changes[id] = id === pollId ? { meetingId, order: top + 1 } : { meetingId }; });
+// opts.draftsOnly (voting-21): only the motions of the group not voted yet
+// move; a voted one stays in the meeting it was voted in, so that meeting's
+// records keep it. A moved draft whose main motion stays goes to the end of
+// the new agenda by itself. Returns how many motions moved.
+export async function moveToMeeting(pollId, meetingId, opts = {}) {
+  const all = [pollId];
+  for (let i = 0; i < all.length; i++) knownPolls.filter((p) => p.amends === all[i]).forEach((p) => all.push(p.id));
+  const draft = (id) => (knownPolls.find((p) => p.id === id) || {}).status === "draft";
+  const group = opts.draftsOnly ? all.filter(draft) : all;
+  if (!group.length) return 0;
+  const moving = new Set(group);
+  let top = knownPolls.filter((p) => p.meetingId === meetingId && !p.amends).reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);
+  const changes = {}, roots = [];
+  group.forEach((id) => {
+    const p = knownPolls.find((x) => x.id === id) || {};
+    if (id === pollId || !moving.has(p.amends)) { top += 1; changes[id] = { meetingId, order: top }; roots.push(id); }
+    else changes[id] = { meetingId };
+  });
   const m = knownMeetings.find((x) => x.id === meetingId) || {};
   await withBoard(async () => {
     const b = writeBatch(db);
     Object.entries(changes).forEach(([id, ch]) => b.update(pollRef(id), ch));
-    writeLog(b, { action: "move", pollId, meetingId, text: `${textOf(pollId)} moved to ${m.title || "a meeting"}, ${m.date || ""}` });
+    roots.forEach((id) => writeLog(b, { action: "move", pollId: id, meetingId, text: `${textOf(id)} moved to ${m.title || "a meeting"}, ${m.date || ""}` }));
     patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));
     await b.commit();
   });
+  return group.length;
 }
 // Move a motion up or down its agenda (amendments move with their motion).
 // Swaps places with its neighbour at the same level; renumbers that level if

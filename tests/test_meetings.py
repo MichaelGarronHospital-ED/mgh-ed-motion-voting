@@ -408,6 +408,120 @@ class TestMeetingByDate(Console):
         self.assertEqual(h.get(pg, "polls/d1a")["meetingId"], new)       # its amendment goes with it
         self.assertEqual(h.get(pg, "meetings/old")["status"], "closed")
 
+    def test_opening_in_a_meeting_left_open_leaves_voted_motions_in_it(self):
+        """Motion 1 and amendment 1a were voted yesterday in a meeting nobody
+        ended; today the chair opens amendment 1b. Only 1b moves to today's
+        meeting: yesterday's records keep what was voted yesterday."""
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-1), status="open", startedAt=h.ts(NOW - DAY_MS))
+            seed_closed_saved(pg, "c1", NOW - DAY_MS + 60000, meetingId="old", ballots=3)
+            seed_closed_saved(pg, "c1a", NOW - DAY_MS + 30000, meetingId="old", ballots=3, amends="c1")
+            seed_motion(pg, "d1b", "Second amendment, not voted yet", order=1, meeting="old", amends="c1")
+        pg = self.console(seed)
+        before = {p: h.get(pg, f"polls/{p}")["result"] for p in ("c1", "c1a")}
+        msgs = self.dialogs(pg, [True, True])
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1b"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1b').status === 'open'")
+        self.assertIn("End it and start a meeting for today?", msgs[-1])
+        new = h.get(pg, "polls/d1b")["meetingId"]
+        self.assertNotEqual(new, "old")
+        self.assertEqual(h.get(pg, f"meetings/{new}")["date"], TODAY)
+        for p in ("c1", "c1a"):
+            self.assertEqual(h.get(pg, f"polls/{p}")["meetingId"], "old")      # voted yesterday: stays
+            self.assertEqual(h.get(pg, f"polls/{p}")["result"], before[p])
+        moved = [l.get("pollId") for l in self.logs(pg, "move")]
+        self.assertEqual(moved, ["d1b"])
+
+    def test_opening_a_main_motion_leaves_its_voted_amendment_behind(self):
+        """Amendment 1a was voted yesterday; today the main motion opens. The
+        main motion moves; 1a stays with yesterday's records."""
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-1), status="open", startedAt=h.ts(NOW - DAY_MS))
+            seed_motion(pg, "d1", "Main motion, not voted yet", meeting="old")
+            seed_closed_saved(pg, "c1a", NOW - DAY_MS + 30000, meetingId="old", ballots=3, amends="d1")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg, [True])
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+        self.assertEqual(len(msgs), 1)
+        self.assertNotEqual(h.get(pg, "polls/d1")["meetingId"], "old")
+        self.assertEqual(h.get(pg, "polls/c1a")["meetingId"], "old")
+
+    def test_meeting_started_today_but_dated_earlier_is_not_left_open(self):
+        """A planned meeting dated yesterday, started today after the 'not
+        today' question: it is today's live meeting. Open and Add motion work
+        in it without asking to end it."""
+        def seed(pg):
+            seed_meeting(pg, "m1", date=day(-1))
+            seed_motion(pg, "d1", "Approve the minutes", meeting="m1")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg, [True])
+        h.tab(pg, "meeting")
+        pg.click("#meeting-start")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'open' && window.__store.get('meetings/m1').startedAt")
+        pg.wait_for_timeout(200)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("not today", msgs[0])
+        self.assertNotIn("Still open from", pg.inner_text("#meeting-card"))
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+        self.assertEqual(len(msgs), 1)                                 # nothing more was asked
+        self.assertEqual(h.get(pg, "polls/d1")["meetingId"], "m1")
+        self.assertEqual(h.get(pg, "meetings/m1")["status"], "open")
+        h.open_add_motion(pg)
+        self.assertIn("Adds to " + self.label(pg, "m1"), pg.inner_text("#add-motion-card"))
+        self.add_motion(pg, "A motion from the floor")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.text === 'A motion from the floor')")
+        p = [v for v in h.store(pg).values() if v.get("text") == "A motion from the floor"][0]
+        self.assertEqual(p["meetingId"], "m1")
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(len(self.meetings(pg)), 1)
+
+    def test_meeting_running_past_midnight_stays_todays_meeting(self):
+        """An evening meeting started at 10:30 PM is still the live meeting at
+        12:30 AM: Open and Add motion work in it without asking."""
+        start = datetime.datetime(2026, 12, 12, 22, 30)
+        start_ms = int(start.timestamp() * 1000)
+        def seed(pg):
+            seed_meeting(pg, "m1", date="2026-12-12", status="open", startedAt=h.ts(start_ms))
+            seed_motion(pg, "d1", "Approve the minutes", meeting="m1")
+        pg = self.page
+        pg.clock.install(time=start + datetime.timedelta(minutes=5))
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        pg.clock.fast_forward("02:00:00")                         # 12:35 AM, the next day
+        pg.wait_for_timeout(200)
+        h.tab(pg, "meeting")
+        self.assertNotIn("Still open from", pg.inner_text("#meeting-card"))
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+        self.assertEqual(msgs, [])
+        self.assertEqual(h.get(pg, "polls/d1")["meetingId"], "m1")
+        self.add_motion(pg, "A motion after midnight")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.text === 'A motion after midnight')")
+        p = [v for v in h.store(pg).values() if v.get("text") == "A motion after midnight"][0]
+        self.assertEqual(p["meetingId"], "m1")
+        self.assertEqual(msgs, [])
+        self.assertEqual(h.get(pg, "meetings/m1")["status"], "open")
+
+    def test_meeting_left_open_overnight_is_flagged_next_morning(self):
+        """The same evening meeting, forgotten: by the next morning it is left
+        open from an earlier day."""
+        start = datetime.datetime(2026, 12, 12, 19, 0)
+        def seed(pg):
+            seed_meeting(pg, "m1", date="2026-12-12", status="open", startedAt=h.ts(int(start.timestamp() * 1000)))
+        pg = self.page
+        pg.clock.install(time=start + datetime.timedelta(minutes=5))
+        pg = self.console(seed)
+        pg.clock.fast_forward("13:00:00")                         # 8:05 AM, the next day
+        pg.wait_for_timeout(200)
+        h.tab(pg, "meeting")
+        self.assertIn("Still open from " + self.nice(pg, "2026-12-12"), pg.inner_text("#meeting-card"))
+
     def test_agenda_row_can_move_to_another_meeting(self):
         def seed(pg):
             seed_meeting(pg, "m1", title="Today", date=TODAY, status="open", startedAt=h.ts(NOW - 60000))

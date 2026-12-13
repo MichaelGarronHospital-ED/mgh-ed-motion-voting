@@ -8,7 +8,7 @@ import {
 } from "./db.js?v=voting-20";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
 import { slugify } from "./roster.js?v=voting-20";
-import { $, S, R, niceDate, meetingLabel, dayOf, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-20";
+import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-20";
 import { exportMeeting, printMeeting } from "./records.js?v=voting-20";
 
 const STATUS = { planned: "Planned", open: "Open", closed: "Ended" };
@@ -44,7 +44,7 @@ export function confirmMeetingDate(m, what, adding = false) {
   if (!m) return true;
   const day = dayOf(m);
   if (m.status === "closed") return confirm(`${meetingLabel(m)} has ended. ${what} anyway?`);
-  if (m.status === "open") return day !== "past" || confirm(`${meetingLabel(m)} is still open from an earlier day. ${what} anyway?`);
+  if (m.status === "open") return !leftOpenFrom(m) || confirm(`${meetingLabel(m)} is still open from an earlier day. ${what} anyway?`);
   if (day === "today" || (adding && pinnedMeetingId() === m.id)) return true;
   const ok = confirm(`${m.title || "This meeting"} is dated ${niceDate(m.date)}, not today. ${what} anyway?`);
   // Yes once to adding: it is being prepared, so the next one does not ask today.
@@ -52,9 +52,10 @@ export function confirmMeetingDate(m, what, adding = false) {
   return ok;
 }
 R.confirmMeetingDate = confirmMeetingDate;
-// An open meeting dated before today (someone forgot End meeting), if any.
+// An open meeting left open from an earlier day (someone forgot End meeting),
+// if any: by when it started (leftOpenFrom), never by its date.
 export function staleOpenMeeting() {
-  return live().find((m) => m.status === "open" && dayOf(m) === "past") || null;
+  return live().find((m) => leftOpenFrom(m)) || null;
 }
 R.staleOpenMeeting = staleOpenMeeting;
 const STALE_ASK = (m) => `${meetingLabel(m)} is still open from an earlier day. End it and start a meeting for today?`;
@@ -89,11 +90,13 @@ export function wireMeeting() {
   // The records card is on the Results tab and follows the motion picked there.
   $("meeting-export").addEventListener("click", () => { const m = R.recordsMeeting(); if (m) exportMeeting(m.id); else toast("Add a meeting first."); });
   $("meeting-print").addEventListener("click", () => { const m = R.recordsMeeting(); if (m) printMeeting(m.id); else toast("Add a meeting first."); });
-  // A console left open overnight: redraw when the day changes (yesterday's pick goes).
-  let day = todayLocal();
+  // A console left open overnight: redraw when the day changes (yesterday's
+  // pick goes), or when an open meeting becomes left open from an earlier day.
+  const dayKey = () => `${todayLocal()} ${(staleOpenMeeting() || {}).id || ""}`;
+  let day = dayKey();
   setInterval(() => {
-    if (todayLocal() === day) return;
-    day = todayLocal();
+    if (dayKey() === day) return;
+    day = dayKey();
     if (!$("console").classList.contains("hide")) renderAll();
   }, 60000);
 }
@@ -129,8 +132,8 @@ export function renderMeeting() {
     const at = (t) => { const d = localDate(t); return (d && d !== todayLocal() ? `${niceDate(d)} at ` : "") + clockTime(t); };
     const when = m.status === "open" ? `Open since ${escapeHtml(at(m.startedAt))}` : m.status === "closed" ? (m.endedAt ? `Ended at ${escapeHtml(at(m.endedAt))}` : "") : "";
     // Left open from an earlier day (End meeting was forgotten).
-    const from = m.status === "open" ? [m.date, localDate(m.startedAt)].filter(Boolean).sort()[0] : null;
-    const stale = from && from < todayLocal() ? `<p class="notice">${icon("alert", 20)}<span>Still open from ${escapeHtml(niceDate(from))}. End it before today's meeting.</span></p>` : "";
+    const from = leftOpenFrom(m);
+    const stale = from ? `<p class="notice">${icon("alert", 20)}<span>Still open from ${escapeHtml(niceDate(from))}. End it before today's meeting.</span></p>` : "";
     // Collapsed once the meeting has a title (every saved meeting has one).
     const editOpen = editFor === m.id || !m.title;
     const can = R.canOpenClose() && !flowBusy ? "" : "disabled";
@@ -349,7 +352,7 @@ R.endFlow = endFlow;
 export async function meetingForNewMotion() {
   const m = selectedMeeting();
   if (!m) return todaysMeeting();
-  if (m.status === "open" && dayOf(m) === "past") {
+  if (leftOpenFrom(m)) {
     if (!confirm(STALE_ASK(m))) { toast("Not added. Choose the meeting on the Meeting tab."); return null; }
     if (!(await endFlow(m.id))) return null;
     return todaysMeeting();
@@ -363,7 +366,7 @@ R.meetingForNewMotion = meetingForNewMotion;
 export function addTarget() {
   const m = selectedMeeting();
   if (!m || (m.status === "closed" && dayOf(m) === "past" && pinnedMeetingId() !== m.id)) return "Adds to a new meeting for today.";
-  if (m.status === "open" && dayOf(m) === "past") return `${meetingLabel(m)} is still open from an earlier day: you are asked before anything is added.`;
+  if (leftOpenFrom(m)) return `${meetingLabel(m)} is still open from an earlier day: you are asked before anything is added.`;
   return `Adds to ${meetingLabel(m)}.`;
 }
 R.addTarget = addTarget;
