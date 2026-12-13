@@ -326,7 +326,7 @@ function render() {
   // A redraw keeps keyboard focus on the same control (a vote tile, an
   // option, a tab or any button with an id), so voting by keyboard works.
   const f = document.activeElement;
-  const key = f && app.contains(f) ? ["data-c", "data-pick", "data-vtab", "data-check", "data-ci", "id"].find((a) => f.hasAttribute(a)) : null;
+  const key = f && app.contains(f) ? ["data-c", "data-pick", "data-draft-abstain", "data-vtab", "data-check", "data-ci", "id"].find((a) => f.hasAttribute(a)) : null;
   const val = key ? f.getAttribute(key) : null;
   app.innerHTML = shell(conn + tabs + body);
   wireVoter();
@@ -481,7 +481,7 @@ function voteBody() {
     const mine = state === "missing" || state === "changed" ? null : sent;
     const note = ownNote(open, state);
     // Several picks: the tiles this phone sent are unticked once, too.
-    if (!mine && sent && picking.pollId === open.id && !picking.cleared) picking = { pollId: open.id, picks: new Set(), cleared: true };
+    if (!mine && sent && draft.pollId === open.id && draft.slug === me.slug && !draft.cleared) draft = { ...freshDraft(open.id, me.slug, null), cleared: true };
     // The check-in card goes under the ballot while a motion is open, so
     // nothing it does (a tap, Skip, a message) can move the vote tiles.
     if (open.kind === "choice") return head + choiceBallot(open, mine, note) + receiptLine(open, mine) + ci;
@@ -621,21 +621,46 @@ function focusId(id) { const el = document.getElementById(id); if (el) el.focus(
 function focusCard() { const el = document.querySelector('button[data-ci="room"]'); if (el) el.focus({ preventScroll: true }); }
 
 // A question or election: one tile per option, plus Abstain. Picking 1: a tap
-// is the vote. Picking more: tiles toggle, then "Submit vote".
-let picking = { pollId: null, picks: new Set() };
+// is the vote. Picking more (voting-21): the tiles and Abstain only choose, and
+// "Submit vote" sends. What is ticked is a draft that belongs to one motion and
+// one name (a new name on a shared phone starts empty), and the screen always
+// says whether it has been sent. While it is on its way the ballot is locked.
+let draft = { pollId: null, slug: null, picks: new Set(), abstain: false };
+function freshDraft(pollId, slug, mine) {
+  return { pollId, slug, picks: new Set(mine && mine.choice === "pick" ? mine.picks || [] : []), abstain: !!(mine && mine.choice === "abstain") };
+}
+function clearDraft() { draft = freshDraft(null, null, null); }
+// The draft as a ballot: Abstain, or the picks in the question's option order
+// (so the same picks are never a new submission).
+function draftBallot(open) {
+  return draft.abstain ? ["abstain", []] : ["pick", (open.optionIds || []).filter((id) => draft.picks.has(id))];
+}
 function choiceBallot(open, mine, note) {
   const seats = open.seats || 1;
   const multi = seats > 1;
-  if (picking.pollId !== open.id) picking = { pollId: open.id, picks: new Set(mine && mine.choice === "pick" ? mine.picks || [] : []) };
-  const chosen = (id) => (multi ? picking.picks.has(id) : !!(mine && mine.choice === "pick" && (mine.picks || []).includes(id)));
+  if (multi && (draft.pollId !== open.id || draft.slug !== me.slug)) draft = freshDraft(open.id, me.slug, mine);
+  // What this phone recorded under this name, and whether the ticks differ from it.
+  const sentPicks = mine && mine.choice === "pick" ? mine.picks || [] : [];
+  const sentAbstain = !!(mine && mine.choice === "abstain");
+  const dirty = multi && (draft.abstain !== sentAbstain || draft.picks.size !== sentPicks.length || sentPicks.some((id) => !draft.picks.has(id)));
+  const valid = draft.abstain || draft.picks.size > 0;
+  const chosen = (id) => (multi ? draft.picks.has(id) : !!(mine && mine.choice === "pick" && (mine.picks || []).includes(id)));
+  const unsent = (id) => multi && draft.picks.has(id) && !sentPicks.includes(id);
   // On its way: the tapped tile (one pick), Abstain, or Submit (several picks).
   const busy = busyTap(open);
   const off = holding() ? " disabled" : "";
+  const lock = multi && busy ? " disabled" : off;   // several picks: nothing changes under a send
   const sendingAttrs = (on) => (on ? ` aria-busy="true"` : "");
+  const unsentAttrs = (on) => (on ? ` data-unsent="true"` : "");
+  const unsentTag = (on) => (on ? `<span class="unsent-tag" aria-hidden="true">Not sent</span><span class="sr">, not sent yet</span>` : "");
   const pickBusy = (id) => !!busy && !multi && busy.choice === "pick" && (busy.picks || []).includes(id);
-  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option${pickBusy(o.id) ? " sending" : ""}" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}"${sendingAttrs(pickBusy(o.id))}${off}>${escapeHtml(o.label)}</button>`).join("");
-  const abstainBusy = !!busy && busy.choice === "abstain";
-  const submitBusy = !!busy && multi && busy.choice === "pick";
+  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option${pickBusy(o.id) ? " sending" : ""}" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}"${sendingAttrs(pickBusy(o.id))}${unsentAttrs(unsent(o.id))}${lock}><span class="opt-label">${escapeHtml(o.label)}</span>${unsentTag(unsent(o.id))}</button>`).join("");
+  const abstainBusy = !!busy && !multi && busy.choice === "abstain";
+  const abstainUnsent = multi && draft.abstain && !sentAbstain;
+  // Several picks: Abstain is drafted like a name (data-draft-abstain), not sent.
+  const abstain = multi
+    ? `<button type="button" class="vote option abstain-tile" data-draft-abstain="1" aria-pressed="${draft.abstain}"${unsentAttrs(abstainUnsent)}${lock}>${icon("minus", 22)}<span class="opt-label">Abstain</span>${unsentTag(abstainUnsent)}</button>`
+    : `<button type="button" class="vote option abstain-tile${abstainBusy ? " sending" : ""}" data-c="abstain" aria-pressed="${!!(mine && mine.choice === "abstain")}"${sendingAttrs(abstainBusy)}${off}>${icon("minus", 22)}Abstain</button>`;
   const revote = open.revoteOf ? `<p class="ed-hint"><span class="ed-pill ed-pill-info">${/^run-off/i.test(open.revoteReason || "") ? "Run-off" : "Re-vote"}</span> Reason: ${escapeHtml(open.revoteReason || "")}</p>` : "";
   const labels = Object.fromEntries((open.options || []).map((o) => [o.id, o.label]));
   const said = mine ? (mine.choice === "abstain" ? "You abstained." : `You voted for ${escapeHtml((mine.picks || []).map((id) => labels[id] || id).join(" and "))}.`) : "";
@@ -643,13 +668,27 @@ function choiceBallot(open, mine, note) {
     <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
     ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
     <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
-    <p class="ed-hint">${multi ? `Pick up to ${seats}.` : open.style === "election" ? "Pick 1 candidate." : "Pick 1."}${seats === 1 && open.threshold === "majority" ? " The winner needs more than half of the points." : ""}</p>
+    <p class="ed-hint">${multi ? `Pick up to ${seats}, or Abstain, then tap Submit vote.` : open.style === "election" ? "Pick 1 candidate." : "Pick 1."}${seats === 1 && open.threshold === "majority" ? " The winner needs more than half of the points." : ""}</p>
     <div class="votes options" role="group" aria-label="Your vote">${tiles}
-      <button type="button" class="vote option abstain-tile${abstainBusy ? " sending" : ""}" data-c="abstain" aria-pressed="${!!(mine && mine.choice === "abstain")}"${sendingAttrs(abstainBusy)}${off}>${icon("minus", 22)}Abstain</button></div>
-    ${multi ? `<p class="ed-hint" aria-live="polite" id="pick-count">Pick up to ${seats}. You picked ${picking.picks.size}.</p>
-      <div><button type="button" id="submit-picks" class="ed-btn ed-btn-filled"${sendingAttrs(submitBusy)} ${picking.picks.size && !off ? "" : "disabled"}>Submit vote</button></div>` : ""}
-    ${sendingLine(busy)}${voteMsgHTML(open)}${note || ""}
+      ${abstain}</div>
+    ${multi ? pickBar(open, { busy, off, dirty, valid, mine, recordedNow: mine ? choiceWords(open, mine) : "" }) : sendingLine(busy)}
+    ${voteMsgHTML(open)}${note || ""}
     <p class="ed-hint">${said ? `${said} You can change it until voting closes.` : "You have not voted on this yet."}</p>`;
+}
+// Several picks: one line that says whether the ticks have been sent, and
+// Submit vote, in a bar that stays at the bottom of the screen.
+function pickBar(open, { busy, off, dirty, valid, mine, recordedNow }) {
+  const seats = open.seats || 1;
+  const now = recordedNow ? ` Recorded now: ${escapeHtml(recordedNow)}.` : "";
+  let line;
+  if (busy) line = `<p class="ed-hint sending-line" id="pick-count" aria-live="polite">Sending your vote... keep this page open.</p>`;
+  else if (dirty && valid) line = `<p class="notice" id="pick-count" aria-live="polite">${icon("alert", 20)}<span>Not sent yet. Tap Submit vote to ${draft.abstain ? "abstain" : "record your picks"}.${now}</span></p>`;
+  else if (dirty) line = `<p class="ed-hint" id="pick-count" aria-live="polite">Pick up to ${seats}, or Abstain.${now}</p>`;
+  else if (mine) line = `<p class="ed-hint" id="pick-count" aria-live="polite">${mine.choice === "abstain" ? "Your vote is recorded." : "Your picks are recorded."}</p>`;
+  else line = `<p class="ed-hint" id="pick-count" aria-live="polite">Nothing picked yet.</p>`;
+  const label = busy ? "Sending..." : !dirty && mine ? "Recorded" : "Submit vote";
+  const can = !busy && !off && dirty && valid;
+  return `<div class="pick-bar">${line}<div><button type="button" id="submit-picks" class="ed-btn ed-btn-filled"${busy ? ` aria-busy="true"` : ""}${can ? "" : " disabled"}>${label}</button></div></div>`;
 }
 
 // ---- results tab (from the board; earlier ones on a tap) -------------------
@@ -805,7 +844,7 @@ function wireVoter() {
   if (cn) cn.addEventListener("click", (e) => {
     e.preventDefault();
     if (deviceBound()) { toast("This device is locked after voting."); return; }
-    ls.del("ed_voter"); me = null; voterTab = "vote"; render();
+    ls.del("ed_voter"); me = null; voterTab = "vote"; clearDraft(); render();
   });
   const sv = document.getElementById("switch-voter");
   if (sv) sv.addEventListener("click", (e) => {
@@ -814,7 +853,7 @@ function wireVoter() {
     // clear the lock + identity, but KEEP the device id so multi-name use is still flagged
     ls.del("ed_voter");
     ls.del("ed_bound");
-    me = null; voterTab = "vote"; render();
+    me = null; voterTab = "vote"; clearDraft(); render();
   });
   document.querySelectorAll("button[data-c]").forEach((b) =>
     b.addEventListener("click", () => submit(b.dataset.c, b.dataset.c === "abstain" && openMotion() && openMotion().kind === "choice" ? [] : undefined)));
@@ -823,17 +862,27 @@ function wireVoter() {
     if (!open) return;
     const id = b.dataset.pick;
     if ((open.seats || 1) === 1) { submit("pick", [id]); return; }
-    if (picking.picks.has(id)) picking.picks.delete(id);
-    else if (picking.picks.size < open.seats) picking.picks.add(id);
+    if (busyTap(open) || draft.pollId !== open.id || draft.slug !== me.slug) return;   // locked while sending
+    if (draft.picks.has(id)) draft.picks.delete(id);
+    else if (draft.picks.size < open.seats) { draft.picks.add(id); draft.abstain = false; }
     else { toast(`Pick up to ${open.seats}. Untick one first.`); return; }
     render();
     const again = document.querySelector(`button[data-pick="${CSS.escape(id)}"]`); if (again) again.focus();
   }));
+  const da = document.querySelector("button[data-draft-abstain]");
+  if (da) da.addEventListener("click", () => {
+    const open = openMotion();
+    if (!open || busyTap(open) || draft.pollId !== open.id || draft.slug !== me.slug) return;
+    draft.abstain = !draft.abstain;
+    if (draft.abstain) draft.picks.clear();
+    render();
+    const again = document.querySelector("button[data-draft-abstain]"); if (again) again.focus();
+  });
   const sp = document.getElementById("submit-picks");
   if (sp) sp.addEventListener("click", () => {
     const open = openMotion();
-    // in the question's option order, so the same picks are never a new submission
-    submit("pick", (open.optionIds || []).filter((id) => picking.picks.has(id)));
+    if (!open || busyTap(open) || draft.pollId !== open.id || draft.slug !== me.slug) return;
+    submit(...draftBallot(open));
   });
   const el = document.getElementById("earlier-load");
   if (el) el.addEventListener("click", loadEarlier);
@@ -894,7 +943,8 @@ function recorded(tap, count) {
     okTap.set(tap.pollId, tap.seq);
     ls.set("ed_bound", tap.who.slug);   // lock this device to this person
     keepReceipt(tap.pollId, tap.who.slug, tap.choice, tap.picks, count);
-    if (tap.picks) picking = { pollId: tap.pollId, picks: new Set(tap.picks) };
+    // The draft is left as it is: it was locked while this was on its way, and
+    // ticks changed after a slow answer stay marked "Not sent".
   }
   // What the own-ballot listener held is older than this vote, and what it
   // heard while the vote was on its way was not used. The next snapshot says

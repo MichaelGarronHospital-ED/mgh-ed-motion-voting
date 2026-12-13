@@ -190,7 +190,7 @@ class TestChoiceVoter(Base):
         slug = h.slugify(h.GROUP1[0])
         h.pick_voter(pg, h.GROUP1[0])
         pg.click('button[data-pick="o3"]')
-        self.assertEqual(pg.inner_text("#pick-count"), "Pick up to 2. You picked 1.")
+        self.assertEqual(pg.inner_text("#pick-count"), "Not sent yet. Tap Submit vote to record your picks.")
         self.assertEqual(pg.get_attribute("#pick-count", "aria-live"), "polite")
         pg.click('button[data-pick="o1"]')
         pg.click("#submit-picks")
@@ -200,8 +200,8 @@ class TestChoiceVoter(Base):
         pg.click('button[data-pick="o3"]')
         pg.click('button[data-pick="o3"]')
         pg.click('button[data-pick="o1"]')
-        pg.click("#submit-picks")
-        pg.wait_for_timeout(300)
+        self.assertTrue(pg.is_disabled("#submit-picks"))     # the same picks: nothing new to send
+        self.assertEqual(pg.inner_text("#submit-picks"), "Recorded")
         self.assertEqual(h.get(pg, f"polls/q1/votes/{slug}")["submissionCount"], 1)
         pg.click('button[data-pick="o3"]')
         pg.click('button[data-pick="o2"]')
@@ -253,6 +253,152 @@ class TestChoiceVoter(Base):
         self.assertIn("In the earlier round this phone voted for Dr B. That vote does not carry over.", text)
         self.assertIn("You have not voted on this yet.", text)
         self.assertNotIn("You can change your vote", text)
+
+    # ---- several seats: tiles only choose, Submit vote sends (voting-21, G2) ----
+    def election(self, pg, n=3):
+        opts = [{"id": f"o{i}", "label": f"Dr {chr(64 + i)}"} for i in range(1, n + 1)]
+        seed_choice(pg, seats=2, style="election", options=opts, optionIds=[o["id"] for o in opts])
+        build_board(pg)
+
+    def pressed(self, pg):
+        return pg.eval_on_selector_all("button[data-pick]", "els => els.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.pick)")
+
+    def test_unsent_picks_say_not_sent(self):
+        """F2: ticked names that have not been sent look different and say so,
+        and Submit vote stays on screen on a small phone."""
+        pg = self.voter()
+        pg.set_viewport_size({"width": 375, "height": 667})
+        self.election(pg, 8)
+        slug = h.slugify(h.GROUP1[0])
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-pick="o1"]')
+        pg.click('button[data-pick="o2"]')
+        for o in ("o1", "o2"):
+            self.assertEqual(pg.get_attribute(f'button[data-pick="{o}"]', "data-unsent"), "true")
+            self.assertIn("not sent yet", pg.inner_text(f'button[data-pick="{o}"]').lower())
+        self.assertIsNone(pg.get_attribute('button[data-pick="o3"]', "data-unsent"))
+        self.assertTrue(pg.is_visible("text=Not sent yet. Tap Submit vote to record your picks."))
+        self.assertIsNone(h.get(pg, f"polls/q1/votes/{slug}"))
+        box = pg.locator("#submit-picks").bounding_box()
+        self.assertGreaterEqual(box["y"], 0)
+        self.assertLessEqual(box["y"] + box["height"], 667)
+        self.assertFalse(pg.is_disabled("#submit-picks"))
+        pg.click("#submit-picks")
+        pg.wait_for_function(f"() => window.__store.get('polls/q1/votes/{slug}')")
+        pg.wait_for_selector("text=Your picks are recorded.")
+        self.assertEqual(pg.eval_on_selector_all("[data-unsent]", "els => els.length"), 0)
+        self.assertNotIn("Not sent yet", pg.inner_text("#app"))
+        self.assertTrue(pg.is_disabled("#submit-picks"))
+        self.assertEqual(pg.inner_text("#submit-picks"), "Recorded")
+        self.assertEqual(self.pressed(pg), ["o1", "o2"])
+        # Change the ticks without sending: it says so, and names what is recorded.
+        pg.click('button[data-pick="o2"]')
+        pg.click('button[data-pick="o3"]')
+        self.assertIsNone(pg.get_attribute('button[data-pick="o1"]', "data-unsent"))   # sent and still ticked
+        self.assertEqual(pg.get_attribute('button[data-pick="o3"]', "data-unsent"), "true")
+        self.assertIn("Not sent yet. Tap Submit vote to record your picks. Recorded now: Dr A and Dr B.", pg.inner_text("#app"))
+        self.assertEqual(h.get(pg, f"polls/q1/votes/{slug}")["picks"], ["o1", "o2"])
+        # Back to what is recorded: nothing to send.
+        pg.click('button[data-pick="o3"]')
+        pg.click('button[data-pick="o2"]')
+        self.assertNotIn("Not sent yet", pg.inner_text("#app"))
+        self.assertTrue(pg.is_disabled("#submit-picks"))
+
+    def test_switch_voter_clears_election_ticks(self):
+        """F28: the next person on a shared phone never inherits the last one's ticks."""
+        pg = self.voter()
+        pg.on("dialog", lambda d: d.accept())
+        self.election(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-pick="o1"]')
+        pg.click('button[data-pick="o3"]')
+        pg.click("#submit-picks")
+        pg.wait_for_function(f"() => window.__store.get('polls/q1/votes/{h.slugify(h.GROUP1[0])}')")
+        pg.wait_for_selector("#switch-voter")
+        pg.click("#switch-voter")
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-pick="o1"]')
+        self.assertEqual(self.pressed(pg), [])
+        self.assertTrue(pg.is_disabled("#submit-picks"))
+        self.assertIn("You have not voted on this yet.", pg.inner_text("#app"))
+        # Not you? before anything is sent: the ticks go with the name.
+        pg.click('button[data-pick="o2"]')
+        pg.click("#change-name")
+        h.pick_voter(pg, h.GROUP1[2])
+        pg.wait_for_selector('button[data-pick="o1"]')
+        self.assertEqual(self.pressed(pg), [])
+        self.assertTrue(pg.is_disabled("#submit-picks"))
+        self.assertIsNone(h.get(pg, f"polls/q1/votes/{h.slugify(h.GROUP1[1])}"))
+
+    def test_ticks_locked_while_sending(self):
+        """F238: ticks cannot change under a send on its way, and its answer
+        does not put back older ticks."""
+        pg = self.voter()
+        self.election(pg)
+        slug = h.slugify(h.GROUP1[0])
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-pick="o1"]')
+        pg.click('button[data-pick="o2"]')
+        pg.evaluate(f"window.__store.stall('polls/q1/votes/{slug}')")
+        pg.click("#submit-picks")
+        pg.wait_for_selector('#submit-picks[aria-busy="true"]', timeout=300)
+        self.assertEqual(pg.inner_text("#submit-picks"), "Sending...")
+        self.assertTrue(pg.is_disabled("#submit-picks"))
+        for o in ("o1", "o2", "o3"):
+            self.assertTrue(pg.is_disabled(f'button[data-pick="{o}"]'))
+        self.assertTrue(pg.is_disabled("button[data-draft-abstain]"))
+        pg.evaluate(f"window.__store.release('polls/q1/votes/{slug}')")
+        pg.wait_for_selector("text=Your picks are recorded.")
+        self.assertEqual(h.get(pg, f"polls/q1/votes/{slug}")["picks"], ["o1", "o2"])
+        self.assertEqual(self.pressed(pg), ["o1", "o2"])
+        self.assertNotIn("Not sent yet", pg.inner_text("#app"))
+        self.assertFalse(pg.is_disabled('button[data-pick="o3"]'))
+
+    def test_failed_send_keeps_ticks_marked_not_sent(self):
+        """F238: a send that fails leaves the ticks as they were, still not sent."""
+        pg = self.voter()
+        self.election(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.evaluate("window.__store.fail('polls/q1/votes', 'unavailable', 'w')")
+        pg.click('button[data-pick="o1"]')
+        pg.click('button[data-pick="o3"]')
+        pg.click("#submit-picks")
+        pg.wait_for_selector("text=No connection. Your vote was not sent. Try again.")
+        self.assertEqual(self.pressed(pg), ["o1", "o3"])
+        self.assertIn("Not sent yet. Tap Submit vote to record your picks.", pg.inner_text("#app"))
+        self.assertFalse(pg.is_disabled("#submit-picks"))
+
+    def test_multi_seat_abstain_waits_for_submit(self):
+        """F239: on a ballot of several picks, Abstain is a choice like the
+        others: Submit vote sends it."""
+        pg = self.voter()
+        self.election(pg)
+        slug = h.slugify(h.GROUP1[0])
+        h.pick_voter(pg, h.GROUP1[0])
+        self.assertIn("Pick up to 2, or Abstain, then tap Submit vote.", pg.inner_text("#app"))
+        self.assertEqual(pg.locator('button[data-c="abstain"]').count(), 0)
+        pg.click('button[data-pick="o1"]')
+        pg.click('button[data-pick="o2"]')
+        pg.click("button[data-draft-abstain]")
+        pg.wait_for_timeout(200)
+        self.assertIsNone(h.get(pg, f"polls/q1/votes/{slug}"))
+        self.assertEqual(self.pressed(pg), [])
+        self.assertEqual(pg.get_attribute("button[data-draft-abstain]", "aria-pressed"), "true")
+        self.assertEqual(pg.get_attribute("button[data-draft-abstain]", "data-unsent"), "true")
+        self.assertIn("Not sent yet.", pg.inner_text("#app"))
+        self.assertFalse(pg.is_disabled("#submit-picks"))
+        # A name ticked clears Abstain; Abstain again clears the name.
+        pg.click('button[data-pick="o3"]')
+        self.assertEqual(pg.get_attribute("button[data-draft-abstain]", "aria-pressed"), "false")
+        pg.click("button[data-draft-abstain]")
+        self.assertEqual(self.pressed(pg), [])
+        pg.click("#submit-picks")
+        pg.wait_for_function(f"() => window.__store.get('polls/q1/votes/{slug}')")
+        b = h.get(pg, f"polls/q1/votes/{slug}")
+        self.assertEqual((b["choice"], b["picks"]), ("abstain", []))
+        pg.wait_for_selector("text=You abstained.")
+        self.assertIsNone(pg.get_attribute("button[data-draft-abstain]", "data-unsent"))
+        self.assertTrue(pg.is_disabled("#submit-picks"))
 
     def test_choice_vote_on_rules_without_questions_says_tell_leadership(self):
         """Step-6 page on the step-5 rules: a question ballot is refused."""
