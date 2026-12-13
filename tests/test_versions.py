@@ -16,7 +16,9 @@ def version():
     return re.search(r'export const VERSION = "([^"]+)";', (ROOT / "js/version.js").read_text()).group(1)
 
 
-class TestVersions(unittest.TestCase):
+class TestVersionFiles(unittest.TestCase):
+    """File reads only, no browser (check-all.sh --quick runs these)."""
+
     def test_version_txt_and_version_js_agree(self):
         self.assertRegex(version(), r"^voting-\d+$")
         self.assertEqual((ROOT / "version.txt").read_text().strip(), version())
@@ -42,6 +44,10 @@ class TestVersions(unittest.TestCase):
                              ["css/ed-ui.css", "css/styles.css"], p)
             for r in refs:
                 self.assertEqual(r.split("?v=")[-1] if "?v=" in r else None, v, f"{p}: {r}")
+
+
+class TestVersions(unittest.TestCase):
+    """In the browser: what a page really loads and imports."""
 
     def test_every_name_the_live_release_imports_is_still_exported(self):
         """A browser may run a cached module of the live release next to this

@@ -34,7 +34,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   (it talks to the live Firebase project, so don't open or close real motions).
 - **Tests:** `cd tests && python3 -m unittest -v` (needs Playwright; see `tests/README.md`).
   `MV_BASE_URL=<site address>` runs them against another copy of the site (for example
-  the live one after a deploy, `-p "test_smoke.py"`), still with Firebase stubbed.
+  the live one after a deploy or a revert, `-p "test_smoke.py"`), still with Firebase
+  stubbed. Run that from `main` after `git pull`: its first test fails until the site
+  serves exactly this folder's release (pages, scripts, stylesheets, `version.txt`).
   On Alvin's Mac the test tools live outside iCloud in `~/.venvs/mgh-ed-tools`:
   `~/.venvs/mgh-ed-tools/bin/python -m unittest discover -s tests -v`.
 - **Database rules tests:** `cd tests/rules && npm install && npm test` (Firestore emulator;
@@ -45,7 +47,14 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Run after any change to `firestore.rules`.
 - **GitHub Actions:** `.github/workflows/tests.yml` runs both sets (rules on the emulator,
   browser tests in Chromium) on every push to any branch and every pull request. Free on a
-  public repo. Actions are pinned by commit hash; runner image `ubuntu-24.04`.
+  public repo. Actions are pinned by commit hash; runner image `ubuntu-24.04`. A run on
+  `main` is never cancelled by a later merge (a branch's older run is).
+  Required checks: `Database rules (Firestore emulator)` and `Browser tests (Playwright, Firebase stubbed)`.
+  These are the two job names; a branch ruleset on `main` requires both to pass before a
+  pull request merges, so renaming a job blocks every merge (`tests/test_ci.py` checks the
+  names). Org admins (`MGH-ED-Admin`) may bypass it, so an emergency `git revert` pushed
+  straight to `main` during a meeting is never held up by the 4 to 5 minutes the tests take.
+  Pages keeps publishing from the branch (no Actions deploy) for the same reason.
 - **Deploy the site:** push to `main`; GitHub Pages is live about a minute later. Rules
   first, then the page. Every update: `python3 tests/set_version.py --snapshot` before
   changing `js/` (records what the live release imports), then

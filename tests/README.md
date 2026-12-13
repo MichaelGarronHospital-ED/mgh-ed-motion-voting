@@ -44,7 +44,9 @@ Each group maps to a promise the tool makes to someone in a meeting room.
 | `test_attendance.py` | Check-in is offered once per meeting on a phone and never needed to vote; skip and off work; refused and offline check-ins say so; the Admin console adds and removes (logged); "Remote" shows in Who voted (Results tab); the projector counts check-ins; the phone's receipt equals the console's code from the stored ballot, and "Check my recorded vote" spots a changed ballot. |
 | `test_accounts.py` | The two accounts are known by uid, never by email: the uids in `js/config.js` equal the rules' (and every test copy); no page code compares an email; a voter, the projector and the console signed in stay in when the account's email changes and after a reload, with the account's email or another one; the right email with another uid gets nothing; the pages sign in with the new `.invalid` emails only (one try, whatever step 9 remembered), say a wrong password once, and never accept another account under that email. |
 | `test_gate_safety.py` | The Admin password form cannot be sent before its code runs; both password screens say what to do on iPhone; the console says "Admin" (title, heading, label, help) and never "Leadership" in any word people see. |
-| `test_versions.py` | Every module import and each page's script and stylesheet carry `?v=` the version in `js/version.js` (same as `version.txt`), and a page loads nothing unversioned; every name the live release's modules import (`previous-imports.json`, from `set_version.py --snapshot`) is still exported. |
+| `test_versions.py` | `TestVersionFiles` (file reads only, no browser): every module import and each page's script and stylesheet carry `?v=` the version in `js/version.js` (same as `version.txt`). `TestVersions` (in the browser): a page loads nothing unversioned, and every name the live release's modules import (`previous-imports.json`, from `set_version.py --snapshot`) is still exported. |
+| `test_ci.py` | The workflow (file read only): a run on `main` is never cancelled by a later merge, and the two job names are the required checks named in `../CLAUDE.md`. |
+| `test_smoke.py` | The short set for after a deploy (see Running against the live site): the site serves exactly this folder's release, then a vote, a close and the projector's sign-in card. |
 | `test_repo_hygiene.py` | No browser. Pages copies the files as they are (`.nojekyll` is committed); the docs publish the rules with the lockfile's Firebase tool, never `npx`; the docs warn against renaming the repo, the org or DrAlvinYang; the committed Claude settings do not allow every shell command (marked expected to fail until Alvin applies that change). |
 | `test_console_layout.py` | The console after the UX pass: tabs Meeting, Physicians, Motions, Results; Who voted is in Results under the one picker; no Receipt or Weight column but the receipt code is the vote's hover text; Submissions only when someone is flagged; the name chip saves the name the change log uses; each motion row shows only what is needed now and the More menu's actions still work; (i) buttons open on hover, focus and tap and close on Escape; every icon button has a name and hover text; no long hint text left on a tab; the catch-up shows no card when there is nothing to report; Settings has a heading and Done goes back; the first visit shows one obvious step; a draft shows no verdict; tapping a vote shows its receipt code; focus returns to a row's More button after an item (or a cancelled confirm) and Tab out closes the menu; an open menu closes after a redraw only if its items changed; attendance stays while a meeting is open; live redraws keep focus and a tapped (i); the name chip's spoken name; records follow the picked motion; the write-ins badge. |
 | `test_logout.py` | Log out in the Admin console is the word "Log out", last in the header and on one line from 320 px up; it reads "Logging out…", waits for a result being saved, asks first (Log out anyway or Stay) only while a meeting is open, and lands on the Admin password screen saying "You are logged out." once. |
@@ -97,12 +99,21 @@ driven from two pages at once: tests seed the store directly instead (see the
 `MV_BASE_URL=https://michaelgarronhospital-ed.github.io/mgh-ed-motion-voting` makes the
 harness load pages from that address instead of this folder. Firebase is still routed
 to the stubs, so nothing real is read or written. `test_smoke.py` is the short set to
-run after a deploy:
+run after a deploy or an emergency revert:
 
 ```bash
+git checkout main && git pull
 MV_BASE_URL=https://michaelgarronhospital-ed.github.io/mgh-ed-motion-voting \
   ~/.venvs/mgh-ed-tools/bin/python -m unittest discover -s tests -p "test_smoke.py" -v
 ```
+
+Its first test, `test_the_site_serves_this_folder`, proves the site serves this folder's
+release: it reads `version.txt` past every cache and says "the site still serves voting-N,
+this folder is voting-M: wait for Pages (up to 10 minutes) and run again" until it does,
+then compares the three pages, `version.txt` and every file in `js/` and `css/` byte for
+byte with this folder (a half-finished Pages build, a push to the wrong branch, or a
+changed `js/config.js` fails). So run it from `main` after `git pull`, never from a
+feature branch. Against this folder it always passes.
 
 ## Sign-in stress test (`sim/`)
 
