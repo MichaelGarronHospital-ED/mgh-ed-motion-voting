@@ -634,26 +634,35 @@ function wirePicker() {
 // slip away, and a vote under it counts for that person (voting-21). Only
 // "Yes, that's me" sets the name; "Pick again" goes back to the list.
 const YES_WAIT_MS = 500;
+let askedAt = 0;   // when the "Vote as" question last appeared (0: not showing)
+// The card pushes the list down about two rows, so the second tap of a double
+// tap lands on "Yes, that's me" or on a name above the one tapped (or, from
+// the write-in Continue, on a listed name). For half a second after the
+// question appears those taps are ignored: the question keeps the name tapped
+// first (fix round 4).
+function justAsked() { return askedAt > 0 && Date.now() - askedAt < YES_WAIT_MS; }
 function askName(v, fromSlug) {
   const box = document.getElementById("name-confirm");
   if (!box) return;
+  if (!box.classList.contains("hide") && justAsked()) return;
   box.innerHTML = `<p class="ask" id="name-ask">Vote as <strong>${escapeHtml(v.name)}</strong>?</p>
-    <div class="row"><button type="button" id="name-yes" class="ed-btn ed-btn-filled">Yes, that's me</button>
+    <div class="row"><button type="button" id="name-yes" class="ed-btn ed-btn-filled" data-wait="1">Yes, that's me</button>
       <button type="button" id="name-back" class="ed-btn ed-btn-plain">Pick again</button></div>`;
   box.classList.remove("hide");
-  // The card pushes the list down, so "Yes, that's me" can land where the
-  // tapped name was: the second tap of a double tap must not answer for the
-  // voter. Yes waits half a second (aria-disabled: it still takes the focus).
+  askedAt = Date.now();
+  // Yes ignores a tap in that half second by the clock alone: no
+  // aria-disabled, so a screen reader landing on it never hears "dimmed" or
+  // "disabled" (data-wait only tells the tests when the wait is over).
   const yes = document.getElementById("name-yes");
-  yes.setAttribute("aria-disabled", "true");
-  setTimeout(() => yes.removeAttribute("aria-disabled"), YES_WAIT_MS);
-  yes.addEventListener("click", () => { if (yes.getAttribute("aria-disabled") !== "true") setVoter(v); });
+  setTimeout(() => yes.removeAttribute("data-wait"), YES_WAIT_MS);
+  yes.addEventListener("click", () => { if (!justAsked()) setVoter(v); });
   document.getElementById("name-back").addEventListener("click", () => {
+    askedAt = 0;
     box.classList.add("hide"); box.innerHTML = "";
     const li = fromSlug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(fromSlug)}"] button`) : null;
     (li || document.getElementById(fromSlug ? "search" : "writein")).focus();
   });
-  document.getElementById("name-yes").focus();
+  yes.focus();
 }
 function setVoter(v) {
   if (deviceBound() && deviceBound() !== v.slug) { notify("This device has already voted."); return; }

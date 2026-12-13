@@ -298,7 +298,9 @@ def pick_voter(page, name):
     name asks "Vote as <Name>?" first; only "Yes, that's me" sets it)."""
     page.fill("#search", name.split()[0])
     page.click(f'#namelist li[data-slug="{slugify(name)}"]')
-    page.click("#name-yes")
+    # "Yes, that's me" ignores a tap for half a second (a double tap on the
+    # name must not answer); data-wait goes when it takes one.
+    page.click("#name-yes:not([data-wait])")
     # The ballot's tiles wait a moment after "Yes, that's me" (a double tap
     # must not vote); a test that focuses a tile needs them on.
     page.wait_for_function("() => !document.querySelector('#app .votes button[disabled]')")

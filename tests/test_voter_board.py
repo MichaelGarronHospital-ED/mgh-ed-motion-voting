@@ -1393,7 +1393,7 @@ class TestVoterRedraw(Base):
         name = h.GROUP1[2]
         pg.fill("#search", name.split()[0])
         pg.click(f'#namelist li[data-slug="{h.slugify(name)}"]')
-        pg.wait_for_selector("#name-yes:not([aria-disabled])")       # Yes waits half a second (voting-21)
+        pg.wait_for_selector("#name-yes:not([data-wait])")           # Yes waits half a second (voting-21)
         pg.locator("#name-yes").scroll_into_view_if_needed()
         box = pg.locator("#name-yes").bounding_box()
         x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -1453,8 +1453,7 @@ class TestVoterRedraw(Base):
         self.assertIsNone(pg.evaluate("localStorage.getItem('ed_voter')"), f"second tap landed on #{under}")
         self.assertTrue(pg.locator("#name-yes").is_visible())
         # A moment later "Yes, that's me" takes a tap as usual.
-        pg.wait_for_timeout(400)
-        pg.click("#name-yes")
+        pg.click("#name-yes:not([data-wait])")
         pg.wait_for_selector("text=Voting as")
         return under
 
@@ -1463,6 +1462,93 @@ class TestVoterRedraw(Base):
 
     def test_double_tap_on_a_name_never_skips_the_question_375(self):
         self.double_tap_name(375, 667)
+
+    def double_tap_deep_name(self, width, height, row):
+        """The whole list, nothing typed; double tap the name in `row`, 120 ms
+        apart, at one spot. The "Vote as" card pushes the list down about two
+        rows, so the second tap lands on a name above: the question must
+        still name the person tapped first (fix round 4)."""
+        pg = self.page
+        pg.set_viewport_size({"width": width, "height": height})
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[], text="Motion to approve the revised summer call schedule for the full-time staff.")
+        build_board(pg)
+        pg.wait_for_selector("#namelist li[data-slug]")
+        target = pg.locator("#namelist li[data-slug]").nth(row)
+        target.scroll_into_view_if_needed()
+        tapped = target.inner_text().strip()
+        box = target.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(120)
+        under = pg.evaluate("([x, y]) => ((document.elementFromPoint(x, y) || {}).textContent || '').trim()", [x, y])
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(200)
+        self.assertNotEqual(under, tapped, "the card should move the list under the finger")
+        self.assertIn(f"Vote as {tapped}?", pg.inner_text("#name-confirm"), f"second tap landed on {under!r}")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('ed_voter')"))
+        # Later, a tap on another name is a real change of mind.
+        pg.wait_for_timeout(500)
+        pg.locator("#namelist li[data-slug]").nth(0).click()
+        first = pg.locator("#namelist li[data-slug]").nth(0).inner_text().strip()
+        pg.wait_for_function("(n) => document.querySelector('#name-confirm').textContent.includes('Vote as ' + n + '?')", arg=first)
+
+    def test_double_tap_on_a_name_deep_in_the_list_keeps_the_question_390(self):
+        self.double_tap_deep_name(390, 844, 4)
+        self.double_tap_deep_name(390, 844, 6)
+
+    def test_double_tap_on_a_name_deep_in_the_list_keeps_the_question_375(self):
+        self.double_tap_deep_name(375, 667, 3)
+        self.double_tap_deep_name(375, 667, 5)
+
+    def double_tap_write_in(self, width, height):
+        """Double tap the write-in Continue: the second tap lands in the list
+        moved down by the card, and must not ask about a listed physician."""
+        pg = self.page
+        pg.set_viewport_size({"width": width, "height": height})
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[], text="Motion to approve the revised summer call schedule for the full-time staff.")
+        build_board(pg)
+        pg.wait_for_selector("#namelist li[data-slug]")
+        pg.click("#writein-btn")
+        pg.fill("#writein", "Brand New Locum")
+        go = pg.locator("#writein-confirm")
+        go.scroll_into_view_if_needed()
+        box = go.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(120)
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(200)
+        self.assertIn("Vote as Brand New Locum?", pg.inner_text("#name-confirm"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('ed_voter')"))
+
+    def test_double_tap_on_write_in_continue_keeps_the_typed_name_375(self):
+        self.double_tap_write_in(375, 667)
+
+    def test_double_tap_on_write_in_continue_keeps_the_typed_name_320(self):
+        self.double_tap_write_in(320, 568)
+
+    def test_yes_is_never_read_as_dimmed(self):
+        """Focus lands on "Yes, that's me" at once; a screen reader must not
+        hear it as dimmed or disabled (aria-disabled), even in the half second
+        when a tap on it is ignored (fix round 4)."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        name = h.GROUP1[2]
+        pg.fill("#search", name.split()[0])
+        pg.evaluate("""() => { window.__ariaOff = [];
+            new MutationObserver((ms) => ms.forEach((m) => { if (m.target.id === 'name-yes') window.__ariaOff.push(m.target.getAttribute('aria-disabled')); }))
+              .observe(document.getElementById('name-confirm'), { subtree: true, attributes: true, attributeFilter: ['aria-disabled', 'disabled'] }); }""")
+        pg.click(f'#namelist li[data-slug="{h.slugify(name)}"]')
+        pg.wait_for_selector("#name-yes")
+        self.assertEqual(pg.evaluate("document.activeElement.id"), "name-yes")
+        self.assertIsNone(pg.get_attribute("#name-yes", "aria-disabled"))
+        self.assertFalse(pg.is_disabled("#name-yes"))
+        pg.wait_for_timeout(700)
+        self.assertEqual(pg.evaluate("window.__ariaOff"), [])
+        self.assertEqual(pg.evaluate("document.activeElement.id"), "name-yes")
 
     def test_focus_stays_in_the_page_after_submitting_several_picks(self):
         """Submit vote is off while sending and once recorded: focus goes to

@@ -421,9 +421,12 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   work); write-ins land at 0 weight with a *NEW* tag until the Admin console assigns one.
   **One name per phone** (voting-21): a tap on a name asks "Vote as <Name>?" first (only
   "Yes, that's me" sets it, and the ballot's tiles then wait 0.7 s, so a double tap on
-  Yes never votes; `holdTiles`, without "New motion"). Yes itself waits 0.5 s after the
-  question appears (`aria-disabled`, so it keeps the focus): the question pushes the list
-  down, and a double tap on a name would otherwise answer it. After a vote the phone is locked to that name; "Switch voter"
+  Yes never votes; `holdTiles`, without "New motion"). For 0.5 s after the question
+  appears, taps on Yes, on the name list and on the write-in Continue are ignored
+  (`justAsked`, by the clock): the question pushes the list down about two rows, and the
+  second tap of a double tap would otherwise answer it or ask about the name above. No
+  `aria-disabled` (a screen reader would read Yes as dimmed); `data-wait` on Yes only tells
+  the tests when the wait is over. After a vote the phone is locked to that name; "Switch voter"
   says the vote already cast stays counted and to tell the chair if it was not theirs, and
   keeps the device id (`ed_session_id`). Neither Not you? nor Switch voter works while a
   vote is sending, and every tab follows the phone's name (`storage`, `pageshow`,

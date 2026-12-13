@@ -209,7 +209,7 @@ class TestCastingAVote(Base):
         pg.click("#writein-btn")
         pg.fill("#writein", "Brand New Locum")
         pg.click("#writein-confirm")
-        pg.click("#name-yes")
+        pg.click("#name-yes:not([data-wait])")
         pg.wait_for_selector('button[data-c="favour"]')
         pg.click('button[data-c="favour"]')
         pg.wait_for_timeout(200)
@@ -275,7 +275,7 @@ class TestCastingAVote(Base):
         pg.keyboard.press("Enter")                              # a doubled Enter does not answer either
         pg.wait_for_timeout(100)
         self.assertIsNone(self.voter_name())
-        pg.wait_for_selector("#name-yes:not([aria-disabled])")  # half a second later Yes works
+        pg.wait_for_selector("#name-yes:not([data-wait])")      # half a second later Yes works
         self.assertEqual(pg.evaluate("document.activeElement.id"), "name-yes")
         pg.keyboard.press("Enter")
         pg.wait_for_selector('button[data-c="favour"]')
@@ -291,7 +291,7 @@ class TestCastingAVote(Base):
         pg.wait_for_selector("#name-yes")
         self.assertIn("Vote as Brand New Locum?", pg.inner_text("#app"))
         self.assertIsNone(self.voter_name())
-        pg.click("#name-yes")
+        pg.click("#name-yes:not([data-wait])")
         pg.wait_for_selector('button[data-c="favour"]')
         self.assertEqual(self.voter_name(), "brand-new-locum")
 
