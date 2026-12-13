@@ -66,6 +66,30 @@ describe("closing and saving (the real closeMotion and saveResult)", () => {
     const a = await app();
     assert.equal(await a.saveResult("m1"), "skipped");   // never twice
   });
+  it("an abstention is saved as its own points, never for or against", async () => {
+    // A made-up full-vote physician abstains: the page learns the category from
+    // config/roster, as the console does, and the listener is put back after.
+    const a = await app();
+    as(leader());
+    const SLUG = "pat-example";
+    const listen = (want) => new Promise((res) => {
+      const off = a.onRosterOverrides((g) => { if ((g[SLUG] || null) === want) { off(); res(); } });
+    });
+    await seed("config/roster", { groups: { [SLUG]: "1" } });
+    await listen("1");
+    await seed(`polls/m1/votes/${SLUG}`, ballotFor(SLUG, "abstain"));
+    await seed("polls/m1", { ...(await readRaw("polls/m1")), voteCount: 3 });
+    try {
+      assert.equal(await closeAndSave(), "saved");
+      const r = (await readRaw("polls/m1")).result;
+      assert.deepEqual(r.weight, { favour: 1, against: 0.5, abstain: 1 });
+      assert.deepEqual(r.count, { favour: 1, against: 1, abstain: 1 });
+      assert.equal(r.totalVotes, 3);
+    } finally {
+      await seed("config/roster", { groups: {} });
+      await listen(null);
+    }
+  });
   it("a saved result cannot change or be removed", async () => {
     await closeAndSave();
     const L = leader();

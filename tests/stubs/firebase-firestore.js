@@ -28,6 +28,7 @@ let autoId = 0;
 let lastMs = 0;
 let OFFLINE = false;
 const FAILS = [];           // { prefix, code, kinds }
+let STALE = null;           // { prefix, docs: Map } frozen cache under a prefix (staleCache)
 const STALLED = new Set();
 let STALL_WAITERS = [];     // reads waiting on a stall
 let ORDER = [];             // path prefixes whose first snapshots arrive in this order
@@ -377,16 +378,25 @@ async function readCheck(path) {
   const code = failFor(path, "r");
   if (code) throw err(code, `${code}: ${path}`);
 }
+// What a cache read sees: the local view, except under a staleCache prefix,
+// where it is the copy frozen when staleCache was called.
+function cacheView(path) {
+  if (!STALE || !under(path, STALE.prefix)) return LOCAL;
+  const out = new Map([...LOCAL].filter(([p]) => !under(p, STALE.prefix)));
+  for (const [p, v] of STALE.docs) out.set(p, v);
+  return out;
+}
 export async function getDoc(ref) {
   await readCheck(ref.__path);
+  const view = cacheView(ref.__path);
   const meta = { fromCache: OFFLINE, hasPendingWrites: pendingPaths().has(ref.__path) };
-  if (OFFLINE && !LOCAL.has(ref.__path)) throw err("unavailable", "Failed to get document because the client is offline.");
+  if (OFFLINE && !view.has(ref.__path)) throw err("unavailable", "Failed to get document because the client is offline.");
   if (!OFFLINE) READS.push(ref.__path);
-  return docSnap(LOCAL, ref.__path, meta);
+  return docSnap(view, ref.__path, meta);
 }
 export async function getDocs(ref) {
   await readCheck(ref.__path);
-  const snap = colSnap(LOCAL, ref, { fromCache: OFFLINE, hasPendingWrites: false }, pendingPaths());
+  const snap = colSnap(cacheView(ref.__path), ref, { fromCache: OFFLINE, hasPendingWrites: false }, pendingPaths());
   if (!OFFLINE) noteReads(snap.docs.map((d) => d.ref.__path), ref.__path);
   return snap;
 }
@@ -495,6 +505,13 @@ window.__store = {
   // with "unavailable", and writes wait until the connection is back.
   offline: (on) => { OFFLINE = !!on; notify(); if (!OFFLINE) scheduleFlush(); },
   isOffline: () => OFFLINE,
+  // A cache that has fallen behind: getDoc and getDocs under the prefix return
+  // what the local copy held at this moment, while getDocFromServer,
+  // getDocsFromServer, listeners and transactions keep reading the server.
+  // staleCache(null) ends it.
+  staleCache: (prefix) => {
+    STALE = prefix ? { prefix, docs: new Map([...cloneMap(LOCAL)].filter(([p]) => under(p, prefix))) } : null;
+  },
   pending: () => PENDING.length,
   // Documents delivered to the page by reads and snapshots (not from the cache).
   reads: (prefix = "") => READS.filter((p) => p.startsWith(prefix)).length,

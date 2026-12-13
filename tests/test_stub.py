@@ -98,6 +98,27 @@ class TestStub(Base):
         self.page.evaluate("window.__store.release('polls/s1/votes')")
         self.page.wait_for_function("() => window.__got === 1")
 
+    def test_stale_cache_freezes_cache_reads_but_not_server_reads(self):
+        """staleCache(prefix): getDocs under it returns what the cache held at that
+        moment; getDocsFromServer, listeners and transactions read the server."""
+        h.seed(self.page, "polls/s1", {"status": "open"})
+        h.seed(self.page, "polls/s1/votes/a", {"slug": "a"})
+        self.page.evaluate("window.__store.staleCache('polls/s1/votes')")
+        h.seed(self.page, "polls/s1/votes/b", {"slug": "b"})
+        r = self.fs("""
+            const db = fs.getFirestore();
+            const col = fs.collection(db, 'polls/s1/votes');
+            const ids = (s) => s.docs.map((d) => d.id);
+            const out = { cache: ids(await fs.getDocs(col)), server: ids(await fs.getDocsFromServer(col)) };
+            out.listen = await new Promise((res) => { const off = fs.onSnapshot(col, (s) => { off(); res(ids(s)); }); });
+            out.tx = await fs.runTransaction(db, async (t) => (await t.get(fs.doc(db, 'polls/s1/votes/b'))).exists());
+            out.other = ids(await fs.getDocs(fs.collection(db, 'polls')));
+            window.__store.staleCache(null);
+            out.after = ids(await fs.getDocs(col));
+            return out;""")
+        self.assertEqual(r, {"cache": ["a"], "server": ["a", "b"], "listen": ["a", "b"], "tx": True,
+                             "other": ["s1"], "after": ["a", "b"]})
+
     def test_closed_ballots_are_refused_to_ed_like_the_rules(self):
         """firestore.rules (voting-14): ED reads a motion's ballots only while it is
         open; the stub refuses the rest so no ED page can come to depend on them."""

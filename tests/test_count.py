@@ -1,0 +1,87 @@
+"""The counting rules in js/count.js, called directly (no Firebase).
+
+A saved result never changes, so a quiet change to how ballots are counted
+would be frozen into every motion closed afterwards. Each test here pins one
+rule that no other test reaches: a name counts once, points add in exact
+hundredths, abstentions add no points for or against, the tie wording under
+"tie does not pass", and the order and numbering of the agenda.
+Names are made up.
+"""
+import unittest
+
+from base import Base
+
+
+class TestCountingRules(Base):
+    def setUp(self):
+        super().setUp()
+        self.admin()
+
+    def unit(self, body):
+        return self.page.evaluate("async () => { const c = await import('./js/count.js?v=' + window.__V); %s }" % body)
+
+    def test_a_name_counts_once_and_its_own_ballot_wins(self):
+        # The duplicate comes first in the list, so both the "seen" check and
+        # the "ballot under its own name first" order are needed.
+        t = self.unit("""
+            return c.tallyVotes([
+              { id: 'dup-ash-test', slug: 'ash-test', choice: 'against' },
+              { id: 'ash-test', slug: 'ash-test', choice: 'favour' },
+              { id: 'bo-test', slug: 'bo-test', choice: 'against' }], () => 1);""")
+        self.assertEqual(t["weight"], {"favour": 1, "against": 1, "abstain": 0})
+        self.assertEqual(t["count"], {"favour": 1, "against": 1, "abstain": 0})
+        self.assertEqual((t["totalVotes"], t["quorumCount"]), (2, 2))
+
+    def test_odd_point_values_round_to_the_hundredth(self):
+        r = self.unit("""
+            const rule = { ...c.LEGACY_RULE, weights: { '1': 0.29, '2': 0.57, courtesy: 0 } };
+            const votes = ['a', 'b', 'c'].map((s) => ({ id: s, slug: s, choice: 'favour' }));
+            const t = c.tallyMotion(votes, () => '1', rule);
+            return [c.units(0.29), c.units(0.57), t.units.favour, t.weight.favour];""")
+        self.assertEqual(r, [29, 57, 87, 0.87])
+
+    def test_abstentions_add_no_points_for_or_against(self):
+        # 14 in favour, 10 against, 6 abstaining: passes. Abstain points put
+        # with "against" would make it 14 to 16 and "Did not pass".
+        r = self.unit("""
+            const votes = [];
+            [['favour', 14], ['against', 10], ['abstain', 6]].forEach(([ch, n]) => {
+              for (let i = 0; i < n; i++) votes.push({ id: ch + i, slug: ch + i, choice: ch });
+            });
+            const t = c.tallyMotion(votes, () => '1', c.LEGACY_RULE);
+            const need = c.quorumNeededFor(48, c.LEGACY_RULE.quorumPercent);
+            return { weight: t.weight, count: t.count, quorum: t.quorumCount, need,
+                     outcome: c.decide(t, c.LEGACY_RULE, need) };""")
+        self.assertEqual(r["weight"], {"favour": 14, "against": 10, "abstain": 6})
+        self.assertEqual(r["count"], {"favour": 14, "against": 10, "abstain": 6})
+        self.assertEqual((r["quorum"], r["need"]), (30, 24))
+        self.assertEqual(r["outcome"], "pass")
+
+    def test_tie_under_tie_fails_says_does_not_pass(self):
+        words = self.unit("""
+            const w = (tieRule, audience) => c.outcomeWords({ outcome: 'tie', rule: { ...c.LEGACY_RULE, tieRule } }, audience);
+            return [w('fails', 'voter'), w('fails', 'console'), w('tie', 'voter'), w('tie', 'console')];""")
+        self.assertEqual(words, ["Tie: does not pass", "Tie: does not pass", "Tie", "Tie"])
+
+    def test_motions_sort_by_agenda_order_then_closing_time(self):
+        # One meeting date. a is first on the agenda though it closed last;
+        # b and c share a place, so the one that closed first comes first even
+        # though c was added earlier.
+        ids = self.unit("""
+            const m = { m1: { date: '2026-12-01' } };
+            const polls = [
+              { id: 'c', meetingId: 'm1', order: 1, closedAt: 200, createdAt: 0 },
+              { id: 'b', meetingId: 'm1', order: 1, closedAt: 100, createdAt: 2 },
+              { id: 'a', meetingId: 'm1', order: 0, closedAt: 300, createdAt: 1 }];
+            return c.sortMotions(polls, m).map((p) => p.id);""")
+        self.assertEqual(ids, ["a", "b", "c"])
+
+    def test_trashed_motion_takes_no_agenda_number(self):
+        nums = self.unit("""
+            return c.agendaNumbers([
+              { id: 'a', order: 0 }, { id: 'b', order: 1, deleted: true }, { id: 'c', order: 2 }]);""")
+        self.assertEqual(nums, {"a": "1", "c": "2"})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
