@@ -71,6 +71,10 @@ details are deliberate, because both are where bugs hide:
 The stub keeps two copies, like the real SDK: the server's and the page's local
 view (server plus writes not yet confirmed). A `serverTimestamp()` reads as null
 until its write commits, and is refused inside an array, as in real Firestore.
+A value of `undefined` anywhere in a write (a map at any depth, an array, a map in an
+array) is refused at once with `invalid-argument`, thrown by the call itself, as the
+real SDK refuses it (`js/db.js` does not turn on `ignoreUndefinedProperties`), so a
+batch holding one never commits.
 Listeners get `metadata.fromCache` and `metadata.hasPendingWrites`; transactions
 read from the server and fail at once when offline; batches wait for the
 connection. `where`, `orderBy`, `limit`, `startAfter`, `writeBatch`,
@@ -142,6 +146,12 @@ guess, not what Google will do.
   refused write has a twin, the same write without its bad part, that must pass).
   The limits the rules deliberately do *not* enforce are written down at the
   bottom of `../firestore.rules`.
+- **Write rules.** The stub checks no rule on any write: a write the rules
+  would refuse passes here. Instead `rules/rules.writes.test.mjs` runs every
+  console write through the real `js/db.js` on the emulator, as Admin, and
+  checks what was stored. Its last test fails when an exported `db.js` function
+  that writes is not called by name in any `rules/` file, so a new write needs
+  an emulator test before it can ship.
 - **The real password check.** `harness.open_admin` gets past the Admin
   password screen through the auth watcher, and the stub accepts any ED password.
   The passwords are not in the repo at all: each is the password of a Firebase
