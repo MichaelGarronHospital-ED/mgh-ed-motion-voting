@@ -71,6 +71,7 @@ class TestPublicSurface(unittest.TestCase):
         self.assertEqual(hits, {}, "use made-up names, or harness.GROUP1 / GROUP2 / COURTESY")
 
     def test_no_personal_mail_address(self):
+        needle = "@" + "gmail.com"           # split, so this file does not match itself
         for f in tracked():
             if f == "CHANGES.md":       # history notes, not instructions
                 continue
@@ -78,7 +79,7 @@ class TestPublicSurface(unittest.TestCase):
                 text = (REPO / f).read_text()
             except (UnicodeDecodeError, IsADirectoryError):
                 continue
-            self.assertFalse("@gmail.com" in text.lower(), f)
+            self.assertFalse(needle in text.lower(), f)
 
     def test_pages_ask_not_to_be_listed(self):
         pages = sorted(p for p in REPO.glob("*.html"))
