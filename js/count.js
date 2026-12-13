@@ -427,6 +427,33 @@ export function agendaNumbers(polls) {
   agendaOrder(polls).forEach((r) => { out[r.poll.id] = r.number; });
   return out;
 }
+// The highest `order` at one level of a meeting's agenda (meetingId null:
+// motions in no meeting), or -1 (voting-21, fix round 4). With no `amends`, or
+// one not in that meeting, the main level: every motion agendaOrder numbers as
+// a main motion, including an amendment that moved on without its motion.
+// Trashed motions count too, so a restored one never shares a place.
+// Whatever is added at max + 1 comes last, so no number before it changes.
+export function agendaEnd(polls, meetingId, amends) {
+  const here = polls.filter((p) => (meetingId ? p.meetingId === meetingId : !p.meetingId));
+  const shown = new Set(here.filter((p) => !p.deleted).map((p) => p.id));
+  const level = amends && shown.has(amends)
+    ? here.filter((p) => p.amends === amends)
+    : here.filter((p) => !p.amends || !shown.has(p.amends));
+  return level.reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);
+}
+// Where a re-vote or run-off copy goes on its meeting's agenda (fix round 4):
+// right after the original, unless that would change the number of a motion
+// already voted after it (the records and earlier results keep the number the
+// room voted under); then last at the original's level.
+export function revoteOrder(polls, original, copy) {
+  const after = (Number(original.order) || 0) + 0.5;
+  const mid = copy.meetingId || null;
+  const here = polls.filter((p) => (mid ? p.meetingId === mid : !p.meetingId));
+  const before = agendaNumbers(here);
+  const withCopy = agendaNumbers([...here, { ...copy, id: "~copy", order: after, createdAt: Number.MAX_SAFE_INTEGER }]);
+  const moves = here.some((p) => !p.deleted && p.status && p.status !== "draft" && before[p.id] !== withCopy[p.id]);
+  return moves ? agendaEnd(polls, mid, copy.amends || null) + 1 : after;
+}
 
 // Read a pasted agenda: one motion per line. Leading numbering and bullets
 // ("1.", "2)", "a.", "-", "*") are removed; a line starting with "Amendment"

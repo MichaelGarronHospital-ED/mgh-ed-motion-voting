@@ -16,7 +16,7 @@ import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
 } from "./count.js?v=voting-20";
 import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-20";
-import { agendaOrder, agendaNumbers, draftsToMove, renumbers } from "./count.js?v=voting-20";
+import { agendaOrder, agendaNumbers, draftsToMove, renumbers, agendaEnd, revoteOrder } from "./count.js?v=voting-20";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -499,7 +499,7 @@ export async function moveToMeeting(pollId, meetingId, opts = {}) {
   const group = opts.draftsOnly ? draftsToMove(knownPolls, pollId) : all;
   if (!group.length) return 0;
   const moving = new Set(group);
-  let top = knownPolls.filter((p) => p.meetingId === meetingId && !p.amends).reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);
+  let top = agendaEnd(knownPolls, meetingId, null);   // after every main motion, an amendment that came on alone too
   const changes = {}, roots = [];
   group.forEach((id) => {
     const p = knownPolls.find((x) => x.id === id) || {};
@@ -522,8 +522,12 @@ export async function moveToMeeting(pollId, meetingId, opts = {}) {
 export async function movePoll(pollId, dir) {
   const p = knownPolls.find((x) => x.id === pollId);
   if (!p) return false;
-  const level = agendaOrder(knownPolls.filter((x) => x.meetingId === p.meetingId))
-    .filter((r) => (r.poll.amends || null) === (p.amends || null)).map((r) => r.poll);
+  // Its level as agendaOrder numbers it: an amendment that came on without its
+  // motion is a main motion here (fix round 4).
+  const rows = agendaOrder(knownPolls.filter((x) => x.meetingId === p.meetingId));
+  const mine = rows.find((r) => r.poll.id === pollId);
+  if (!mine) return false;
+  const level = rows.filter((r) => r.parent === mine.parent).map((r) => r.poll);
   const i = level.findIndex((x) => x.id === pollId);
   const j = i + (dir === "up" ? -1 : 1);
   if (i < 0 || j < 0 || j >= level.length) return false;
@@ -545,7 +549,7 @@ export async function movePoll(pollId, dir) {
 export async function addPolls(rows, meetingId) {
   const b = writeBatch(db);
   const refs = rows.map(() => doc(pollsCol()));
-  let top = knownPolls.filter((p) => p.meetingId === meetingId && !p.amends).reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);
+  let top = agendaEnd(knownPolls, meetingId, null);
   const kidCount = {};
   rows.forEach((r, i) => {
     const parent = r.parent !== null && r.parent !== undefined ? refs[r.parent] : null;   // r.parent: an index into rows
@@ -993,8 +997,10 @@ function resultSummary(r) {
 // ---- admin actions ---------------------------------------------------------
 // choice (questions and elections): { kind: "choice", style, options: [{id, label}], seats }.
 export async function addPoll(text, threshold, meetingId, amends, choice) {
+  // A main motion goes after every main motion of the meeting, an amendment
+  // that came on without its motion included (fix round 4).
   const siblings = knownPolls.filter((p) => (meetingId ? p.meetingId === meetingId : !p.meetingId) && (p.amends || null) === (amends || null));
-  const order = siblings.reduce((m, p) => Math.max(m, Number(p.order) || 0), -1) + 1;
+  const order = (amends ? siblings.reduce((m, p) => Math.max(m, Number(p.order) || 0), -1) : agendaEnd(knownPolls, meetingId || null, null)) + 1;
   const ref = doc(pollsCol());
   const d = {
     text: text.trim(), order, status: "draft", voteCount: 0, archived: false, deleted: false,
@@ -1361,6 +1367,7 @@ export async function runoffMotion(pollId, reason) {
     threshold: "majority", ...choiceFields({ style: p.style, options: top, seats: 1 }),
   };
   if (p.meetingId) copy.meetingId = p.meetingId;
+  copy.order = revoteOrder(knownPolls, p, copy);   // as a re-vote: no voted motion changes number
   await withBoard(async () => {
     const b = writeBatch(db);
     b.set(ref, copy);
@@ -1374,7 +1381,8 @@ export async function runoffMotion(pollId, reason) {
 
 // A clean re-vote of a closed motion with a saved result (the normal way to
 // contest one). One batch: a draft copy right after the original (same
-// wording, editable before opening), linked both ways; a "revote" log entry;
+// wording, editable before opening; last at its level instead when a motion
+// voted after the original would change number: count.js revoteOrder), linked both ways; a "revote" log entry;
 // the board marks the original "Replaced by a re-vote". Returns the new id.
 export async function revoteMotion(pollId, reason, meetingId) {
   const p = knownPolls.find((x) => x.id === pollId);
@@ -1389,8 +1397,8 @@ export async function revoteMotion(pollId, reason, meetingId) {
   if (meetingId && meetingId !== p.meetingId) {
     // the original's meeting has ended: the re-vote goes to the open (or chosen) meeting
     copy.meetingId = meetingId; delete copy.amends;
-    copy.order = knownPolls.filter((x) => x.meetingId === meetingId && !x.amends).reduce((mx, x) => Math.max(mx, Number(x.order) || 0), -1) + 1;
-  }
+    copy.order = agendaEnd(knownPolls, meetingId, null) + 1;
+  } else copy.order = revoteOrder(knownPolls, p, copy);   // after the original, unless a voted motion would change number
   await withBoard(async () => {
     const b = writeBatch(db);
     b.set(ref, copy);

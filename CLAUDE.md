@@ -314,7 +314,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Wi-Fi yet), so the action fails as "no connection" instead. A Close still waiting after
   the second "Still waiting" also offers "Reload this page".
 - **Re-vote** is the normal way to contest a saved result: a draft copy linked both
-  ways (`revoteOf`, `supersededBy`), with a reason voters see. Re-open is for "closed by
+  ways (`revoteOf`, `supersededBy`), with a reason voters see. The copy (and a run-off)
+  goes right after the original, unless a motion voted after it would change number; then
+  last at the original's level (`count.js revoteOrder`). Re-open is for "closed by
   mistake".
 - **Meetings** (`meetings/{id}`: title, date as local text YYYY-MM-DD, planned / open /
   closed, chair, notes). Motions carry `meetingId`; agenda numbers (1, 2, 2a, 2a.1) come
@@ -347,7 +349,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   amendment) on that day's agenda stays too, so nothing voted moves up a number. Such a
   motion opens in the earlier meeting, asked first. An amendment that moves on without its
   motion names that motion's meeting for voters ("Amendment to motion 1 of the meeting on
-  December 12, 2026", `board.js amendsNumber`, also the records' "Amendment of"). Ending a
+  December 12, 2026", `board.js amendsNumber`, also the records' "Amendment of"), and is a
+  main motion of its new agenda: Add, paste, Move to a meeting and Up/Down put it on the
+  main level, so nothing added later goes before it (`count.js agendaEnd`). Ending a
   meeting left open says first when a vote in it is open (`STALE_ASK`): ending closes that
   vote and saves its result.
 - **Questions and elections** (`kind: "choice"`, `style` question or election, `options`

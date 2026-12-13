@@ -124,6 +124,35 @@ class TestCountingRules(Base):
         self.assertEqual(got["none"], [])
         self.assertEqual(got["group"], ["bb2", "aa2a", "bb2b", "cc2c"])
 
+    def test_agenda_end_counts_an_amendment_that_came_on_alone(self):
+        """Fix round 4: an amendment whose motion is in another meeting is a
+        main motion of its new meeting, so the next main motion goes after it."""
+        got = self.unit("""
+            const polls = [
+              { id: 'mm', order: 0, meetingId: 'y', status: 'closed' },
+              { id: 'a1', order: 0, meetingId: 't', amends: 'mm', status: 'closed' },
+              { id: 'a2', order: 1, meetingId: 't', amends: 'mm', status: 'closed' },
+              { id: 'k1', order: 4, meetingId: 't', amends: 'a1', status: 'draft' },
+              { id: 'old', order: 7, meetingId: 'u', status: 'draft' },
+              { id: 'z', order: 3, status: 'draft' }];
+            return { main: c.agendaEnd(polls, 't', null), kids: c.agendaEnd(polls, 't', 'a1'),
+                     away: c.agendaEnd(polls, 't', 'mm'), empty: c.agendaEnd(polls, 'none', null),
+                     noMeeting: c.agendaEnd(polls, null, null) };""")
+        self.assertEqual(got, {"main": 1, "kids": 4, "away": 1, "empty": -1, "noMeeting": 3})
+
+    def test_a_revote_copy_never_renumbers_a_motion_voted_after_it(self):
+        """Fix round 4: a re-vote copy goes right after the original, unless a
+        motion voted after the original would change number; then last."""
+        got = self.unit("""
+            const P = (id, order, status, amends) => ({ id, order, status, meetingId: 'y', ...(amends ? { amends } : {}) });
+            const voted = [P('a', 0, 'closed'), P('b', 1, 'closed')];
+            const drafts = [P('a', 0, 'closed'), P('b', 1, 'draft')];
+            const kids = [P('a', 0, 'closed'), P('a1', 0, 'closed', 'a'), P('a2', 1, 'closed', 'a'), P('b', 1, 'closed')];
+            const copyOf = (p) => ({ meetingId: 'y', status: 'draft', ...(p.amends ? { amends: p.amends } : {}) });
+            return [c.revoteOrder(voted, voted[0], copyOf(voted[0])), c.revoteOrder(drafts, drafts[0], copyOf(drafts[0])),
+                    c.revoteOrder(kids, kids[1], copyOf(kids[1])), c.revoteOrder(voted, voted[1], copyOf(voted[1]))];""")
+        self.assertEqual(got, [2, 0.5, 2, 1.5])
+
     def test_own_ballot_state(self):
         """What a phone says about its own ballot (voting-21): gone, changed
         elsewhere, also used by another phone, or as sent."""
