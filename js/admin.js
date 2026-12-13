@@ -10,10 +10,10 @@ import {
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-  isLimit, LIMIT_MSG, DB_SILENT_MSG,
+  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal,
 } from "./db.js?v=voting-20";
 import { toast, icon, escapeHtml, siteAnswers } from "./util.js?v=voting-20";
-import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-20";
+import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
 import { watchVersion } from "./version.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-20";
 import { wireMotions } from "./admin-motions.js?v=voting-20";
@@ -530,14 +530,37 @@ async function openFlow(id) {
   if (draftKids.length && !confirm(`Amendment ${n(draftKids[0].id)} hasn't been voted yet. Open the main motion anyway?`)) return;
   const main = p.amends ? S.polls.find((x) => x.id === p.amends) : null;
   if (main && main.status === "closed" && !confirm("The main motion has already been voted. Open this amendment anyway?")) return;
+  let m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
+  // Its meeting was left open from an earlier day: end it, and open this
+  // motion (with its amendments) in today's meeting instead.
+  if (m && m.status === "open" && R.staleOpenMeeting() && R.staleOpenMeeting().id === m.id) {
+    if (!confirm(`${R.staleAsk(m)} This motion moves to today's meeting.`)) return;
+    if (!(await R.endFlow(m.id))) return;
+    let top = p;
+    while (top.amends) top = S.polls.find((x) => x.id === top.amends) || { id: top.id };
+    let today;
+    try {
+      today = await R.todaysMeeting();
+      await moveToMeeting(top.id, today);
+      historyChanged();
+    } catch (e) { await actionFailed(e, "Not allowed: the database refused the change."); return; }
+    m = currentMeetings().find((x) => x.id === today && !x.deleted);
+    // Not seen here yet: never open it in the meeting that just ended.
+    if (!m || (S.polls.find((x) => x.id === id) || {}).meetingId !== today) { toast("Moved to today's meeting. Press Open again."); return; }
+  } else if (m && m.status === "closed") {
+    // Its meeting has ended (as Re-open asks).
+    if (!R.confirmMeetingDate(m, "Open this motion in it")) return;
+  }
   // Its meeting has not started and another one is open: end that one first
   // (which closes its open motion with its result), as Start meeting does.
-  const m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
   const otherM = m && m.status === "planned" ? currentMeetings().find((x) => x.status === "open" && !x.deleted && x.id !== m.id) : null;
   if (otherM) {
-    if (!confirm(`${otherM.title || "Another meeting"} is still open. End the other meeting first?`)) return;
+    const vote = S.polls.find((x) => x.status === "open" && x.meetingId === otherM.id && !x.deleted);
+    const item = vote && n(vote.id) ? `item ${n(vote.id)}` : "a motion";
+    const notToday = m.date !== todayLocal() ? `, which is dated ${niceDate(m.date)}, not today` : "";
+    if (!confirm(`${meetingLabel(otherM)} is still open${vote ? ` and its vote on ${item} is open` : ""}. Opening this ends that meeting${vote ? ", closes that vote and saves its result," : ""} and starts ${meetingLabel(m)}${notToday}. Continue?`)) return;
     if (!(await R.endFlow(otherM.id))) return;
-  }
+  } else if (m && m.status === "planned" && !R.confirmMeetingDate(m, "Open this motion and start the meeting today")) return;
   const others = S.polls.filter((p) => p.status === "open" && p.id !== id);
   if (others.length && !confirm("This will close the currently open motion. Continue?")) return;
   for (const o of others) { if (!(await closeFlow(o.id))) return; }
@@ -576,14 +599,15 @@ R.reopenFlow = reopenFlow;
 async function revoteFlow(id, reason) {
   S.busy += 1;
   try {
-    // Same meeting, unless it has ended: then the open meeting, or the one on screen.
+    // Same meeting, unless it has ended: then the open meeting, else a planned
+    // one dated today, else still its own (never a meeting planned for later).
     const p = S.polls.find((x) => x.id === id) || {};
     const m = currentMeetings().find((x) => x.id === p.meetingId);
     let target = p.meetingId;
     if (m && m.status === "closed") {
       const openM = currentMeetings().find((x) => x.status === "open" && !x.deleted);
-      const sel = R.selectedMeeting();
-      target = (openM && openM.id) || (sel && sel.id !== m.id ? sel.id : p.meetingId);
+      const todays = currentMeetings().find((x) => x.status === "planned" && !x.deleted && x.date === todayLocal());
+      target = (openM && openM.id) || (todays && todays.id) || p.meetingId;
     }
     const newId = await revoteMotion(id, reason, target);
     historyChanged();
