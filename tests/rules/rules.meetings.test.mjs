@@ -255,6 +255,42 @@ describe("meetings", () => {
       { ra: "1", ra1: "1a", ra2: "1b", [r2]: "1c", rb: "2", [r3]: "3", rc: "4", [r1]: "5" });
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
+  it("the real run-off (fix round 4): the copy goes last when a motion was voted after the question", async () => {
+    const a = await app();
+    as(leader());
+    const opts = [{ id: "o1", label: "Option A" }, { id: "o2", label: "Option B" }, { id: "o3", label: "Option C" }];
+    const noMajority = { v: 1, kind: "choice", seats: 1, style: "question", outcome: "noMajority",
+      options: [{ id: "o2", label: "Option B", weight: 3, count: 3 }, { id: "o3", label: "Option C", weight: 2, count: 2 },
+        { id: "o1", label: "Option A", weight: 1, count: 1 }],
+      abstain: { weight: 0, count: 0 }, winners: [], tied: [], note: "",
+      weight: { favour: 0, against: 0, abstain: 0 }, count: { favour: 0, against: 0, abstain: 0 },
+      totalVotes: 6, quorumCount: 6, quorumNeeded: 4, eligible: 8, rule: {}, savedAt: past() };
+    await seed("meetings/y", { title: "Today", date: "2026-11-20", status: "open", deleted: false });
+    await seed("polls/qq", voted("Who should lead the project?", 0, "y", { createdAt: past(90000), number: "1",
+      kind: "choice", style: "question", options: opts, optionIds: ["o1", "o2", "o3"], seats: 1, threshold: "majority", result: noMajority }));
+    await seed("polls/rb", voted("A motion voted after it", 1, "y", { createdAt: past(80000), number: "2" }));
+    await load(a);
+    const r = await a.runoffMotion("qq", "Nobody had more than half.");
+    assert.equal((await readRaw(`polls/${r}`)).order, 2);                // not 0.5: motion 2 keeps its number
+    assert.deepEqual(await agendaOf(a, "y"), { qq: "1", rb: "2", [r]: "3" });
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+  it("the real re-vote into another meeting (fix round 4): the copy goes after an amendment that came on by itself", async () => {
+    const a = await app();
+    as(leader());
+    await seed("meetings/y", { title: "Ended", date: "2026-11-20", status: "closed", deleted: false });
+    await seed("meetings/t", { title: "Today", date: "2026-11-21", status: "open", deleted: false });
+    await seed("polls/mm", voted("Motion voted at the ended meeting", 0, "y", { createdAt: past(99000), number: "1" }));
+    await seed("polls/rv", voted("Motion to vote again", 1, "y", { createdAt: past(98000), number: "2" }));
+    await seed("polls/dd", draft("Today's first draft", 0, "t", { createdAt: past(90000) }));
+    await seed("polls/a1", voted("Amendment moved on and voted today", 2, "t", { amends: "mm", createdAt: past(70000), number: "2" }));
+    await load(a);
+    assert.deepEqual(await agendaOf(a, "t"), { dd: "1", a1: "2" });
+    const r = await a.revoteMotion("rv", "Two ballots were cast under the wrong name.", "t");
+    assert.equal((await readRaw(`polls/${r}`)).order, 3);                // after the amendment, not between
+    assert.deepEqual(await agendaOf(a, "t"), { dd: "1", a1: "2", [r]: "3" });
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
 });
 
 describe("change-log retention", () => {
