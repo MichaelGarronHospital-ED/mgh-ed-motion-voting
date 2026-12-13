@@ -5,7 +5,7 @@ import {
   classify, rulesNeedUpdate, DB_UPDATE_MSG, sortMotions, getVotesFor, getLogFor, currentMeetings,
 } from "./db.js?v=voting-20";
 import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-20";
-import { ballotReceipt } from "./count.js?v=voting-20";
+import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-20";
 import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping } from "./admin-state.js?v=voting-20";
 import { tsMillis } from "./count.js?v=voting-20";
 
@@ -391,15 +391,56 @@ export function renderVoters() {
   paintVoters(d.poll, d.votes);
 }
 const receiptOpen = new Set();    // "motion/ballot" whose receipt code is shown
+
+// ---- one phone, more than one name, across the meeting (voting-21) -----------
+// The ballots of a meeting's motions and its check-ins, as sharedDevices
+// entries. The open motion's ballots come from its listener; a closed motion's
+// are read once and kept (closedCache: closed ballots never change). Drafts have
+// none. `except`: the motion on screen, whose ballots the caller adds itself.
+// Nothing here is read unless `load` is set (Who voted); the Meeting tab uses
+// only what is already loaded.
+function motionWhere(p, nums) {
+  const n = (nums[p.id] && nums[p.id].number) || p.number;
+  return n ? `motion ${n}` : "another motion";
+}
+function meetingDeviceEntries(meetingId, { except = null, load = false } = {}) {
+  const out = [];
+  if (!meetingId) return out;
+  const nums = R.numbers ? R.numbers() : {};
+  S.polls.filter((p) => p.meetingId === meetingId && p.id !== except && !p.deleted).forEach((p) => {
+    let vs = null;
+    if (S.activePoll && p.id === S.activePoll.id) vs = S.activeLoaded ? S.activeVotes : null;
+    else if (p.id === displayId && displayLoaded) vs = displayVotes;
+    else if (p.status === "closed") {
+      const key = cacheKey(p);
+      if (closedCache.has(key)) vs = closedCache.get(key);
+      else if (load && !closedLoading.has(key)) {
+        closedLoading.add(key);
+        getVotesFor(p.id).then((got) => {
+          closedCache.set(key, got); R.collectWriteins(got); renderVoters();
+          if (R.attendanceCard) R.attendanceCard();
+        }).catch((e) => console.warn("shared-phone check", e && e.code))
+          .finally(() => closedLoading.delete(key));
+      }
+    }
+    const where = motionWhere(p, nums);
+    (vs || []).forEach((v) => out.push({ slug: v.slug, name: v.name, sessionIds: v.sessionIds, where }));
+  });
+  const att = R.attendanceFor ? R.attendanceFor(meetingId) : null;
+  (att ? att.list : []).forEach((a) => {
+    if (a.sessionId) out.push({ slug: a.slug, name: a.name, sessionIds: [a.sessionId], where: "check-in" });
+  });
+  return out;
+}
+R.meetingDeviceEntries = meetingDeviceEntries;
+
 function paintVoters(poll, votes) {
-  // Detect one device (session) used to vote under MORE THAN ONE name.
-  const sessionToSlugs = new Map();   // a Map, so a stored id like "__proto__" is just a key
-  votes.forEach((v) => (Array.isArray(v.sessionIds) ? v.sessionIds : []).forEach((s) => {
-    if (!sessionToSlugs.has(s)) sessionToSlugs.set(s, new Set());
-    sessionToSlugs.get(s).add(v.slug);
-  }));
-  const sharedDevice = new Set();
-  sessionToSlugs.forEach((set) => { if (set.size > 1) set.forEach((slug) => sharedDevice.add(slug)); });
+  // One phone (device id) used under MORE THAN ONE name: on this motion, on
+  // another motion of the same meeting, or to check in (voting-21; it was this
+  // motion only).
+  const here = votes.map((v) => ({ slug: v.slug, name: v.name, sessionIds: v.sessionIds, where: "this motion" }));
+  const shared = sharedDevices(here.concat(meetingDeviceEntries(poll.meetingId, { except: poll.id, load: true })));
+  const sharedDevice = new Set(votes.filter((v) => shared.has(v.slug)).map((v) => v.slug));
   const reviewCount = votes.filter((v) => v.flagged || sharedDevice.has(v.slug)).length;
 
   // Only what needs a look (the ballot count is on the result card); the flags are explained behind the (i).
@@ -416,15 +457,15 @@ function paintVoters(poll, votes) {
   const anyFlag = sorted.some((v) => v.flagged || sharedDevice.has(v.slug));
   const rows = sorted.map((v, i) => {
     const g = v.isWriteIn ? "Write-in" : groupLabel(groupForVote(v, poll));
-    const shared = sharedDevice.has(v.slug);
+    const same = sharedDevice.has(v.slug) ? sharedDeviceWords(shared.get(v.slug)) : "";
     // The receipt code a phone showed: the vote's hover text, and a tap on the vote shows it (iPad).
     const receipt = ballotReceipt(poll.id, v);
     const open = receiptOpen.has(`${poll.id}/${v.id}`);
-    return `<tr class="${v.flagged || shared ? "flagged" : ""}">
-      <td class="who">${escapeHtml(v.name)}${v.flagged ? ' <span class="ed-pill ed-pill-warn">Needs review</span>' : ""}${shared ? ' <span class="ed-pill ed-pill-warn">Shared device</span>' : ""}${v.isWriteIn ? ' <span class="ed-pill ed-pill-info">New</span>' : ""}${remote.has(v.slug) ? ' <span class="ed-pill ed-pill-quiet">Remote</span>' : ""}</td>
+    return `<tr class="${v.flagged || same ? "flagged" : ""}">
+      <td class="who">${escapeHtml(v.name)}${v.flagged ? ' <span class="ed-pill ed-pill-warn">Needs review</span>' : ""}${same ? ` <span class="ed-pill ed-pill-warn same-phone">Same phone as ${escapeHtml(same)}</span>` : ""}${v.isWriteIn ? ' <span class="ed-pill ed-pill-info">New</span>' : ""}${remote.has(v.slug) ? ' <span class="ed-pill ed-pill-quiet">Remote</span>' : ""}</td>
       <td class="cat">${g}</td>
       <td class="choice" title="Receipt code: ${escapeHtml(receipt)}"><button type="button" class="vote-btn" id="vr-${escapeHtml(v.id)}" data-receipt="${escapeHtml(v.id)}" aria-expanded="${open}" aria-controls="rc-${i}">${escapeHtml(voteWords(v, poll))}<span class="sr">, receipt code</span></button><span class="receipt-inline${open ? "" : " hide"}" id="rc-${i}">Receipt <code>${escapeHtml(receipt)}</code></span></td>
-      ${anyFlag ? `<td class="num subs">${(v.flagged || shared) ? escapeHtml(v.submissionCount || 1) : ""}</td>` : ""}
+      ${anyFlag ? `<td class="num subs">${(v.flagged || same) ? escapeHtml(v.submissionCount || 1) : ""}</td>` : ""}
       ${frozen ? "" : `<td class="act">${iconBtn("x", `Remove ${v.name}'s vote`, `id="rm-${escapeHtml(v.id)}" data-del="${escapeHtml(v.id)}"`, "btn-quiet", "Remove this vote")}</td>`}
     </tr>`;
   }).join("");

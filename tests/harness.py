@@ -9,6 +9,7 @@ a real http origin; 127.0.0.1 is one.
 """
 import contextlib
 import functools
+import html
 import http.server
 import os
 import pathlib
@@ -293,9 +294,11 @@ def get(page, path):
 
 
 def pick_voter(page, name):
-    """Choose a name in the voter picker."""
+    """Choose a name in the voter picker and confirm it (voting-21: a tap on a
+    name asks "Vote as <Name>?" first; only "Yes, that's me" sets it)."""
     page.fill("#search", name.split()[0])
     page.click(f'#namelist li[data-slug="{slugify(name)}"]')
+    page.click("#name-yes")
 
 
 # Every verdict line either results view can show (voter: past tense; leadership:
@@ -312,3 +315,33 @@ def outcomes(text):
 def fmt(n):
     """Mirror of fmt() in js/util.js: whole numbers bare, else one decimal."""
     return str(int(n)) if float(n).is_integer() else f"{n:.1f}"
+
+
+def sheet_rows(z, n):
+    """The rows of sheet n (1 = the first) of an .xlsx from js/xlsx.js, as lists of cell text
+    (empty cells as "")."""
+    xml = z.read(f"xl/worksheets/sheet{n}.xml").decode()
+    out = []
+    for row in re.findall(r"<row r=\"\d+\">(.*?)</row>", xml):
+        cells = {}
+        for col, v, t in re.findall(r'<c r="([A-Z]+)\d+"[^>]*>(?:<v>(.*?)</v>|<is><t[^>]*>(.*?)</t></is>)</c>', row):
+            cells[col] = html.unescape(t or v)
+        width = max((col_index(c) for c in cells), default=-1) + 1
+        out.append([cells.get(col_name(i), "") for i in range(width)])
+    return [r + [""] * (len(out[0]) - len(r)) for r in out]
+
+
+def col_index(c):
+    n = 0
+    for ch in c:
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def col_name(i):
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s

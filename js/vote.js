@@ -47,7 +47,8 @@ const ls = {
   del(k) { delete kept[k]; try { localStorage.removeItem(k); } catch (e) { /* memory only */ } },
 };
 let me = null;                  // {name,slug,group,weight,isWriteIn}
-try { me = JSON.parse(ls.get("ed_voter") || "null"); } catch (e) { me = null; }
+function storedVoter() { try { return JSON.parse(ls.get("ed_voter") || "null"); } catch (e) { return null; } }
+me = storedVoter();
 let voterTab = "vote";          // "vote" | "results"
 let board;                      // undefined: not known yet; null: not created yet; else config/live
 let boardFromCache = false;     // the last board came from the phone's cache (no connection)
@@ -59,12 +60,36 @@ let voteMsg = null;
 let earlier = { state: "idle" };   // "Show earlier results"
 const stale = new Map();        // motion id -> { timer, state, result } for a late result
 
-// What this phone sent (kept on the phone, last 50 motions): pollId -> { slug, choice, at }.
+// What this phone sent (kept on the phone, last 50 motions): pollId -> { slug,
+// choice, at, code, n, picks, bySlug }. Since voting-21 every name used on this
+// phone keeps its own receipt in bySlug (a shared phone: the second person's
+// vote no longer replaces the first's). The top level is the newest one, as
+// before, so a tab of the previous release still reads it. Read through receiptFor.
 function receipts() { try { return JSON.parse(ls.get("ed_receipts") || "{}") || {}; } catch (e) { return {}; } }
+const own1 = (o, k) => !!o && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k);
+// The latest of what this phone recorded under this name for this motion, or null.
+function receiptFor(pollId, slug, r = receipts()) {
+  const e = own1(r, pollId) ? r[pollId] : null;
+  if (!e || !slug) return null;
+  const top = e.slug === slug ? e : null;
+  const by = own1(e.bySlug, slug) ? e.bySlug[slug] : null;
+  if (top && by) return (top.at || 0) >= (by.at || 0) ? top : by;
+  return top || by;
+}
+// Each name's entry, an older top-level entry included (it had no bySlug).
+function bySlugOf(e) {
+  const out = e && e.bySlug && typeof e.bySlug === "object" ? { ...e.bySlug } : {};
+  if (e && e.slug && (!own1(out, e.slug) || (out[e.slug].at || 0) < (e.at || 0))) {
+    const { bySlug, ...flat } = e;
+    out[e.slug] = flat;
+  }
+  return out;
+}
 function keepReceipt(pollId, slug, choice, picks, count) {
   const r = receipts();
-  r[pollId] = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count), n: count || 1 };
-  if (picks) r[pollId].picks = picks;
+  const entry = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count), n: count || 1 };
+  if (picks) entry.picks = picks;
+  r[pollId] = { ...entry, bySlug: { ...bySlugOf(r[pollId]), [slug]: entry } };
   ls.set("ed_receipts", JSON.stringify(newest50(r)));
   forgetAttempt(pollId);   // recorded after all
   checks.delete(pollId);   // a new receipt: an earlier check no longer applies
@@ -210,19 +235,19 @@ let ownStopped = null;   // the watch that was refused (not tried again for that
 let sending = 0;         // votes on their way
 function watchOwn() {
   const open = openMotion();
-  const r = open && me && member && deviceBound() === me.slug ? receipts()[open.id] : null;
-  const key = r && r.slug === me.slug ? `${open.id}/${me.slug}` : null;
+  const r = open && me && member ? receiptFor(open.id, me.slug) : null;
+  const key = r ? `${open.id}/${me.slug}` : null;
   if ((own ? own.key : null) === key) return;
   if (own) own.unsub();
   own = null;
   if (!key || key === ownStopped) return;
-  const pollId = open.id;
+  const pollId = open.id, slug = me.slug;
   const w = { key, pollId, ballot: undefined, unsub: () => {} };
   own = w;
-  w.unsub = onOwnBallot(pollId, me.slug, (b, snap) => {
+  w.unsub = onOwnBallot(pollId, slug, (b, snap) => {
     const meta = snap.metadata || {};
     if (own !== w || meta.fromCache || meta.hasPendingWrites || sending) return;
-    const rc = receipts()[pollId];
+    const rc = receiptFor(pollId, slug);
     // An older copy of this phone's own ballot (its count is behind the receipt).
     if (b && rc && rc.n && (b.submissionCount || 1) < rc.n && (b.sessionIds || []).includes(sessionId)) return;
     w.ballot = b;
@@ -258,8 +283,8 @@ function againHTML(open, mine) {
   if (!open.revoteOf || mine) return "";
   const runoff = /^run-off/i.test(open.revoteReason || "");
   let text = runoff ? "This is a run-off. Please vote again." : "This is a new vote. Votes from the earlier round do not count here. Please vote again.";
-  const r = receipts()[open.revoteOf];
-  if (r && r.slug === me.slug) {
+  const r = receiptFor(open.revoteOf, me.slug);
+  if (r) {
     const prior = board && board.results && board.results[open.revoteOf];
     const opts = (prior && ((prior.result && prior.result.options) || prior.options)) || [];
     const said = r.choice === "abstain" ? "abstained"
@@ -424,6 +449,7 @@ function pickerHTML() {
     <label class="ed-label" for="search">Find your name
       <input class="ed-field" id="search" type="text" placeholder="Start typing your name" autocomplete="off" />
     </label>
+    <div id="name-confirm" class="card-inset stack-sm name-confirm hide" role="group" aria-labelledby="name-ask"></div>
     <ul id="namelist" class="namelist" role="listbox" aria-label="Physicians"></ul>
     <button id="writein-btn" type="button" class="ed-btn ed-btn-plain linkbtn" aria-expanded="false" aria-controls="writein-box">My name isn't listed</button>
     <div id="writein-box" class="hide stack">
@@ -455,7 +481,7 @@ function wirePicker() {
   document.getElementById("namelist").addEventListener("click", (e) => {
     const li = e.target.closest("li[data-slug]"); if (!li) return;
     const p = rosterPerson(li.dataset.slug); if (!p) return;
-    setVoter({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false });
+    askName({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false }, li.dataset.slug);
   });
   document.getElementById("writein-btn").addEventListener("click", (e) => {
     const open = !document.getElementById("writein-box").classList.toggle("hide");
@@ -467,18 +493,73 @@ function wirePicker() {
     if (name.length < 3) { toast("Please type your full name."); return; }
     const slug = slugify(name);
     const p = rosterPerson(slug);
-    if (p) {
-      setVoter({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false });
-    } else {
-      setVoter({ name, slug, group: "writein", weight: 0, isWriteIn: true });
-    }
+    if (p) askName({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false }, null);
+    else askName({ name, slug, group: "writein", weight: 0, isWriteIn: true }, null);
   });
+}
+// A tap on a name asks first, in large type: the name next to yours is one
+// slip away, and a vote under it counts for that person (voting-21). Only
+// "Yes, that's me" sets the name; "Pick again" goes back to the list.
+function askName(v, fromSlug) {
+  const box = document.getElementById("name-confirm");
+  if (!box) return;
+  box.innerHTML = `<p class="ask" id="name-ask">Vote as <strong>${escapeHtml(v.name)}</strong>?</p>
+    <div class="row"><button type="button" id="name-yes" class="ed-btn ed-btn-filled">Yes, that's me</button>
+      <button type="button" id="name-back" class="ed-btn ed-btn-plain">Pick again</button></div>`;
+  box.classList.remove("hide");
+  document.getElementById("name-yes").addEventListener("click", () => setVoter(v));
+  document.getElementById("name-back").addEventListener("click", () => {
+    box.classList.add("hide"); box.innerHTML = "";
+    const li = fromSlug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(fromSlug)}"]`) : null;
+    (li || document.getElementById(fromSlug ? "search" : "writein")).focus();
+  });
+  document.getElementById("name-yes").focus();
 }
 function setVoter(v) {
   if (deviceBound() && deviceBound() !== v.slug) { toast("This device has already voted."); return; }
-  me = v; ls.set("ed_voter", JSON.stringify(v)); render();
+  me = v; ls.set("ed_voter", JSON.stringify(v));
+  nameChanged();
+  // Back to a name this phone voted under on the open motion: its vote is
+  // shown again and the phone is locked to it, as before Switch voter.
+  const open = openMotion();
+  if (!deviceBound() && open && receiptFor(open.id, v.slug)) ls.set("ed_bound", v.slug);
+  render();
+}
+// A new name on this phone: messages about the last name's vote or check-in
+// are not this person's.
+function nameChanged() {
+  voteMsg = null; checkInMsg = ""; checkInAgain = false; checks.clear();
+  voterTab = "vote"; clearDraft();
 }
 function deviceBound() { return ls.get("ed_bound"); }
+
+// ---- every tab on the phone follows the phone's name (voting-21) ----------------
+// Each QR scan can open a new tab. A name changed in one tab (Not you?, Switch
+// voter) is the phone's name in every tab: another tab hears it (a storage
+// event) or reads it on coming back (pageshow, visible again). Before sending,
+// a tab checks the name once more; if it moved, nothing is sent.
+const nameSlug = (v) => (v && v.slug) || null;
+function syncVoter() {
+  const now = storedVoter();
+  if (nameSlug(now) === nameSlug(me)) {
+    if (now) { me = now; render(); }   // the same name: receipts or check-ins may have changed
+    return false;                      // no name on either side: the picker stays as typed
+  }
+  me = now; nameChanged(); render();
+  return true;
+}
+// The phone's name moved since this tab last drew: switch to it, send nothing.
+function nameMoved(what = "vote") {
+  if (nameSlug(storedVoter()) === nameSlug(me)) return false;
+  syncVoter();
+  toast(me ? `This phone is now voting as ${me.name}. Check the name, then ${what} again.`
+    : `The name on this phone was changed. Choose your name, then ${what} again.`);
+  return true;
+}
+const PHONE_KEYS = new Set(["ed_voter", "ed_bound", "ed_receipts", "ed_checkin"]);
+window.addEventListener("storage", (e) => { if (e.key === null || PHONE_KEYS.has(e.key)) syncVoter(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) syncVoter(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncVoter(); });
 
 // ---- vote tab --------------------------------------------------------------
 const CHOICES = [["favour", "In favour", "check"], ["against", "Against", "x"], ["abstain", "Abstain", "minus"]];
@@ -486,9 +567,11 @@ function voteBody() {
   // Every voter (courtesy and write-ins included) sees the same ballot. The
   // weighting (0 for courtesy) is applied behind the scenes; leadership sees it
   // in the Voters table, but it is never surfaced to the voter.
-  // Once any vote is cast on this device it is locked to that person, so you
-  // can't switch names and vote again. (Correcting a mis-tap is only possible
-  // before your first vote.)
+  // Once a vote is cast on this device it is locked to that name: "Not you?"
+  // becomes "Switch voter", which says the vote already cast stays counted and
+  // to tell the chair if it was not yours (only Admin can remove it). A name is
+  // confirmed before it is used ("Vote as <Name>?"), so a mis-tap is caught
+  // before the first vote. The console marks a phone used for more than one name.
   const bound = deviceBound();
   const head = `<div class="voter-line"><span class="ed-muted">Voting as <strong>${escapeHtml(me.name)}</strong></span>
     ${bound ? `<button type="button" id="switch-voter" class="ed-btn ed-btn-plain linkbtn">Switch voter</button>`
@@ -498,10 +581,9 @@ function voteBody() {
   if (board === undefined) return head + `<p class="notice">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects."}</span></p>`;
   const open = openMotion();
   if (open) {
-    // Only reveal a choice if THIS device sent it for this name: you can't
-    // peek at how another person voted.
-    const r = receipts()[open.id];
-    const sent = deviceBound() === me.slug && r && r.slug === me.slug ? r : null;
+    // Only reveal a choice THIS device sent under this name (its receipt):
+    // you can't peek at how another person voted.
+    const sent = receiptFor(open.id, me.slug);
     // What the server holds under this name, once known: gone or changed
     // elsewhere, the phone no longer shows its vote as recorded.
     const state = ownState(open, sent);
@@ -569,21 +651,34 @@ function checkNote(c) {
 }
 
 // ---- check-in (only while the meeting is open and check-in is on) -----------
-// One tap, never needed to vote. Kept on the phone: meetingId -> { slug, mode }.
+// One tap, never needed to vote. Kept on the phone: meetingId -> { slug, mode,
+// bySlug } (since voting-21 one per name, like the receipts; the top level is
+// the newest, for a tab of the previous release). Read through checkInOf.
 // checkInFor: the meeting the message and the Change view belong to.
 let checkInMsg = "", checkInAgain = false, checkInFor = null, checkInSeq = 0;
 function checkIns() { try { return JSON.parse(ls.get("ed_checkin") || "{}") || {}; } catch (e) { return {}; } }
 function keepCheckIn(mid, rec) {
-  const c = checkIns(); c[mid] = rec;
+  const c = checkIns();
+  const e = own1(c, mid) ? c[mid] : null;
+  const by = e && e.bySlug && typeof e.bySlug === "object" ? { ...e.bySlug } : {};
+  if (e && e.slug && !own1(by, e.slug)) by[e.slug] = { slug: e.slug, mode: e.mode };
+  c[mid] = { ...rec, bySlug: { ...by, [rec.slug]: rec } };
   ls.set("ed_checkin", JSON.stringify(c));
+}
+// What this phone recorded for this name at this meeting, or null.
+function checkInOf(mid, slug) {
+  const c = checkIns();
+  const e = own1(c, mid) ? c[mid] : null;
+  if (!e || !slug) return null;
+  if (e.slug === slug) return { slug, mode: e.mode };   // the newest (also what an older tab wrote)
+  return own1(e.bySlug, slug) ? e.bySlug[slug] : null;
 }
 function checkInHTML() {
   const m = board && board.meeting;
   if (!m || m.status !== "open" || !m.checkIn) return "";
   // A new meeting starts clean: nothing left over from the last one.
   if (m.id !== checkInFor) { checkInFor = m.id; checkInMsg = ""; checkInAgain = false; }
-  const c = checkIns()[m.id];
-  const rec = c && c.slug === me.slug ? c : null;
+  const rec = checkInOf(m.id, me.slug);
   if (rec && !checkInAgain) {
     if (rec.mode === "skip") return `<p class="ed-hint checked-in">Not checked in. <button type="button" id="ci-again" class="ed-btn ed-btn-plain linkbtn">Check in</button></p>`;
     return `<p class="ed-hint checked-in">Checked in: ${rec.mode === "remote" ? "remote" : "in the room"}. <button type="button" id="ci-change" class="ed-btn ed-btn-plain linkbtn">Change</button></p>`;
@@ -604,6 +699,7 @@ function checkInHTML() {
 async function doCheckIn(mode) {
   const m = board && board.meeting;
   if (!m || !me) return;
+  if (nameMoved("check in")) return;
   checkInMsg = "";
   if (mode === "keep") { checkInAgain = false; render(); focusId("ci-change"); return; }
   if (mode === "skip") { keepCheckIn(m.id, { slug: me.slug, mode: "skip" }); checkInAgain = false; render(); focusId("ci-again"); return; }
@@ -760,10 +856,10 @@ function resultCard(id, e, opts = {}) {
   const extra = [];
   if (e.revoteOf) extra.push(`<p class="ed-hint">Reason for the re-vote: ${escapeHtml(e.revoteReason || "")}</p>`);
   if (e.supersededBy) extra.push(`<p class="ed-hint">${board && board.results && board.results[e.supersededBy] ? `<a href="#r-${escapeHtml(e.supersededBy)}">See the re-vote result.</a>` : "See the re-vote result when it closes."}</p>`);
-  const rc = me && receipts()[id];
+  const rc = me && receiptFor(id, me.slug);
   const at = me && attempts()[id];
   const tried = at && at.slug === me.slug ? ATTEMPT_WORDS[at.state] : "";
-  if (rc && rc.code && rc.slug === me.slug) {
+  if (rc && rc.code) {
     const what = rc.choice === "pick" ? "your picks" : labelOf(rc.choice);
     // Closed: the ballots are Admin only, so the check is Admin's (the console
     // shows the same code from the stored ballot).
@@ -785,9 +881,10 @@ function resultCard(id, e, opts = {}) {
 // phone's receipt.
 const checks = new Map();   // motion id -> { ok, text }
 async function checkMyVote(id) {
-  const rc = receipts()[id];
+  const rc = receiptFor(id, me.slug);
+  if (!rc) return;
   try {
-    const v = await withTimeout(getOwnBallot(id, me.slug), 10000);
+    const v = await withTimeout(getOwnBallot(id, rc.slug), 10000);
     if (!v) checks.set(id, { ok: false, text: "No vote is recorded under your name. Please tell leadership." });
     else if (ballotReceipt(id, v) === rc.code) {
       const what = v.choice === "pick" ? "your picks" : labelOf(v.choice);
@@ -873,17 +970,26 @@ function wireVoter() {
   const cn = document.getElementById("change-name");
   if (cn) cn.addEventListener("click", (e) => {
     e.preventDefault();
+    if (stillSending()) return;
     if (deviceBound()) { toast("This device is locked after voting."); return; }
-    ls.del("ed_voter"); me = null; voterTab = "vote"; clearDraft(); render();
+    // A check-in under this name stays on the meeting's attendance (only
+    // Admin can take it off): say so before the name goes.
+    const m = board && board.meeting;
+    const ci = m && m.status === "open" ? checkInOf(m.id, me.slug) : null;
+    if (ci && (ci.mode === "room" || ci.mode === "remote")
+      && !confirm(`You checked in as ${me.name}. That check-in stays. Tell the chair so Admin can remove it.\n\nPick another name?`)) return;
+    ls.del("ed_voter"); me = null; nameChanged(); render();
   });
   const sv = document.getElementById("switch-voter");
   if (sv) sv.addEventListener("click", (e) => {
     e.preventDefault();
-    if (!confirm("Switch to a different voter on this device?\n\nYour previous vote stays recorded until a new one is cast. Using one device for more than one name is flagged for leadership review.")) return;
-    // clear the lock + identity, but KEEP the device id so multi-name use is still flagged
+    if (stillSending()) return;
+    if (!confirm(`Switch to another name on this phone?\n\nThe vote already cast under ${me.name} stays counted. If that is not your name, tell the chair now, before voting closes, so Admin can remove it.\n\nAdmin sees when one phone is used for more than one name.`)) return;
+    // Clear the lock and the name, but KEEP the device id (ed_session_id), so
+    // the console still sees one phone used for more than one name.
     ls.del("ed_voter");
     ls.del("ed_bound");
-    me = null; voterTab = "vote"; clearDraft(); render();
+    me = null; nameChanged(); render();
   });
   document.querySelectorAll("button[data-c]").forEach((b) =>
     b.addEventListener("click", () => submit(b.dataset.c, b.dataset.c === "abstain" && openMotion() && openMotion().kind === "choice" ? [] : undefined)));
@@ -932,9 +1038,17 @@ let tapSeq = 0;                 // every vote tap on this phone
 const latestTap = new Map();    // motion id -> its newest tap
 const okTap = new Map();        // motion id -> the newest tap the server confirmed
 let sendingTap = null;          // the newest tap, while on its way: { pollId, number, seq, choice, picks, who }
+// While a vote is on its way the name stays: a change now would leave the vote
+// under one name and the phone's lock and receipt under another.
+function stillSending() {
+  if (!sending && !sendingTap) return false;
+  toast("Wait a moment: your vote is still sending.");
+  return true;
+}
 function submit(choice, picks) {
   const open = openMotion();
   if (!open || !me || holding()) return;
+  if (nameMoved()) return;
   const tap = { pollId: open.id, number: open.number || "", seq: ++tapSeq, choice, picks, who: me };
   latestTap.set(open.id, tap.seq);
   sendingTap = tap;
@@ -996,8 +1110,7 @@ async function notRecorded(tap, e) {
   if (sendingTap === tap) sendingTap = null;
   if (isLimit(e)) { say(tap, "limit", LIMIT_MSG); return; }
   if (classify(e) !== "refused") { say(tap, "offline", "No connection. Your vote was not sent. Try again."); return; }
-  const r = receipts()[tap.pollId];
-  const earlier = r && r.slug === tap.who.slug;
+  const earlier = !!receiptFor(tap.pollId, tap.who.slug);
   const late = () => { if (!earlier && latestTap.get(tap.pollId) === tap.seq) keepAttempt(tap.pollId, tap.who.slug, "late"); };
   const still = openMotion();
   if (!still || still.id !== tap.pollId) { late(); say(tap, "late", "Voting on this motion has closed."); return; }

@@ -446,3 +446,44 @@ export function ownBallotState(receipt, ballot, sessionId) {
   if ((Array.isArray(ballot.sessionIds) ? ballot.sessionIds : []).some((s) => s !== sessionId)) return "shared";
   return "ok";
 }
+
+// ---- one phone, more than one name (voting-21) -----------------------------------
+// entries: [{ slug, name, sessionIds: [device ids], where }] for every ballot
+// and check-in of a meeting (where: "motion 2", "check-in", ...). Returns a Map
+// from each slug that shares a device id with another name to the list of
+// those other names: [{ slug, name, where: [...] }], each name once, in the
+// order first seen. A name alone on its devices is not in the Map. Device ids
+// are what each phone stored about itself: a claim, like the rest (HONEST LIMITS).
+export function sharedDevices(entries) {
+  const byDevice = new Map();   // device id -> Map(slug -> { slug, name, where: [] }); Maps, so any id is just a key
+  (entries || []).forEach((e) => {
+    if (!e || !e.slug) return;
+    const ids = Array.isArray(e.sessionIds) ? e.sessionIds : [];
+    new Set(ids.filter((s) => typeof s === "string" && s)).forEach((s) => {
+      if (!byDevice.has(s)) byDevice.set(s, new Map());
+      const names = byDevice.get(s);
+      if (!names.has(e.slug)) names.set(e.slug, { slug: e.slug, name: String(e.name || e.slug), where: [] });
+      const n = names.get(e.slug);
+      if (e.where && !n.where.includes(e.where)) n.where.push(e.where);
+    });
+  });
+  const out = new Map();
+  byDevice.forEach((names) => {
+    if (names.size < 2) return;
+    names.forEach((me, slug) => {
+      if (!out.has(slug)) out.set(slug, new Map());
+      const others = out.get(slug);
+      names.forEach((o, os) => {
+        if (os === slug) return;
+        if (!others.has(os)) others.set(os, { slug: o.slug, name: o.name, where: [] });
+        const x = others.get(os);
+        o.where.forEach((w) => { if (!x.where.includes(w)) x.where.push(w); });
+      });
+    });
+  });
+  return new Map([...out].map(([slug, others]) => [slug, [...others.values()]]));
+}
+// "Pat Example (motion 1, check-in); Sam Sample (motion 2)", or "".
+export function sharedDeviceWords(list) {
+  return (list || []).map((o) => `${o.name}${o.where.length ? ` (${o.where.join(", ")})` : ""}`).join("; ");
+}
