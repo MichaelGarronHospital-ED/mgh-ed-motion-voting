@@ -463,7 +463,9 @@ export function restorePlace(polls, id) {
   const back = { deleted: false };
   const hit = here.length ? reorderRenumbers(here, { [id]: back })[0] : null;
   if (!hit) return { patch: back };
-  if (p.status && p.status !== "draft") return { refused: hit };
+  // A motion left open with no vote comes back as a draft (db.js restorePoll).
+  const unvoted = p.status === "open" && !((p.voteCount || 0) > 0) && !p.result;
+  if (p.status && p.status !== "draft" && !unvoted) return { refused: hit };
   const end = { deleted: false, order: agendaEnd(here, p.meetingId, p.amends || null) + 1 };
   const still = reorderRenumbers(here, { [id]: end })[0];
   return still ? { refused: still } : { patch: end, last: hit };

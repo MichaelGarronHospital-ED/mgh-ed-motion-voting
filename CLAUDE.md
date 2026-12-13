@@ -349,7 +349,15 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Archive keeps the place. Trash never takes a voted motion in a meeting (fix round 8):
   its number and result are in the records, and a trashed number would go to the next
   motion; a test motion goes with its test meeting. An open motion before its first vote
-  (opened by mistake) still goes. A refusal names an archived motion as archived, and
+  (opened by mistake) still goes, and goes back to a draft in the same write (`db.js
+  trashPoll`, a transaction, fix round 10): a motion is never left open in the Trash,
+  where the next Open or End meeting would close it with a result nobody voted and
+  Restore would put the vote back on phones. A first vote that lands meanwhile refuses
+  it (why `voted`). One an older console left open in the Trash with no vote comes back
+  from Restore as a draft, and Open, Re-open and End meeting make it a draft first
+  (`admin.js draftTrashedOpen`) instead of closing it. A motion open with no vote yet is
+  still never renumbered, and messages say it "is open for voting", not "already voted".
+  A refusal names an archived motion as archived, and
   its row under Archived shows its number and meeting. Amendments go to the Trash before
   their motion, deepest first, so none stands alone as a motion on the way. Restore (`restorePoll`, `count.js restorePlace`, fix round 7)
   puts a draft back in its old place, or last at its level when that would renumber a

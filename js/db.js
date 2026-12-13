@@ -1042,17 +1042,50 @@ export async function setArchived(pollId, archived) {
   await updateWithBoard(pollId, { archived }, { action: archived ? "archive" : "unarchive", pollId, text: textOf(pollId) });
 }
 
+// An open motion with no ballot and no saved result (opened by mistake).
+const openUnvoted = (d) => !!d && d.status === "open" && !((d.voteCount || 0) > 0) && !("result" in d);
+// A change to a motion that is open with no vote yet: in the same write it goes
+// back to a draft (fix round 10), so a motion in the Trash is never left open.
+// Left open there, the next Open or End meeting would close it and save a
+// result nobody voted, and Restore would put the vote back on every phone. A
+// transaction reads the motion: a first ballot that lands meanwhile (it adds 1
+// to voteCount in its own transaction) makes this refuse (why "voted") instead
+// of hiding that ballot in the Trash (Restore then brings it back as it is).
+// `rule` goes too: a draft follows today's settings. openedAt stays (the rules
+// keep a server time once written).
+async function asDraftAgain(pollId, patch, log, refuseVoted) {
+  return withBoard(() => runTx(async (tx) => {
+    const s = await tx.get(pollRef(pollId));
+    const d = s.exists() ? s.data() : null;
+    if (!d) throw Object.assign(new Error("gone"), { code: "not-found", notBoard: true });
+    const reset = openUnvoted(d);
+    if (refuseVoted && d.status === "open" && !reset) throw Object.assign(new Error("a vote arrived"), { code: "failed-precondition", why: "voted" });
+    tx.update(pollRef(pollId), reset ? { ...patch, status: "draft", rule: deleteField() } : patch);
+    writeLog(tx, log);
+    const next = { ...d, ...patch, ...(reset ? { status: "draft", rule: undefined } : {}) };
+    patchBoard(tx, live, buildBoard(simulate({ [pollId]: next }), knownMeetings));
+  }));
+}
 // Soft delete: moves a motion to the Trash (recoverable). Restore undoes it.
+// An open motion goes only before its first vote, as a draft (asDraftAgain).
 export async function trashPoll(pollId) {
-  await updateWithBoard(pollId, { deleted: true }, { action: "trash", pollId, text: textOf(pollId) });
+  const p = knownPolls.find((x) => x.id === pollId) || {};
+  const log = { action: "trash", pollId, text: textOf(pollId) };
+  if (p.status === "open") return asDraftAgain(pollId, { deleted: true }, log, true);
+  await updateWithBoard(pollId, { deleted: true }, log);
 }
 // Back in its old place, or last on the agenda when its old place would change
 // a voted motion's number (count.js restorePlace, fix round 7). Refuses (why
 // "renumber", poll: the voted motion) when no place keeps every voted number.
+// A motion an older console left open in the Trash with no vote comes back as
+// a draft, never as a live vote (fix round 10).
 export async function restorePoll(pollId) {
   const { patch, refused } = restorePlace(knownPolls, pollId);
   if (refused) throw Object.assign(new Error("a voted motion would be renumbered"), { code: "failed-precondition", why: "renumber", poll: refused });
-  await updateWithBoard(pollId, patch, { action: "restore", pollId, text: textOf(pollId) });
+  const p = knownPolls.find((x) => x.id === pollId) || {};
+  const log = { action: "restore", pollId, text: textOf(pollId) };
+  if (openUnvoted(p)) return asDraftAgain(pollId, patch, log, false);
+  await updateWithBoard(pollId, patch, log);
 }
 // Permanent delete (from the Trash). One batch writes a "purge" log entry that
 // keeps the saved result, and deletes the motion; its ballots go after it (the

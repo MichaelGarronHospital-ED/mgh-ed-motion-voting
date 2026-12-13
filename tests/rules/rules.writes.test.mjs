@@ -132,6 +132,35 @@ describe("motions (the real page code)", () => {
     assert.ok(back.closedAt instanceof Timestamp);
     assert.deepEqual((await logsFor("q1")).map((e) => e.action).sort(), ["restore", "trash"]);
   });
+  it("trashPoll on an open motion before its first vote: a draft in the Trash, off the board, in one write the rules accept (fix round 10)", async () => {
+    await seed("polls/o1", draft("Opened by mistake", 3, { status: "open", openedAt: past(60000), rule: RULE }));
+    // One an older console left open in the Trash, with no vote.
+    await seed("polls/o9", draft("Left open in the Trash", 4, { status: "open", openedAt: past(90000), rule: RULE, deleted: true }));
+    const { a, refresh } = await console_();
+    assert.equal((await readRaw("config/live")).open.id, "o1");
+    await assertSucceeds(a.trashPoll("o1"));
+    const o1 = await readRaw("polls/o1");
+    assert.deepEqual([o1.deleted, o1.status, "rule" in o1, "result" in o1], [true, "draft", false, false]);
+    assert.equal((await readRaw("config/live")).open, null);
+    await refresh();
+    await assertSucceeds(a.restorePoll("o1"));
+    assert.deepEqual([(await readRaw("polls/o1")).deleted, (await readRaw("polls/o1")).status], [false, "draft"]);
+    await refresh();
+    await assertSucceeds(a.restorePoll("o9"));
+    const o9 = await readRaw("polls/o9");
+    assert.deepEqual([o9.deleted, o9.status, "rule" in o9], [false, "draft", false]);
+    assert.equal((await readRaw("config/live")).open, null, "Restore never brings back a live vote");
+    assert.deepEqual((await logsFor("o1")).map((e) => e.action).sort(), ["restore", "trash"]);
+  });
+  it("trashPoll refuses an open motion whose first vote has landed (why voted)", async () => {
+    await seed("polls/o1", draft("Opened, one vote in", 3, { status: "open", openedAt: past(60000), rule: RULE }));
+    const { a } = await console_();
+    await seed("polls/o1", draft("Opened, one vote in", 3, { status: "open", openedAt: past(60000), rule: RULE, voteCount: 1 }));
+    await assert.rejects(a.trashPoll("o1"), (e) => e.why === "voted");
+    const o1 = await readRaw("polls/o1");
+    assert.deepEqual([o1.deleted, o1.status], [false, "open"]);
+    assert.deepEqual(await logsFor("o1"), []);
+  });
   it("restorePoll: a draft whose old place would renumber a voted motion comes back last, in one write the rules accept (fix round 7)", async () => {
     await seed("polls/t0", draft("Withdrawn", -1, { deleted: true }));
     await seed("polls/qt", draft("Voted, then trashed", -2, { deleted: true, status: "closed" }));

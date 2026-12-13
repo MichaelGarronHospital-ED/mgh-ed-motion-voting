@@ -11,6 +11,7 @@ import {
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
   isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove, renumbers, groupIds,
+  trashPoll,
 } from "./db.js?v=voting-20";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
@@ -558,6 +559,21 @@ function votedAfter(id) {
   return null;
 }
 
+// A motion an older console left open in the Trash with no vote yet goes back
+// to a draft (trashPoll) before Open, Re-open or End meeting closes the open
+// motion: nothing hidden is closed with a result nobody voted, and nobody is
+// asked about an open motion they cannot see (fix round 10). Returns the ids
+// done, or null if one failed (said on screen).
+async function draftTrashedOpen() {
+  const done = new Set();
+  for (const p of S.polls.filter((x) => x.status === "open" && x.deleted && !((x.voteCount || 0) > 0) && !x.result)) {
+    try { await trashPoll(p.id); done.add(p.id); }
+    catch (e) { if (!(e && e.why === "voted")) { await actionFailed(e, "Not allowed: the database refused the change."); return null; } }
+  }
+  return done;
+}
+R.draftTrashedOpen = draftTrashedOpen;
+
 // Open a draft motion (closing any other open motion first, with its result).
 async function openFlow(id) {
   const p = S.polls.find((x) => x.id === id) || {};
@@ -611,7 +627,9 @@ async function openFlow(id) {
     if (!confirm(`${meetingLabel(otherM)} is still open${vote ? ` and its vote on ${item} is open` : ""}. Opening this ends that meeting${vote ? ", closes that vote and saves its result," : ""} and starts ${meetingLabel(m)}${notToday}. Continue?`)) return;
     if (!(await R.endFlow(otherM.id))) return;
   } else if (m && m.status === "planned" && !R.confirmMeetingDate(m, "Open this motion and start the meeting today")) return;
-  const others = S.polls.filter((p) => p.status === "open" && p.id !== id);
+  const drafted = await draftTrashedOpen();
+  if (!drafted) return;
+  const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
   if (others.length && !confirm("This will close the currently open motion. Continue?")) return;
   for (const o of others) { if (!(await closeFlow(o.id))) return; }
   try {
@@ -629,7 +647,9 @@ async function reopenFlow(id, reason) {
   const p = S.polls.find((x) => x.id === id) || {};
   const m = currentMeetings().find((x) => x.id === p.meetingId);
   if (m && m.status === "closed" && !confirm("This meeting has ended. Re-open anyway?")) return false;
-  const others = S.polls.filter((p) => p.status === "open" && p.id !== id);
+  const drafted = await draftTrashedOpen();
+  if (!drafted) return false;
+  const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
   if (others.length && !confirm("This will close the currently open motion. Continue?")) return false;
   for (const o of others) { if (!(await closeFlow(o.id))) return false; }
   S.busy += 1;

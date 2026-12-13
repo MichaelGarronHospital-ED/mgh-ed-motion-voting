@@ -340,7 +340,9 @@ async function startFlow(id) {
 // End: any open motion is closed (both steps), saves are waited for, then the
 // meeting ends; past results are written after it, in their own write.
 async function endFlow(id) {
-  for (const p of S.polls.filter((x) => x.status === "open")) {
+  const drafted = await R.draftTrashedOpen();    // fix round 10
+  if (!drafted) return false;
+  for (const p of S.polls.filter((x) => x.status === "open" && !drafted.has(x.id))) {
     if (!(await R.closeFlow(p.id))) return false;
   }
   while (S.busy > 0) await new Promise((r) => setTimeout(r, 200));

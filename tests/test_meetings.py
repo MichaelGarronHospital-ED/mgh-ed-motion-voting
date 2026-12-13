@@ -1174,6 +1174,112 @@ class TestAgenda(Console):
         pg.wait_for_function("() => !window.__store.get('config/live').open")
         self.assertEqual(len(self.logs(pg, "trash")), 1)
 
+    def test_a_motion_trashed_before_its_first_vote_goes_back_to_a_draft(self):
+        """An open motion moved to the Trash before its first vote stops being
+        open in the same write: it is a draft in the Trash. Opening the next
+        motion then asks nothing about another open motion and saves no result
+        for it, and Restore brings it back as a draft, never as a live vote."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "First", order=0)
+            seed_open(pg, "o2", "Opened by mistake", order=1, meetingId="m1")
+            seed_motion(pg, "d3", "Third", order=2)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return true; }; }")
+        h.motion_act(pg, "del", "o2")
+        pg.wait_for_function("() => window.__store.get('polls/o2').deleted === true")
+        o2 = h.get(pg, "polls/o2")
+        self.assertEqual(o2["status"], "draft")
+        self.assertNotIn("rule", o2)          # a draft follows today's settings
+        pg.wait_for_function("() => !window.__store.get('config/live').open")
+        pg.wait_for_timeout(300)
+        pg.evaluate("() => { window.__asked = []; }")
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+        pg.wait_for_timeout(500)
+        self.assertFalse([q for q in pg.evaluate("window.__asked") if "currently open motion" in q])
+        o2 = h.get(pg, "polls/o2")
+        self.assertEqual((o2["status"], "result" in o2), ("draft", False))
+        self.assertEqual([l["action"] for l in self.logs(pg) if l.get("pollId") == "o2"], ["trash"])
+        pg.click("#trash-header")
+        pg.click('#motion-list button[data-act="restore"][data-id="o2"]')
+        pg.wait_for_function("() => window.__store.get('polls/o2').deleted === false")
+        pg.wait_for_timeout(300)
+        live = h.get(pg, "config/live")
+        self.assertEqual((live.get("open") or {}).get("id"), "d1")
+        self.assertNotIn("o2", live.get("results") or {})
+        self.assertEqual(h.get(pg, "polls/o2")["status"], "draft")
+
+    def test_a_motion_trashed_by_an_older_console_while_open_is_not_closed_or_reopened(self):
+        """A motion left open in the Trash (an older console's Delete) with no
+        vote: Restore brings it back as a draft, not as a live vote, and Open
+        on another motion turns it back into a draft without asking or saving
+        a result for it."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "First", order=0)
+            seed_open(pg, "o2", "Left open in the Trash", order=1, meetingId="m1", deleted=True)
+            seed_open(pg, "o3", "Also left open in the Trash", order=2, meetingId="m1", deleted=True)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return true; }; }")
+        pg.click("#trash-header")
+        pg.click('#motion-list button[data-act="restore"][data-id="o2"]')
+        pg.wait_for_function("() => window.__store.get('polls/o2').deleted === false")
+        pg.wait_for_timeout(300)
+        self.assertEqual(h.get(pg, "polls/o2")["status"], "draft")
+        self.assertFalse((h.get(pg, "config/live").get("open") or {}).get("id"))
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+        pg.wait_for_function("() => window.__store.get('polls/o3').status === 'draft'")
+        self.assertFalse([q for q in pg.evaluate("window.__asked") if "currently open motion" in q])
+        self.assertNotIn("result", h.get(pg, "polls/o3"))
+        self.assertFalse(self.logs(pg, "close"))
+
+    def test_a_vote_that_lands_just_before_the_trash_keeps_the_motion_open(self):
+        """A voter's first ballot reaches the server while the chair confirms
+        Delete: the Trash write reads the motion and refuses, so the ballot
+        is never hidden in the Trash on an open motion."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "First", order=0)
+            seed_open(pg, "o2", "Opened by mistake", order=1, meetingId="m1")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.evaluate("""() => { window.confirm = () => {
+            const p = window.__store.get('polls/o2');
+            window.__store.set('polls/o2', { ...p, voteCount: 1 });
+            return true; }; }""")
+        h.motion_act(pg, "del", "o2")
+        pg.wait_for_selector("text=Not moved to Trash: a vote on it arrived just now")
+        o2 = h.get(pg, "polls/o2")
+        self.assertEqual((o2["status"], o2["deleted"]), ("open", False))
+        self.assertFalse(self.logs(pg, "trash"))
+
+    def test_an_open_motion_with_no_vote_yet_is_named_as_open_not_voted(self):
+        """The chair skips item 1 and opens item 2; before anyone votes, item 1
+        is withdrawn. Its Trash is refused (phones show Motion 2), and the
+        message says Motion 2 is open for voting, not that it was voted.
+        Restore of a draft that goes last says the same."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "Skipped", order=0)
+            seed_open(pg, "o2", "Open, no votes yet", order=1, meetingId="m1")
+            seed_motion(pg, "t0", "In the Trash", order=0.5, deleted=True)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.evaluate("window.confirm = () => true")
+        h.motion_act(pg, "del", "d1")
+        pg.wait_for_selector("text=Not moved to Trash: Motion 2 is open for voting")
+        self.assertNotIn("already voted", pg.inner_text("#toast"))
+        self.assertFalse(h.get(pg, "polls/d1")["deleted"])
+        pg.click("#trash-header")
+        pg.click('#motion-list button[data-act="restore"][data-id="t0"]')
+        pg.wait_for_function("() => window.__store.get('polls/t0').deleted === false")
+        pg.wait_for_selector("text=so Motion 2, open for voting, keeps its number")
+        self.assertNotIn("already voted", pg.inner_text("#toast"))
+
     def test_a_refusal_names_an_archived_voted_motion_where_the_chair_can_find_it(self):
         """Motion 2 was voted, then archived: its row is gone from the agenda
         (which reads 1, 3), but it keeps its number. A refusal because of it
