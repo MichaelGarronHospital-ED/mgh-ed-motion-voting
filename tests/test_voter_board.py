@@ -210,12 +210,16 @@ class TestVoterBoard(Base):
         pg.evaluate(f"window.__store.stall('polls/p1/votes/{slug}')")
         pg.click('button[data-c="favour"]')
         # meanwhile leadership closed it: the board no longer shows it, and the rules refuse the ballot
-        live = h.get(pg, "config/live")
-        live["open"] = None
         pg.evaluate("window.__store.fail('polls/p1', 'permission-denied', 'w')")
-        h.seed(pg, "config/live", live)
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})
+        build_board(pg)
         pg.evaluate(f"window.__store.release('polls/p1/votes/{slug}')")
         pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('Voting on this motion has closed.')")
+        # F237: the phone moved to Results and the toast goes, but the motion's
+        # card still says this phone's vote came too late (kept on the phone)
+        pg.wait_for_timeout(3000)
+        self.assertIn("after voting closed. It was not counted.", pg.inner_text("#r-p1"))
+        self.assertNotIn("This phone sent no vote", pg.inner_text("#r-p1"))
 
     def test_vote_refused_while_open_says_tell_leadership(self):
         pg = self.voter()
@@ -955,6 +959,171 @@ class TestRevote(Base):
         pg.click("#history-load")
         pg.wait_for_selector("#history-list li:not(.ed-muted)")
         self.assertIn("Closed by Kyle.", pg.inner_text("#history-list"))
+
+
+def close_poll(pg, pid):
+    h.seed(pg, f"polls/{pid}", {**h.get(pg, f"polls/{pid}"), "status": "closed", "closedAt": h.ts(NOW)})
+
+
+class TestVoteSending(Base):
+    """A vote on its way (voting-21, G3): the phone shows it is sending at once,
+    a message belongs to the motion it is about, a new motion does not take the
+    next tap, and the toast never covers the tiles."""
+    allowed_errors = ("permission-denied", "unavailable")
+
+    def test_tap_shows_sending_at_once(self):
+        """F382: before the server answers, the tapped tile is busy and the phone
+        says it is sending."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        slug = h.slugify(h.GROUP1[1])
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate(f"window.__store.stall('polls/p1/votes/{slug}')")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector('button[data-c="favour"][aria-busy="true"]', timeout=300)
+        self.assertIn("Sending your vote... keep this page open.", pg.inner_text("#app"))
+        self.assertFalse(pg.is_disabled('button[data-c="against"]'))   # a correction is still possible
+        pg.evaluate(f"window.__store.release('polls/p1/votes/{slug}')")
+        pg.wait_for_selector('button[data-c="favour"][aria-pressed="true"]')
+        self.assertNotIn("Sending your vote", pg.inner_text("#app"))
+        self.assertIsNone(pg.get_attribute('button[data-c="favour"]', "aria-busy"))
+
+    def test_new_motion_holds_tiles_and_toast_names_it(self):
+        """F3: motion 2 drawn where motion 1's tiles were does not take the next
+        tap: its tiles wait 1.5 s under "New motion", and the toast names it."""
+        pg = self.page
+        pg.clock.install()
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[], number="1", text="First motion")
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        self.assertFalse(pg.is_disabled('button[data-c="favour"]'))   # no hold on first load
+        self.assertNotIn("New motion", pg.inner_text("#app"))
+        close_poll(pg, "p1")
+        seed_open(pg, "p2", ballots=[], number="2", text="Second motion", order=1)
+        build_board(pg)
+        pg.wait_for_selector("text=Second motion")
+        self.assertTrue(pg.is_disabled('button[data-c="favour"]'))
+        self.assertIn("New motion", pg.inner_text("#app"))
+        pg.clock.run_for(1600)
+        pg.wait_for_selector('button[data-c="favour"]:not([disabled])')
+        self.assertNotIn("New motion", pg.inner_text("#app"))
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('Motion 2: In favour recorded.')")
+        self.assertIn("Recorded for Motion 2: In favour.", pg.inner_text(".receipt-line"))
+        self.assertEqual(h.get(pg, f"polls/p2/votes/{h.slugify(h.GROUP1[1])}")["choice"], "favour")
+
+    def test_new_motion_after_a_quiet_gap_is_not_held(self):
+        pg = self.page
+        pg.clock.install()
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[], number="1")
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        close_poll(pg, "p1")
+        build_board(pg)
+        pg.wait_for_selector("#r-p1")
+        pg.clock.run_for(6000)
+        seed_open(pg, "p2", ballots=[], number="2", text="Second motion", order=1)
+        build_board(pg)
+        pg.wait_for_selector("text=Second motion")
+        self.assertFalse(pg.is_disabled('button[data-c="favour"]'))
+        self.assertNotIn("New motion", pg.inner_text("#app"))
+
+    def test_toast_does_not_block_a_correction(self):
+        """F159: on a small phone with the tiles at the bottom, "recorded" must not
+        sit over Against and swallow a quick correction."""
+        self.page.set_viewport_size({"width": 375, "height": 548})
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        slug = h.slugify(h.GROUP1[1])
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        # room above, so the tiles can sit at the bottom edge of the screen
+        pg.evaluate("document.getElementById('app').style.paddingTop = '700px'")
+        pg.evaluate("""() => { const r = document.querySelector('.votes').getBoundingClientRect();
+            window.scrollBy(0, r.top + r.height / 2 - (window.innerHeight - 44)); }""")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("#toast:not(.hide)")
+        pg.wait_for_function(f"() => (window.__store.get('polls/p1/votes/{slug}') || {{}}).choice === 'favour'")
+        box = pg.locator('button[data-c="against"]').bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        hit = pg.evaluate("([x, y]) => { const e = document.elementFromPoint(x, y); const b = e && e.closest('button'); return b ? b.dataset.c || b.id : (e ? e.id || e.className : null); }", [x, y])
+        self.assertEqual(hit, "against")
+        self.assertFalse(pg.is_hidden("#toast"))   # the toast is still up
+        pg.mouse.click(x, y)
+        pg.wait_for_function(f"() => (window.__store.get('polls/p1/votes/{slug}') || {{}}).choice === 'against'")
+
+    def test_late_refusal_names_the_old_motion(self):
+        """F281: the phone hears that motion 2 opened before it hears that its vote
+        on motion 1 was refused. The message names motion 1, not the ballot on screen."""
+        pg = self.voter()
+        seed_open(pg, ballots=[], number="1", text="First motion")
+        build_board(pg)
+        slug = h.slugify(h.GROUP1[1])
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate(f"window.__store.stall('polls/p1/votes/{slug}')")
+        pg.click('button[data-c="favour"]')
+        close_poll(pg, "p1")
+        seed_open(pg, "p2", ballots=[], number="2", text="Second motion", order=1)
+        build_board(pg)
+        pg.wait_for_selector("text=Second motion")
+        pg.evaluate("window.__store.fail('polls/p1', 'permission-denied')")
+        pg.evaluate(f"window.__store.release('polls/p1/votes/{slug}')")
+        pg.wait_for_selector("text=Motion 1 closed before your vote reached it. It was not counted.")
+        text = pg.inner_text("#app")
+        self.assertIn("Motion 2 is open now: vote below.", text)
+        self.assertNotIn("Voting on this motion has closed.", text)
+        self.assertNotIn("Sending your vote", text)
+        for c in ("favour", "against", "abstain"):
+            self.assertEqual(pg.get_attribute(f'button[data-c="{c}"]', "aria-pressed"), "false")
+        self.assertIsNone(h.get(pg, f"polls/p2/votes/{slug}"))
+        # and motion 1's result says it
+        pg.click('[data-vtab="results"]')
+        pg.wait_for_selector("#r-p1")
+        self.assertIn("after voting closed. It was not counted.", pg.inner_text("#r-p1"))
+
+    def test_vote_with_no_sign_in_refresh_says_not_sent(self):
+        """F348: the sign-in token cannot be refreshed (a phone waking with no
+        connection yet): nothing is sent, and the phone says so at once."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate("window.__tokenFail = true")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("text=No connection. Your vote was not sent. Try again.", timeout=3000)
+        self.assertIsNone(h.get(pg, f"polls/p1/votes/{h.slugify(h.GROUP1[1])}"))
+        pg.evaluate("window.__tokenFail = false")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+
+    def test_close_that_waits_long_offers_reload(self):
+        """F348, belt and braces: a Close still waiting after the second "Still
+        waiting" offers "Reload this page" (Close is all or nothing)."""
+        pg = self.page
+        pg.clock.install()
+        h.open_admin(pg, self.base)
+        seed_open(pg, ballots=h.GROUP1[:2])
+        pg.wait_for_timeout(300)
+        h.tab(pg, "results")
+        pg.evaluate("window.__store.stall('config/live')")
+        pg.click("#r-close")
+        pg.clock.run_for(21000)
+        pg.wait_for_selector("text=Still waiting for the connection.")
+        self.assertEqual(pg.locator("#sheet-actions button").all_inner_texts(), ["Keep waiting"])
+        pg.click("#sheet-actions button")
+        pg.clock.run_for(21000)
+        pg.wait_for_selector("#sheet-actions button >> nth=1")
+        self.assertEqual(pg.locator("#sheet-actions button").all_inner_texts(), ["Keep waiting", "Reload this page"])
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
 
 
 if __name__ == "__main__":

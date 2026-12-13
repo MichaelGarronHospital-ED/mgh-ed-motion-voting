@@ -296,6 +296,41 @@ class TestReceipts(Base):
         pg.evaluate(f"window.__store.release('polls/p1/votes/{slug}')")
         pg.wait_for_selector("text=Voting closed before this phone heard back.")
         self.assertNotIn("not sent", pg.inner_text("#app"))
+        # F237: once the phone hears of the close it moves to Results; the card
+        # still says what happened, and the phone is locked to the name (a
+        # ballot may be stored under it)
+        board(pg)
+        pg.wait_for_selector("#r-p1")
+        self.assertIn("This phone could not confirm your vote. Ask ED leadership to check under your name.", pg.inner_text("#r-p1"))
+        self.assertNotIn("This phone sent no vote", pg.inner_text("#r-p1"))
+        self.assertEqual(pg.evaluate("localStorage.getItem('ed_bound')"), slug)
+
+    def test_vote_answered_after_both_timeouts_gets_receipt_and_lock(self):
+        """F59: no answer to the vote (15 s) nor to the check (10 s): the phone
+        does not say "not sent", because the send is still trying. When it lands,
+        the phone keeps the receipt and the lock, as for any vote."""
+        pg = self.page
+        pg.clock.install()
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[])
+        board(pg)
+        slug = h.slugify(h.GROUP1[0])
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate(f"window.__store.stall('polls/p1/votes/{slug}')")   # the send and the check both wait
+        pg.click('button[data-c="favour"]')
+        pg.clock.run_for(26000)
+        pg.wait_for_selector("text=Not confirmed yet")
+        text = pg.inner_text("#app")
+        self.assertNotIn("not sent", text)
+        self.assertIn("It keeps trying while this page is open. If this stays, tap your choice again.", text)
+        self.assertIsNone(pg.evaluate("localStorage.getItem('ed_bound')"))
+        pg.evaluate(f"window.__store.release('polls/p1/votes/{slug}')")
+        pg.wait_for_selector(".receipt-line")
+        self.assertNotIn("Not confirmed yet", pg.inner_text("#app"))
+        self.assertEqual(pg.evaluate("localStorage.getItem('ed_bound')"), slug)
+        self.assertEqual(h.get(pg, f"polls/p1/votes/{slug}")["choice"], "favour")
+        self.assertEqual(pg.get_attribute('button[data-c="favour"]', "aria-pressed"), "true")
 
     def test_check_my_vote_detects_a_change(self):
         """The check reads this name's ballot while the motion is open (once it
@@ -353,6 +388,10 @@ class TestReceipts(Base):
         h.pick_voter(pg, h.GROUP1[0])
         pg.click('button[data-c="favour"]')
         pg.wait_for_selector(".receipt-line")
+        # the own-ballot watch's first snapshot (while open) arrives just after the
+        # receipt is drawn: let it land before counting, or a busy machine counts it
+        pg.wait_for_function("() => window.__store.listenerPaths().some((p) => p.includes('/votes/'))")
+        pg.wait_for_timeout(200)
         pg.evaluate("window.__store.resetCounts()")    # voting read its own ballot while open
         p = h.get(pg, "polls/p1")
         h.seed(pg, "polls/p1", {**p, "status": "closed", "closedAt": h.ts(NOW), "result": {"v": 1, "kind": "motion", "outcome": "noq",

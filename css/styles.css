@@ -115,6 +115,11 @@ select.ed-field { -webkit-appearance:none; appearance:none; padding-right:40px; 
 .vote:hover { border-color:var(--ed-ink-2); }
 .vote[aria-pressed="true"] { border-color:var(--ed-accent); background:var(--ed-accent-tint); color:var(--ed-accent-ink); }
 .vote:focus-visible { border-radius:var(--ed-r-md); }
+/* on its way (voting-21): the tapped tile, until the server answers */
+.vote.sending { border-style:dashed; border-color:var(--ed-accent); }
+/* a new motion just replaced the last one: its tiles wait 1.5 s */
+.vote:disabled { opacity:.5; cursor:default; }
+.vote:disabled:hover { border-color:var(--ed-line); }
 
 /* ---- results: verdict, bar, legend (both roles) ---------------------------- */
 .verdict { display:flex; align-items:center; gap:10px; font:700 22px/1.2 var(--ed-font-display); }
@@ -360,7 +365,10 @@ td.receipt code, .receipt-code { font:600 var(--ed-text-sm)/1.2 ui-monospace, SF
 .boot-note { color:var(--ed-ink-2); font-size:var(--ed-text-sm); text-align:center; margin:24px 0; }
 
 /* ---- toast ----------------------------------------------------------------- */
-.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:50; width:max-content; max-width:calc(100vw - 32px); }
+.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:50; width:max-content; max-width:calc(100vw - 32px);
+  pointer-events:none; }   /* text only: a tap goes to what is under it (a quick correction on a small phone) */
+/* The voter page: at the top, never over the vote tiles. */
+.toast.toast-top { top:calc(env(safe-area-inset-top, 0px) + 12px); bottom:auto; }
 
 /* ---- Printed results (printAll) -------------------------------------------- */
 #printReport { display:none; }

@@ -51,7 +51,10 @@ let voterTab = "vote";          // "vote" | "results"
 let board;                      // undefined: not known yet; null: not created yet; else config/live
 let boardFromCache = false;     // the last board came from the phone's cache (no connection)
 let boardSlow = false;          // no answer from the server within 15 s
-let voteMsg = "";               // a casting problem, shown under the ballot
+// A casting problem: { pollId, number, kind, text, at }. It belongs to its
+// motion: under that motion's ballot it says text; anywhere else it names the
+// motion (msgText). kind: "late", "unknown", "notyet", "offline", "refused", "limit".
+let voteMsg = null;
 let earlier = { state: "idle" };   // "Show earlier results"
 const stale = new Map();        // motion id -> { timer, state, result } for a late result
 
@@ -61,12 +64,37 @@ function keepReceipt(pollId, slug, choice, picks, count) {
   const r = receipts();
   r[pollId] = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count), n: count || 1 };
   if (picks) r[pollId].picks = picks;
-  const ids = Object.keys(r).sort((a, b) => r[b].at - r[a].at).slice(0, 50);
-  const out = {}; ids.forEach((id) => { out[id] = r[id]; });
-  ls.set("ed_receipts", JSON.stringify(out));
+  ls.set("ed_receipts", JSON.stringify(newest50(r)));
+  forgetAttempt(pollId);   // recorded after all
   checks.delete(pollId);   // a new receipt: an earlier check no longer applies
   ownStopped = null;
 }
+function newest50(m) {
+  const out = {};
+  Object.keys(m).sort((a, b) => m[b].at - m[a].at).slice(0, 50).forEach((id) => { out[id] = m[id]; });
+  return out;
+}
+// A vote this phone could not confirm (voting-21; last 50 motions): pollId ->
+// { slug, state, at }. "late": it reached the server after voting closed and
+// was not counted. "unknown": no answer, and voting closed before the phone
+// could check. The motion's result card says it, after the toast has gone.
+// A receipt replaces it.
+function attempts() { try { return JSON.parse(ls.get("ed_attempts") || "{}") || {}; } catch (e) { return {}; } }
+function keepAttempt(pollId, slug, state) {
+  const a = attempts();
+  a[pollId] = { slug, state, at: Date.now() };
+  ls.set("ed_attempts", JSON.stringify(newest50(a)));
+}
+function forgetAttempt(pollId) {
+  const a = attempts();
+  if (!a[pollId]) return;
+  delete a[pollId];
+  ls.set("ed_attempts", JSON.stringify(a));
+}
+const ATTEMPT_WORDS = {
+  late: "This phone's vote reached the server after voting closed. It was not counted.",
+  unknown: "This phone could not confirm your vote. Ask ED leadership to check under your name.",
+};
 
 const openMotion = () => (board ? board.open : null);
 
@@ -221,10 +249,27 @@ function againHTML(open, mine) {
 }
 // Auto-navigate the voter: to the result when the open motion closes, back to
 // the ballot when the next motion opens.
+// A message about another motion stays (it names that motion) for a minute;
+// one about the motion now open is from an earlier round, so it goes.
 function navigate(prev, now) {
   if (!me || (prev && prev.id) === (now && now.id)) return;
-  if (now) { voterTab = "vote"; voteMsg = ""; }
-  else if (prev) voterTab = "results";
+  if (now) {
+    voterTab = "vote";
+    if (voteMsg && (voteMsg.pollId === now.id || Date.now() - voteMsg.at > 60000)) voteMsg = null;
+    // Another motion's ballot was on screen just now (a direct swap, or a
+    // close and then an open): a tap meant for it must not land on this one,
+    // drawn in the same place. The tiles wait 1.5 s under "New motion". Not on
+    // first load, nor after a quiet gap.
+    const recent = (shownBallot && shownBallot !== now.id) || (goneId && goneId !== now.id && Date.now() - goneAt < 5000);
+    if (recent) { holdUntil = Date.now() + 1500; clearTimeout(holdT); holdT = setTimeout(render, 1500); }
+  } else if (prev) voterTab = "results";
+}
+// Which motion's ballot is on screen, and which one left it last (and when).
+let shownBallot = null, goneId = null, goneAt = 0, holdUntil = 0, holdT = null;
+const holding = () => Date.now() < holdUntil;
+function trackShown(id) {
+  if (shownBallot && shownBallot !== id) { goneId = shownBallot; goneAt = Date.now(); }
+  shownBallot = id;
 }
 // A listener was refused (the ED sign-in is gone) or failed.
 function failed(e) {
@@ -267,9 +312,11 @@ function watchSilence() {
 function render() {
   watchSilence();
   watchOwn();
+  if (!authKnown || !member || !me) trackShown(null);
   if (!authKnown) { app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...</p></div>`; return; }
   if (!member) { app.innerHTML = gateHTML(); wireGate(); return; }
   if (!me) { app.innerHTML = shell(pickerHTML()); wirePicker(); return; }
+  trackShown(voterTab === "vote" && openMotion() ? openMotion().id : null);
 
   const tabBtn = (k, l) => `<button type="button" class="tab ${voterTab === k ? "active" : ""}" data-vtab="${k}" aria-pressed="${voterTab === k}">${l}</button>`;
   const tabs = `<nav class="tabs ed-seg" aria-label="Vote or results">${tabBtn("vote", "Vote")}${tabBtn("results", "Results")}</nav>`;
@@ -438,20 +485,21 @@ function voteBody() {
     // The check-in card goes under the ballot while a motion is open, so
     // nothing it does (a tap, Skip, a message) can move the vote tiles.
     if (open.kind === "choice") return head + choiceBallot(open, mine, note) + receiptLine(open, mine) + ci;
-    const tile = ([c, l, ic]) => `<button type="button" class="vote" data-c="${c}" aria-pressed="${!!(mine && mine.choice === c)}">${icon(ic, 26)}${l}</button>`;
+    const busy = busyTap(open);
+    const tile = ([c, l, ic]) => `<button type="button" class="vote${busy && busy.choice === c ? " sending" : ""}" data-c="${c}" aria-pressed="${!!(mine && mine.choice === c)}"${busy && busy.choice === c ? ` aria-busy="true"` : ""}${holding() ? " disabled" : ""}>${icon(ic, 26)}${l}</button>`;
     const revote = open.revoteOf ? `<p class="ed-hint"><span class="ed-pill ed-pill-info">Re-vote</span> Reason: ${escapeHtml(open.revoteReason || "")}</p>` : "";
     return head + `
-      <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>
+      <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
       ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
       <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
       ${open.amendsNumber ? `<details class="about amend-fold"><summary>Amendment to motion ${escapeHtml(open.amendsNumber)}</summary><p class="ed-hint">${escapeHtml(open.amendsText || "")}</p></details>` : ""}
       ${(open.threshold || (open.rule && open.rule.threshold)) === "twoThirds" ? `<p class="ed-hint">Needs two-thirds of the points cast to pass.</p>` : ""}
       <div class="votes" role="group" aria-label="Your vote">${CHOICES.map(tile).join("")}</div>
-      ${voteMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(voteMsg)}</span></p>` : ""}${note}
+      ${sendingLine(busy)}${voteMsgHTML(open)}${note}
       <p class="ed-hint">${mine ? `You voted <strong>${escapeHtml(labelOf(mine.choice))}</strong>. You can change it until voting closes.`
         : "You have not voted on this yet."}</p>${receiptLine(open, mine)}${ci}`;
   }
-  return head + ci + `<div class="ed-empty">${icon("clock", 40)}
+  return head + voteMsgHTML(null) + ci + `<div class="ed-empty">${icon("clock", 40)}
     <strong>No motion open right now</strong>
     <span>${board === null ? "Voting starts once the Admin console has been opened." : "Closed motions appear under Results."}</span></div>`;
 }
@@ -461,9 +509,33 @@ function voteBody() {
 function receiptLine(open, mine) {
   if (!mine || !mine.code) return "";
   const what = mine.choice === "pick" ? "your picks" : labelOf(mine.choice);
-  return `<p class="ed-hint receipt-line">Recorded: ${escapeHtml(what)}. Receipt <span class="receipt-code">${escapeHtml(mine.code)}</span>. ${escapeHtml(clockTime(mine.at))}.</p>
+  return `<p class="ed-hint receipt-line">Recorded${open.number ? ` for Motion ${escapeHtml(open.number)}` : ""}: ${escapeHtml(what)}. Receipt <span class="receipt-code">${escapeHtml(mine.code)}</span>. ${escapeHtml(clockTime(mine.at))}.</p>
     ${checks.has(open.id) ? checkNote(checks.get(open.id))
       : `<div><button type="button" class="ed-btn ed-btn-tinted btn-sm" data-check="${escapeHtml(open.id)}">Check my recorded vote</button></div>`}`;
+}
+// The newest tap, while it is on its way to this motion.
+function busyTap(open) { return sendingTap && sendingTap.pollId === open.id ? sendingTap : null; }
+function sendingLine(busy) {
+  return busy ? `<p class="ed-hint sending-line" role="status">Sending your vote... keep this page open.</p>` : "";
+}
+function newMotionPill() {
+  return holding() ? ` <span class="ed-pill ed-pill-warn new-motion" role="status">New motion</span>` : "";
+}
+// What a casting problem says where it is shown. Under its own motion's ballot,
+// its text. Anywhere else it names its motion (the phone may have moved on to
+// the next one before the answer came), and says what is open now.
+function msgText(m, open) {
+  if (open && m.pollId === open.id) return m.text;
+  if ((!open && !m.number) || m.kind === "limit") return m.text;
+  const subject = m.number ? `Motion ${m.number}` : open ? "The last motion" : "Voting";
+  let t = m.kind === "late" ? `${subject} closed before your vote reached it. It was not counted.${/earlier vote stands/.test(m.text) ? " Your earlier vote stands." : ""}`
+    : m.kind === "unknown" || m.kind === "notyet" ? `${subject} closed before this phone heard back. Your vote may have been counted. Ask ED leadership to check under your name.`
+    : `${subject} closed. Your vote on it was not recorded.`;
+  if (open) t += ` ${open.number ? `Motion ${open.number}` : "A new motion"} is open now: vote below.`;
+  return t;
+}
+function voteMsgHTML(open) {
+  return voteMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(msgText(voteMsg, open))}</span></p>` : "";
 }
 function checkNote(c) {
   return `<p class="${c.ok ? "ed-hint" : "notice"}" role="status">${c.ok ? "" : icon("alert", 18)}<span>${escapeHtml(c.text)}</span></p>`;
@@ -556,20 +628,27 @@ function choiceBallot(open, mine, note) {
   const multi = seats > 1;
   if (picking.pollId !== open.id) picking = { pollId: open.id, picks: new Set(mine && mine.choice === "pick" ? mine.picks || [] : []) };
   const chosen = (id) => (multi ? picking.picks.has(id) : !!(mine && mine.choice === "pick" && (mine.picks || []).includes(id)));
-  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}">${escapeHtml(o.label)}</button>`).join("");
+  // On its way: the tapped tile (one pick), Abstain, or Submit (several picks).
+  const busy = busyTap(open);
+  const off = holding() ? " disabled" : "";
+  const sendingAttrs = (on) => (on ? ` aria-busy="true"` : "");
+  const pickBusy = (id) => !!busy && !multi && busy.choice === "pick" && (busy.picks || []).includes(id);
+  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option${pickBusy(o.id) ? " sending" : ""}" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}"${sendingAttrs(pickBusy(o.id))}${off}>${escapeHtml(o.label)}</button>`).join("");
+  const abstainBusy = !!busy && busy.choice === "abstain";
+  const submitBusy = !!busy && multi && busy.choice === "pick";
   const revote = open.revoteOf ? `<p class="ed-hint"><span class="ed-pill ed-pill-info">${/^run-off/i.test(open.revoteReason || "") ? "Run-off" : "Re-vote"}</span> Reason: ${escapeHtml(open.revoteReason || "")}</p>` : "";
   const labels = Object.fromEntries((open.options || []).map((o) => [o.id, o.label]));
   const said = mine ? (mine.choice === "abstain" ? "You abstained." : `You voted for ${escapeHtml((mine.picks || []).map((id) => labels[id] || id).join(" and "))}.`) : "";
   return `
-    <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>
+    <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
     ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
     <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
     <p class="ed-hint">${multi ? `Pick up to ${seats}.` : open.style === "election" ? "Pick 1 candidate." : "Pick 1."}${seats === 1 && open.threshold === "majority" ? " The winner needs more than half of the points." : ""}</p>
     <div class="votes options" role="group" aria-label="Your vote">${tiles}
-      <button type="button" class="vote option abstain-tile" data-c="abstain" aria-pressed="${!!(mine && mine.choice === "abstain")}">${icon("minus", 22)}Abstain</button></div>
+      <button type="button" class="vote option abstain-tile${abstainBusy ? " sending" : ""}" data-c="abstain" aria-pressed="${!!(mine && mine.choice === "abstain")}"${sendingAttrs(abstainBusy)}${off}>${icon("minus", 22)}Abstain</button></div>
     ${multi ? `<p class="ed-hint" aria-live="polite" id="pick-count">Pick up to ${seats}. You picked ${picking.picks.size}.</p>
-      <div><button type="button" id="submit-picks" class="ed-btn ed-btn-filled" ${picking.picks.size ? "" : "disabled"}>Submit vote</button></div>` : ""}
-    ${voteMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(voteMsg)}</span></p>` : ""}${note || ""}
+      <div><button type="button" id="submit-picks" class="ed-btn ed-btn-filled"${sendingAttrs(submitBusy)} ${picking.picks.size && !off ? "" : "disabled"}>Submit vote</button></div>` : ""}
+    ${sendingLine(busy)}${voteMsgHTML(open)}${note || ""}
     <p class="ed-hint">${said ? `${said} You can change it until voting closes.` : "You have not voted on this yet."}</p>`;
 }
 
@@ -613,6 +692,8 @@ function resultCard(id, e, opts = {}) {
   if (e.revoteOf) extra.push(`<p class="ed-hint">Reason for the re-vote: ${escapeHtml(e.revoteReason || "")}</p>`);
   if (e.supersededBy) extra.push(`<p class="ed-hint">${board && board.results && board.results[e.supersededBy] ? `<a href="#r-${escapeHtml(e.supersededBy)}">See the re-vote result.</a>` : "See the re-vote result when it closes."}</p>`);
   const rc = me && receipts()[id];
+  const at = me && attempts()[id];
+  const tried = at && at.slug === me.slug ? ATTEMPT_WORDS[at.state] : "";
   if (rc && rc.code && rc.slug === me.slug) {
     const what = rc.choice === "pick" ? "your picks" : labelOf(rc.choice);
     // Closed: the ballots are Admin only, so the check is Admin's (the console
@@ -620,6 +701,10 @@ function resultCard(id, e, opts = {}) {
     extra.push(`<div class="stack-sm receipt-box"><p class="ed-hint">Your receipt: <span class="receipt-code">${escapeHtml(rc.code)}</span> (${escapeHtml(what)})</p>
       ${checks.has(id) ? checkNote(checks.get(id)) : ""}
       <p class="ed-hint">To check what was recorded under your name, show this code to ED leadership (the Admin console shows the same code). It does not prove who tapped.</p></div>`);
+  } else if (tried) {
+    // A vote that came too late, or that this phone could not confirm: it
+    // stays said here after the toast has gone.
+    extra.push(`<p class="notice attempt-note" role="status">${icon("alert", 18)}<span>${escapeHtml(tried)}</span></p>`);
   } else if (opts.onBoard && me) {
     // A vote missed behind another app: say so plainly on this meeting's results.
     extra.push(`<p class="ed-hint no-vote">This phone sent no vote on this motion.</p>`);
@@ -757,71 +842,125 @@ function wireVoter() {
   const ca = document.getElementById("ci-again"); if (ca) ca.addEventListener("click", () => { checkInAgain = true; render(); focusCard(); });
   document.querySelectorAll("button[data-check]").forEach((b) => b.addEventListener("click", () => { b.disabled = true; checkMyVote(b.dataset.check); }));
 }
-async function submit(choice, picks) {
+// ---- sending a vote (voting-21) ----------------------------------------------
+// Every tap is numbered. The newest tap on a motion is the one that counts:
+// castVote's isLatest makes an older send still on its way give up without
+// writing, so a quick correction can never be overwritten by the first tap.
+// The tiles stay live while a vote is on its way, and the tapped one says so
+// at once. Only the newest tap shows a message or a toast; the receipt
+// follows the newest tap the server confirmed.
+let tapSeq = 0;                 // every vote tap on this phone
+const latestTap = new Map();    // motion id -> its newest tap
+const okTap = new Map();        // motion id -> the newest tap the server confirmed
+let sendingTap = null;          // the newest tap, while on its way: { pollId, number, seq, choice, picks, who }
+function submit(choice, picks) {
   const open = openMotion();
-  if (!open) return;
-  voteMsg = "";
-  sending++;
-  let recorded = false;
-  try { recorded = await send(open, choice, picks); } finally {
-    sending--;
-    // Recorded: what the own-ballot listener held is older than this vote, and
-    // what it heard while the vote was on its way was not used. The next
-    // snapshot says what the server holds now.
-    if (recorded && own && own.pollId === open.id) own.ballot = undefined;
-  }
-  render();
+  if (!open || !me || holding()) return;
+  const tap = { pollId: open.id, number: open.number || "", seq: ++tapSeq, choice, picks, who: me };
+  latestTap.set(open.id, tap.seq);
+  sendingTap = tap;
+  voteMsg = null;   // a new tap: earlier messages are done with
+  render();         // "Sending" before any answer
+  send(tap);
 }
-// Returns true once the vote is recorded.
-async function send(open, choice, picks) {
+async function send(tap) {
+  const isLatest = () => latestTap.get(tap.pollId) === tap.seq;
+  let sent;
   try {
     // resolve the voter's CURRENT category/weight at submit time (reflects any
     // leadership edits); write-ins keep their 0-weight snapshot.
-    const rp = me.isWriteIn ? { group: me.group, weight: me.weight } : resolvedPerson(me.slug);
-    const count = await withTimeout(castVote({ pollId: open.id, name: me.name, slug: me.slug, group: rp.group,
-      weight: rp.weight, isWriteIn: me.isWriteIn, choice, sessionId, picks }), 15000);
-    ls.set("ed_bound", me.slug);   // lock this device to this person
-    keepReceipt(open.id, me.slug, choice, picks, count);
-    if (picks) picking = { pollId: open.id, picks: new Set(picks) };
-    toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));
-    return true;
+    const v = tap.who;
+    const rp = v.isWriteIn ? { group: v.group, weight: v.weight } : resolvedPerson(v.slug);
+    sent = castVote({ pollId: tap.pollId, name: v.name, slug: v.slug, group: rp.group, weight: rp.weight,
+      isWriteIn: v.isWriteIn, choice: tap.choice, sessionId, picks: tap.picks }, { isLatest });
+    sending++;
+    const done = () => { sending--; };
+    sent.then(done, done);
+    recorded(tap, await withTimeout(sent, 15000));
   } catch (e) {
-    console.warn(e);
-    const kind = classify(e);
-    // No answer in 15 seconds: the vote may still have landed. Read this
-    // name's ballot once; if it says what was sent, it counts as recorded.
-    const anyway = e && e.code === "timeout" ? await recordedAnyway(open, choice, picks) : false;
-    if (anyway === true) return true;
-    if (isLimit(e)) voteMsg = LIMIT_MSG;
-    else if (anyway === "closed") {
-      voteMsg = "Voting closed before this phone heard back. Your vote may have been counted. Ask leadership to check under your name.";
-    } else if (kind === "refused") {
-      const still = openMotion();
-      if (!still || still.id !== open.id) voteMsg = "Voting on this motion has closed.";
-      // The close may have reached the server before this phone's board: ask once.
-      // A refused vote writes nothing, so a vote sent earlier still stands.
-      else if (await closedNow(open.id)) {
-        const r = receipts()[open.id];
-        voteMsg = "Voting closed before your vote arrived. It was not counted." + (r && r.slug === me.slug ? " Your earlier vote stands." : "");
-      } else voteMsg = "Your vote could not be recorded. Please tell leadership.";
-    } else voteMsg = "No connection. Your vote was not sent. Try again.";
-    toast(voteMsg);
-    return false;
+    if (sent && e && e.code === "timeout") await notHeard(tap, sent);
+    else await notRecorded(tap, e);
   }
+  render();
+}
+// "Motion 2: In favour recorded." (no number: "Vote recorded: In favour").
+function recordedWords(tap) {
+  if (!tap.number) return tap.choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(tap.choice);
+  return `Motion ${tap.number}: ${tap.choice === "pick" ? "Vote" : labelOf(tap.choice)} recorded.`;
+}
+function recorded(tap, count) {
+  if (sendingTap === tap) sendingTap = null;
+  if (tap.seq > (okTap.get(tap.pollId) || 0)) {
+    okTap.set(tap.pollId, tap.seq);
+    ls.set("ed_bound", tap.who.slug);   // lock this device to this person
+    keepReceipt(tap.pollId, tap.who.slug, tap.choice, tap.picks, count);
+    if (tap.picks) picking = { pollId: tap.pollId, picks: new Set(tap.picks) };
+  }
+  // What the own-ballot listener held is older than this vote, and what it
+  // heard while the vote was on its way was not used. The next snapshot says
+  // what the server holds now.
+  if (own && own.pollId === tap.pollId) own.ballot = undefined;
+  if (tap.seq !== tapSeq) return;   // a newer tap speaks for itself
+  if (voteMsg && voteMsg.pollId === tap.pollId) voteMsg = null;
+  toast(recordedWords(tap));
+}
+function say(tap, kind, text) {
+  if (tap.seq !== tapSeq) return;   // only the newest tap speaks
+  voteMsg = { pollId: tap.pollId, number: tap.number, kind, text, at: Date.now() };
+  toast(msgText(voteMsg, openMotion()));
+}
+// The send failed (it wrote nothing).
+async function notRecorded(tap, e) {
+  if (e && e.code === "superseded") return;   // a newer tap replaced it
+  console.warn(e);
+  if (sendingTap === tap) sendingTap = null;
+  if (isLimit(e)) { say(tap, "limit", LIMIT_MSG); return; }
+  if (classify(e) !== "refused") { say(tap, "offline", "No connection. Your vote was not sent. Try again."); return; }
+  const r = receipts()[tap.pollId];
+  const earlier = r && r.slug === tap.who.slug;
+  const late = () => { if (!earlier && latestTap.get(tap.pollId) === tap.seq) keepAttempt(tap.pollId, tap.who.slug, "late"); };
+  const still = openMotion();
+  if (!still || still.id !== tap.pollId) { late(); say(tap, "late", "Voting on this motion has closed."); return; }
+  // The close may have reached the server before this phone's board: ask once.
+  // A refused vote writes nothing, so a vote sent earlier still stands.
+  if (await closedNow(tap.pollId)) {
+    late();
+    say(tap, "late", "Voting closed before your vote arrived. It was not counted." + (earlier ? " Your earlier vote stands." : ""));
+  } else say(tap, "refused", "Your vote could not be recorded. Please tell leadership.");
+}
+// No answer in 15 seconds. The vote may still have landed: read this name's
+// ballot once; if it says what was sent, it counts as recorded. Otherwise the
+// send keeps trying (Firebase does), so the phone never says "not sent" here:
+// if it lands later, it counts like any vote.
+async function notHeard(tap, sent) {
+  const latest = () => latestTap.get(tap.pollId) === tap.seq;
+  if (!latest()) { sent.then((count) => { recorded(tap, count); render(); }, (e) => { notRecorded(tap, e).then(render); }); return; }
+  const anyway = await recordedAnyway(tap);
+  if (anyway === true) { sent.then(() => {}, () => {}); return; }
+  if (sendingTap === tap) sendingTap = null;
+  if (anyway === "closed") {
+    // Voting closed before the phone could check, and only Admin can read a
+    // closed motion's ballots: a ballot may be stored under the name.
+    keepAttempt(tap.pollId, tap.who.slug, "unknown");
+    ls.set("ed_bound", tap.who.slug);
+    say(tap, "unknown", "Voting closed before this phone heard back. Your vote may have been counted. Ask leadership to check under your name.");
+    // A refusal now proves nothing (the vote may have landed first); only a success adds.
+    sent.then((count) => { recorded(tap, count); render(); }, (e) => { console.warn(e); });
+    return;
+  }
+  say(tap, "notyet", "Not confirmed yet: this phone has not heard back. It keeps trying while this page is open. If this stays, tap your choice again.");
+  sent.then((count) => { recorded(tap, count); render(); }, (e) => { notRecorded(tap, e).then(render); });
 }
 // true: recorded. "closed": the read was refused, which for a ballot means the
 // motion closed meanwhile (closed ballots are Admin only), so nobody here can
 // tell whether the vote landed first. false: not recorded, or no answer.
-async function recordedAnyway(open, choice, picks) {
+async function recordedAnyway(tap) {
   try {
-    const v = await withTimeout(getOwnBallot(open.id, me.slug), 10000);
-    const same = v && v.choice === choice && JSON.stringify(v.picks || []) === JSON.stringify(picks || [])
+    const v = await withTimeout(getOwnBallot(tap.pollId, tap.who.slug), 10000);
+    const same = v && v.choice === tap.choice && JSON.stringify(v.picks || []) === JSON.stringify(tap.picks || [])
       && (v.sessionIds || []).includes(sessionId);
     if (!same) return false;
-    ls.set("ed_bound", me.slug);
-    keepReceipt(open.id, me.slug, choice, picks, v.submissionCount);
-    if (picks) picking = { pollId: open.id, picks: new Set(picks) };
-    toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));
+    recorded(tap, v.submissionCount);
     return true;
   } catch (err) { console.warn(err); return classify(err) === "refused" ? "closed" : false; }
 }
