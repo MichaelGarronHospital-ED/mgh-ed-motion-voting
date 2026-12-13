@@ -10,7 +10,7 @@ import {
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal,
+  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy,
 } from "./db.js?v=voting-20";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
@@ -523,6 +523,8 @@ R.saveFlow = saveFlow;
 async function actionFailed(e, refusedText) {
   console.warn(e);
   if (isLimit(e)) { toast(LIMIT_MSG); return; }
+  // The database gave up under the room's votes (voting-21): not the Wi-Fi.
+  if (isBusy(e)) { toast("Not saved: the database is busy with the room's votes. Try again in a few seconds."); return; }
   const kind = classify(e);
   if (kind === "refused") toast((await rulesNeedUpdate()) ? DB_UPDATE_MSG : refusedText);
   else toast("Not saved: no connection. Try again.");

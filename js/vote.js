@@ -16,7 +16,7 @@ import {
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
-  leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState,
+  leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState, isBusy,
 } from "./db.js?v=voting-20";
 import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-20";
@@ -55,7 +55,7 @@ let boardFromCache = false;     // the last board came from the phone's cache (n
 let boardSlow = false;          // no answer from the server within 15 s
 // A casting problem: { pollId, number, kind, text, at }. It belongs to its
 // motion: under that motion's ballot it says text; anywhere else it names the
-// motion (msgText). kind: "late", "unknown", "notyet", "offline", "refused", "limit".
+// motion (msgText). kind: "late", "unknown", "notyet", "offline", "busy", "refused", "limit".
 let voteMsg = null;
 let earlier = { state: "idle" };   // "Show earlier results"
 const stale = new Map();        // motion id -> { timer, state, result } for a late result
@@ -1109,6 +1109,8 @@ async function notRecorded(tap, e) {
   console.warn(e);
   if (sendingTap === tap) sendingTap = null;
   if (isLimit(e)) { say(tap, "limit", LIMIT_MSG); return; }
+  // The database gave up under the room's votes (voting-21): not the Wi-Fi.
+  if (isBusy(e)) { say(tap, "busy", "Not sent: many people are voting at once. Wait a few seconds and tap again."); return; }
   if (classify(e) !== "refused") { say(tap, "offline", "No connection. Your vote was not sent. Try again."); return; }
   const earlier = !!receiptFor(tap.pollId, tap.who.slug);
   const late = () => { if (!earlier && latestTap.get(tap.pollId) === tap.seq) keepAttempt(tap.pollId, tap.who.slug, "late"); };

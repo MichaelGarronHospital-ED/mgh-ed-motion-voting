@@ -207,7 +207,15 @@ export function classify(e) {
 // The database's free daily limit is used up (voting-21). classify() calls it
 // "other"; callers check this first, because it will not come back for hours.
 export const isLimit = (e) => /resource-exhausted/.test(String(e && e.code));
-export const LIMIT_MSG = "The voting database has reached its free daily limit (it resets at 3 am). Nothing was saved. Finish this vote on paper or by show of hands.";
+// The database gave up on a write because many others hit the same record at
+// once (voting-21): "aborted" or "failed-precondition" from Firebase after its
+// own retries. classify() calls it "other"; it is not "no connection", and
+// trying again in a few seconds works. An error this page made itself (with a
+// `why`, such as Close's "already closed") keeps its own meaning, and
+// "resource-exhausted" is the daily limit (isLimit), checked first.
+export const isBusy = (e) => !!e && !e.why
+  && /^(firestore\/)?(aborted|failed-precondition)$/.test(String(e.code || ""));
+export const LIMIT_MSG ="The voting database has reached its free daily limit (it resets at 3 am). Nothing was saved. Finish this vote on paper or by show of hands.";
 // "No connection" for a minute while the site itself answers (util.js siteAnswers).
 export const DB_SILENT_MSG = "The internet works but the voting database is not answering. If this lasts, its daily limit may be used up: tell the chair (the meeting finishes on paper).";
 // Reject with code "timeout" if p takes longer than ms.
@@ -877,8 +885,8 @@ export async function countOnce(pollId, pollData) {
 // nothing, checked before and after its read, and again on every retry, so it
 // can never land after a newer tap. Two of the phone's own sends that overlap
 // can also see the rules refuse the one whose read was overtaken: the newest
-// then tries once more, reading what is stored now. Without isLatest a vote
-// works as before.
+// then tries again, reading what is stored now. Without isLatest every send
+// counts as the newest.
 export async function castVote({ pollId, name, slug, group, weight, isWriteIn, choice, sessionId, picks }, opts = {}) {
   const isLatest = typeof opts.isLatest === "function" ? opts.isLatest : null;
   const superseded = () => Object.assign(new Error("A newer vote from this phone replaces this one."), { code: "superseded" });
@@ -911,12 +919,18 @@ export async function castVote({ pollId, name, slug, group, weight, isWriteIn, c
     tx.update(ref, u);
     return count;
   });
+  // A refusal can also come from another device changing this name's ballot
+  // at the same moment (voting-21): the rules check a change against the
+  // ballot as stored, so the slower writer's counts were out of date. Every
+  // caller now tries again from a fresh read, which rebuilds them: up to two
+  // more tries, enough for three devices on one name at once. A closed motion
+  // refuses every time, and that is thrown as before.
   for (let attempt = 1; ; attempt++) {
     try { return await once(); }
     catch (e) {
-      if (!isLatest || (e && e.code === "superseded")) throw e;
-      if (!isLatest()) throw superseded();
-      if (attempt >= 2 || classify(e) !== "refused") throw e;
+      if (e && e.code === "superseded") throw e;
+      if (isLatest && !isLatest()) throw superseded();
+      if (attempt >= 3 || classify(e) !== "refused") throw e;
     }
   }
 }
@@ -1446,21 +1460,31 @@ export async function whyCloseRefused(pollId, openedAtSeen) {
 // Remove one ballot. `voteCount` is the DISTINCT-voter counter that drives the
 // "voting started" edit lock and the purge confirmation, so it has to come back
 // down with the ballot, otherwise it only ever ratchets up and both of those
-// go wrong. Guarded at 0 so a double-removal can't drive it negative.
+// go wrong. Reading the ballot stops a double removal.
 // Ballots of a closed motion are locked (the rules refuse this).
 // Since voting-21 it writes a "remove-vote" change-log entry (whose vote, and
 // what it said) in the same transaction; the voter's phone sees the ballot go.
+// It reads only the ballot and takes the count down with increment(-1)
+// (voting-21): every phone's first vote adds one to the motion, so a removal
+// that read the motion lost the race to the room's votes on every try. The
+// floor at 0 comes from the motion as this console last heard it; a motion it
+// has not heard of yet is read in the transaction, as before.
 export async function clearVote(pollId, voteId, name) {
   const pRef = pollRef(pollId);
+  const known = knownPolls.find((p) => p.id === pollId);
   await runTx(async (tx) => {
     const snap = await tx.get(doc(db, "polls", pollId, "votes", voteId));
     if (!snap.exists()) return;                       // already gone
-    const poll = await tx.get(pRef);
-    const n = (poll.exists() && poll.data().voteCount) || 0;
+    let down = null;
+    if (known) down = (Number(known.voteCount) || 0) > 0 ? increment(-1) : 0;
+    else {
+      const poll = await tx.get(pRef);
+      if (poll.exists()) down = Math.max(0, ((poll.data().voteCount) || 0) - 1);
+    }
     const v = snap.data();
     const who = String(v.name || name || voteId).slice(0, 80);
     tx.delete(doc(db, "polls", pollId, "votes", voteId));
-    if (poll.exists()) tx.update(pRef, { voteCount: Math.max(0, n - 1) });
+    if (down !== null) tx.update(pRef, { voteCount: down });
     writeLog(tx, { action: "remove-vote", pollId, text: `Removed the vote of ${who}`, before: { name: who, choice: v.choice } });
   });
 }
