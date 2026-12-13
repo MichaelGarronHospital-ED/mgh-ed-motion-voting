@@ -337,7 +337,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   (`moveToMeeting` refuses too: a result belongs to the meeting it is voted in), and
   unless a voted motion after it on the agenda would change number (`count.js
   renumbers`: records and earlier results number from the agenda, so a voted motion keeps
-  the number the room voted under). **"Still open from an earlier
+  the number the room voted under). Up/Down refuses the same way (`movePoll`, `count.js
+  reorderRenumbers`, fix round 5): no voted motion moves, no draft moves past one, and no
+  draft holding a voted amendment moves. A re-vote or run-off copy goes right after the
+  original unless a motion voted after it would change number, then last (`revoteOrder`);
+  into another meeting, last (`agendaEnd`). **"Still open from an earlier
   day"** goes by when the meeting started, never by its date (`admin-state.js
   leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated
   yesterday but started today, or one running past midnight, is the live meeting. Opening

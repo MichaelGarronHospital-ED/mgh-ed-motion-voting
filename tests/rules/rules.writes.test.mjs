@@ -108,13 +108,16 @@ describe("motions (the real page code)", () => {
     assert.deepEqual([d1.text, d1.threshold], ["First draft, reworded", "twoThirds"]);
     assert.equal((await readRaw("config/live")).open.text, "Open motion, reworded");
   });
-  it("movePoll: a saved motion moves up the agenda and its number follows on the board", async () => {
+  it("movePoll: a draft moves up the agenda; a saved motion keeps the number it was voted under (fix round 5)", async () => {
     const { a } = await console_();
     assert.equal((await readRaw("config/live")).results.q1.number, "3");
-    assert.equal(await a.movePoll("q1", "up"), true);
-    assert.equal((await readRaw("polls/q1")).order, 1);
-    assert.equal((await readRaw("polls/d2")).order, 2);
-    assert.equal((await readRaw("config/live")).results.q1.number, "2");
+    await assert.rejects(a.movePoll("q1", "up"), (e) => e.why === "renumber" && e.poll.id === "q1");
+    assert.equal((await readRaw("polls/q1")).order, 2);
+    assert.equal(await a.movePoll("d2", "up"), true);
+    assert.equal((await readRaw("polls/d2")).order, 0);
+    assert.equal((await readRaw("polls/d1")).order, 1);
+    assert.equal((await readRaw("polls/q1")).order, 2);
+    assert.equal((await readRaw("config/live")).results.q1.number, "3");
   });
   it("trashPoll and restorePoll: the motion leaves the board and comes back, each with a log entry", async () => {
     const { a, refresh } = await console_();

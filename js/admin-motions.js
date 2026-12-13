@@ -368,7 +368,17 @@ export async function motionAction(act, id) {
   } else if (act === "up" || act === "down") {
     pendingFocus = [act, id];
     try { if (!(await movePoll(id, act))) { toast(act === "up" ? "Already first." : "Already last."); renderMotions(); } }
-    catch (e) { pendingFocus = null; R.actionFailed(e, "Not allowed: the database refused this change."); }
+    catch (e) {
+      if (e && e.why === "renumber") {
+        // A voted motion keeps the number the room voted it under (fix round 5).
+        const r = e.poll && nums[e.poll.id];
+        const w = r ? `${e.poll.amends ? "Amendment" : "Motion"} ${r.number}` : "A motion";
+        toast(`Not moved: ${w} was already voted. Moving this would change its number in the meeting's records.`);
+        renderMotions();
+        return;
+      }
+      pendingFocus = null; R.actionFailed(e, "Not allowed: the database refused this change.");
+    }
   } else if (act === "amend") {
     const r = nums[id];
     if (r && r.depth >= 2) { toast("Vote on this amendment first."); return; }

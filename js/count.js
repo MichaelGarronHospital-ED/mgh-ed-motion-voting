@@ -422,6 +422,15 @@ export function renumbers(polls, ids) {
   });
   return out;
 }
+// The voted motions (open or closed) of one meeting whose agenda number would
+// change if `changes` ({ id: { order } }) were saved (fix round 5): Up/Down
+// never moves a voted motion, nor a draft past one, nor a draft that holds a
+// voted amendment, so every voted motion keeps the number the room voted under.
+export function reorderRenumbers(polls, changes) {
+  const before = agendaNumbers(polls);
+  const after = agendaNumbers(polls.map((p) => (changes[p.id] ? { ...p, ...changes[p.id] } : p)));
+  return polls.filter((p) => !p.deleted && p.status && p.status !== "draft" && before[p.id] !== after[p.id]);
+}
 export function agendaNumbers(polls) {
   const out = {};
   agendaOrder(polls).forEach((r) => { out[r.poll.id] = r.number; });

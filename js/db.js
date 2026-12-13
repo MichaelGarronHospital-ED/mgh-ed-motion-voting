@@ -16,7 +16,7 @@ import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
 } from "./count.js?v=voting-20";
 import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-20";
-import { agendaOrder, agendaNumbers, draftsToMove, renumbers, agendaEnd, revoteOrder } from "./count.js?v=voting-20";
+import { agendaOrder, agendaNumbers, draftsToMove, renumbers, reorderRenumbers, agendaEnd, revoteOrder } from "./count.js?v=voting-20";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -518,13 +518,17 @@ export async function moveToMeeting(pollId, meetingId, opts = {}) {
 }
 // Move a motion up or down its agenda (amendments move with their motion).
 // Swaps places with its neighbour at the same level; renumbers that level if
-// two shared an order. Returns false at the top or bottom.
+// two shared an order. Returns false at the top or bottom. Refuses (why
+// "renumber", poll: the first voted motion hit) a move that would change the
+// number of a motion already voted: the records and the voters' earlier
+// results keep the number the room voted under (fix round 5).
 export async function movePoll(pollId, dir) {
   const p = knownPolls.find((x) => x.id === pollId);
   if (!p) return false;
   // Its level as agendaOrder numbers it: an amendment that came on without its
   // motion is a main motion here (fix round 4).
-  const rows = agendaOrder(knownPolls.filter((x) => x.meetingId === p.meetingId));
+  const here = knownPolls.filter((x) => x.meetingId === p.meetingId);
+  const rows = agendaOrder(here);
   const mine = rows.find((r) => r.poll.id === pollId);
   if (!mine) return false;
   const level = rows.filter((r) => r.parent === mine.parent).map((r) => r.poll);
@@ -535,6 +539,8 @@ export async function movePoll(pollId, dir) {
   [swapped[i], swapped[j]] = [swapped[j], swapped[i]];
   const changes = {};
   swapped.forEach((x, k) => { if ((Number(x.order) || 0) !== k || level[k].id !== x.id) changes[x.id] = { order: k }; });
+  const hit = reorderRenumbers(here, changes)[0];
+  if (hit) throw Object.assign(new Error("a voted motion would be renumbered"), { code: "failed-precondition", why: "renumber", poll: hit });
   await withBoard(async () => {
     const b = writeBatch(db);
     Object.entries(changes).forEach(([id, ch]) => b.update(pollRef(id), ch));

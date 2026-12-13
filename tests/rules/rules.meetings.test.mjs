@@ -206,6 +206,30 @@ describe("meetings", () => {
     await load(a);
     assert.equal(await a.movePoll("ee", "up"), true);
     assert.deepEqual(await agendaOf(a, "t"), { a1: "1", ee: "2", dd: "3" });
+    // Fix round 5: a second Move up would put the draft above the voted
+    // amendment, which the room voted on as motion 1. Refused, nothing written;
+    // so is Move down on the amendment itself.
+    await load(a);
+    await assert.rejects(a.movePoll("ee", "up"), (e) => e.why === "renumber" && e.poll.id === "a1");
+    await assert.rejects(a.movePoll("a1", "down"), (e) => e.why === "renumber" && e.poll.id === "a1");
+    assert.deepEqual(await agendaOf(a, "t"), { a1: "1", ee: "2", dd: "3" });
+    assert.equal((await readRaw("polls/a1")).order, 0);
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+  it("the real Up/Down (fix round 5): a draft never moves past a voted motion, nor one with a voted amendment", async () => {
+    const a = await app();
+    as(leader());
+    await seed("meetings/t", { title: "Today", date: "2026-11-21", status: "open", deleted: false });
+    await seed("polls/v1", voted("Voted motion", 0, "t", { createdAt: past(90000), number: "1" }));
+    await seed("polls/d2", draft("Draft two", 1, "t", { createdAt: past(80000) }));
+    await seed("polls/d3", draft("Draft three", 2, "t", { createdAt: past(70000) }));
+    await seed("polls/v3a", voted("Voted amendment of draft three", 0, "t", { amends: "d3", createdAt: past(60000), number: "3a" }));
+    await seed("polls/d4", draft("Draft four", 3, "t", { createdAt: past(50000) }));
+    await load(a);
+    await assert.rejects(a.movePoll("d2", "up"), (e) => e.why === "renumber" && e.poll.id === "v1");
+    await assert.rejects(a.movePoll("d2", "down"), (e) => e.why === "renumber" && e.poll.id === "v3a");
+    await assert.rejects(a.movePoll("d4", "up"), (e) => e.why === "renumber" && e.poll.id === "v3a");
+    assert.deepEqual(await agendaOf(a, "t"), { v1: "1", d2: "2", d3: "3", v3a: "3a", d4: "4" });
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
   it("the real re-vote (fix round 4): the copy goes after the original unless a voted motion would change number", async () => {

@@ -153,6 +153,26 @@ class TestCountingRules(Base):
                     c.revoteOrder(kids, kids[1], copyOf(kids[1])), c.revoteOrder(voted, voted[1], copyOf(voted[1]))];""")
         self.assertEqual(got, [2, 0.5, 2, 1.5])
 
+    def test_a_reorder_that_renumbers_a_voted_motion_is_found(self):
+        """Voting-21, fix round 5: Up/Down never changes the number of a
+        motion already voted (open or closed), nor of a voted amendment below
+        a moved draft. reorderRenumbers names the voted motions that would."""
+        got = self.unit("""
+            const P = (id, status, order, amends) => ({ id, status, order, meetingId: 't', ...(amends ? { amends } : {}) });
+            const polls = [P('c1', 'closed', 0), P('d2', 'draft', 1), P('d3', 'draft', 2), P('d3a', 'closed', 0, 'd3'),
+              P('d4', 'draft', 3), P('o5', 'open', 4)];
+            const ids = (list) => list.map((p) => p.id);
+            return {
+              pastVoted: ids(c.reorderRenumbers(polls, { d2: { order: 0 }, c1: { order: 1 } })),
+              votedBelow: ids(c.reorderRenumbers(polls, { d2: { order: 2 }, d3: { order: 1 } })),
+              open: ids(c.reorderRenumbers(polls, { d4: { order: 4 }, o5: { order: 3 } })),
+              draftsOnly: ids(c.reorderRenumbers([P('x', 'draft', 0), P('y', 'draft', 1)], { x: { order: 1 }, y: { order: 0 } })),
+              sameNumbers: ids(c.reorderRenumbers(polls, { c1: { order: -1 } })),
+              nothing: ids(c.reorderRenumbers(polls, {})),
+            };""")
+        self.assertEqual(got, {"pastVoted": ["c1"], "votedBelow": ["d3a"], "open": ["o5"],
+                               "draftsOnly": [], "sameNumbers": [], "nothing": []})
+
     def test_own_ballot_state(self):
         """What a phone says about its own ballot (voting-21): gone, changed
         elsewhere, also used by another phone, or as sent."""

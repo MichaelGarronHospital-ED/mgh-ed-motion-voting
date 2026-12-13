@@ -999,6 +999,32 @@ class TestAgenda(Console):
         self.assertLess(text.index("Amendment to Y"), text.index("Motion X"))
         self.assertEqual(self.agenda_numbers(pg), ["1", "1a", "2"])
 
+    def test_up_and_down_never_change_a_voted_motions_number(self):
+        """Fix round 5: motion 1 was voted. Moving the draft below it up, or
+        motion 1 down, would make it motion 2 in the meeting's records and the
+        voters' earlier results: refused, saying why, with nothing written.
+        Two drafts after it still swap."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_closed_saved(pg, "c1", NOW - 30000, meetingId="m1", ballots=3, order=0, text="Voted one")
+            seed_motion(pg, "d2", "Draft two", order=1)
+            seed_motion(pg, "d3", "Draft three", order=2)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="up"][data-id="d2"]')
+        pg.wait_for_selector("text=Not moved: Motion 1 was already voted.")
+        self.assertEqual([h.get(pg, f"polls/{i}")["order"] for i in ("c1", "d2", "d3")], [0, 1, 2])
+        pg.click('#motion-list button[data-act="down"][data-id="c1"]')
+        pg.wait_for_timeout(300)
+        self.assertEqual([h.get(pg, f"polls/{i}")["order"] for i in ("c1", "d2", "d3")], [0, 1, 2])
+        why = pg.evaluate("""async () => { const d = await import('./js/db.js?v=' + window.__V);
+            try { await d.movePoll('d2', 'up'); return 'moved'; } catch (e) { return [e.why, e.poll && e.poll.id]; } }""")
+        self.assertEqual(why, ["renumber", "c1"])
+        self.assertEqual(self.agenda_numbers(pg), ["1", "2", "3"])
+        pg.click('#motion-list button[data-act="up"][data-id="d3"]')
+        pg.wait_for_function("() => window.__store.get('polls/d3').order === 1")
+        self.assertEqual(h.get(pg, "polls/c1")["order"], 0)
+
     def test_move_keeps_keyboard_focus(self):
         def seed(pg):
             seed_meeting(pg)
