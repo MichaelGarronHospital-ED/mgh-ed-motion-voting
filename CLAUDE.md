@@ -6,10 +6,16 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 ## This repo
 
 - **Lives in the `MichaelGarronHospital-ED` org as `mgh-ed-motion-voting`**, served by GitHub
-  Pages from `main` (root folder, no build step) at
-  `https://michaelgarronhospital-ed.github.io/mgh-ed-motion-voting/`. The repo name is part of
-  every shared link and QR code: renaming it breaks them all, because GitHub
-  does not redirect Pages sites.
+  Pages from `main` (root folder) at
+  `https://michaelgarronhospital-ed.github.io/mgh-ed-motion-voting/`. No build step: the
+  empty `.nojekyll` file (since voting-21) makes Pages copy the files as they are, so no
+  Markdown note becomes a web page and no `{%` in a note can stop a deploy. Keep it.
+- **Never rename the repo, the org or DrAlvinYang.** The org name and the repo name are
+  part of every shared link, QR code and saved password: renaming either breaks them all,
+  because GitHub does not redirect Pages sites, and it frees the old name for anyone, who
+  could then publish a copy of the voting page at the old address. The same holds for the
+  `DrAlvinYang` account until its redirect repo is retired (2027-06-30). If a rename is
+  ever forced, register the old name again at once as an empty placeholder org or account.
 - **Split out of the old `DrAlvinYang/ED-motion-voting` repo in Oct 2026.**
   That repo now holds only redirect pages pointing here. Its history was
   filtered to this tool, so paths in old commits and in `CHANGES.md` may still
@@ -52,9 +58,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Accounts:** repo owned by the `MichaelGarronHospital-ED` org (department login
   `MGH-ED-Admin`). Firebase project `ed-motion-voting-99b96` is owned by the Google
   account on MGHEmergencyDepartmentAdministration@tehn.ca (second Owner: dralvinyang@gmail.com,
-  until another ED person is added). Free Spark plan. Publish rules with
-  `npx firebase-tools deploy --only firestore:rules` (department login); live rules matched
-  the repo on 2026-10-14. No other services or keys.
+  until another ED person is added). Free Spark plan. Publish rules with the Firebase tool
+  pinned by `tests/rules/package-lock.json` (`cd tests/rules && npm install` first), from the
+  repo root: `./tests/rules/node_modules/.bin/firebase deploy --only firestore:rules`
+  (department login; `login` the same way). Never through `npx`: that runs whatever
+  version npm has newest that day with the department login, outside the lockfile and
+  Dependabot's 14-day wait. Live rules matched the repo on 2026-10-14. No other services
+  or keys.
 
 ## Files
 

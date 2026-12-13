@@ -21,7 +21,8 @@ rules_version = '2';
 //   • The voters' board (config/live), past results (config/history) and the
 //     other config documents: everyone signed in reads them; only leadership writes.
 //
-// Publish with:  npx firebase-tools deploy --only firestore:rules
+// Publish with:  ./tests/rules/node_modules/.bin/firebase deploy --only firestore:rules
+//                (from the repo root: the copy pinned by tests/rules' lockfile)
 // Test first:    cd tests/rules && npm install && npm test   (Firestore emulator)
 // If a publish goes wrong, roll back by republishing the previous version:
 // Firebase console > Firestore > Rules shows the history of published rules,
