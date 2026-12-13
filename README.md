@@ -23,7 +23,8 @@ their saved results).
 | Owner | Alvin Yang |
 | Firebase project | `ed-motion-voting-99b96` (config in [`js/config.js`](js/config.js), public by design) |
 
-- **Deploys:** GitHub Pages, from `main`, root folder, no build step. A push to
+- **Deploys:** GitHub Pages, from `main`, root folder, no build step (the empty
+  `.nojekyll` file tells Pages to copy the files as they are; keep it). A push to
   `main` is live about a minute later.
 - **Passwords (since Oct 14 2026):** the ED tools' shared **ED password** (voters, once per
   device) and **Admin password** (the Admin console). Nothing about either is in
@@ -70,8 +71,11 @@ About a minute later:
    - Admin console: `.../mgh-ed-motion-voting/admin-9f4k2x7q.html`
 
 [`voter-qr.png`](voter-qr.png) encodes that voter URL. QR codes printed before
-the move point at the old address, which redirects here. Renaming this repo
-changes the URL and breaks the QR code, so don't, unless you leave a redirect.
+the move point at the old address, which redirects here. Never rename the repo, the org
+or DrAlvinYang (until its redirect repo is retired on 2027-06-30): the name is part of the
+address in every QR code, link and saved password, GitHub Pages does not redirect, and a
+renamed org or account frees its old name for anyone to claim. If a rename is ever
+forced, register the old name again at once as an empty placeholder org or account.
 
 ### 4. Test (30 seconds)
 **This uses the live database that real meetings use.** For most checks, run the
@@ -201,9 +205,14 @@ the page first (`git revert -m 1 <merge>`), then its rules.
 (`ed-motion-voting-99b96`) and at `firestore.rules`, so the console paste can be replaced by:
 
 ```bash
-npx firebase-tools login                    # once, as the department Google account
-npx firebase-tools deploy --only firestore:rules
+cd tests/rules && npm install && cd ../..   # the Firebase tool the lockfile pins
+./tests/rules/node_modules/.bin/firebase login     # once, as the department Google account
+./tests/rules/node_modules/.bin/firebase deploy --only firestore:rules
 ```
+
+Run them from the repo root (where `firebase.json` is). Use this pinned copy, never
+`npx`: `npx` runs whatever version npm has newest that day with the department login,
+while the lockfile's version has passed Dependabot's 14-day wait and the tests.
 
 `--only firestore:rules` publishes the rules and nothing else. Never publish during a
 live meeting. Run `cd tests/rules && npm install && npm test` first (Firestore emulator).
