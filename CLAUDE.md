@@ -44,6 +44,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   run one after another. `app-loader.mjs` lets them run the REAL page code (`js/db.js`)
   against the emulator, with Firebase swapped for the npm SDK (never the live project).
   `rules.listeners` checks every source each page reads is readable under these rules.
+  `rules.writes` runs every console write (run-off, Edit details, Up/Down, Trash, Remove
+  ballot, paste agenda, physicians, meeting details, projector, healBoard, ...) through the
+  real `db.js` as Admin; its guard fails when an exported `db.js` function that writes is
+  called in no `tests/rules` file, so a new write needs a test there. The browser tests'
+  stub checks no write rules (it does refuse `undefined` values, as the real SDK does).
   `rules.frozen` breaks one thing at a time on saved, re-opened and re-voted motions, ballots
   and results: every refused write there has a twin without the bad part that must pass, so
   dropping any one check from `firestore.rules` fails a test. Keep that pattern for new

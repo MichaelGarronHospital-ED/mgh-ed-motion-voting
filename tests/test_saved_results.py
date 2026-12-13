@@ -345,6 +345,25 @@ class TestReopen(Base):
         self.assertEqual(log["before"]["lockedGroups"][h.slugify(h.GROUP1[0])], "1")
 
 
+class TestBallotsLoading(Base):
+    def test_who_voted_waits_for_ballots(self):
+        """Until the motion's ballots arrive, Who voted says so: never an
+        empty list that reads as 'nobody voted'."""
+        pg = self.admin()
+        pg.evaluate("window.__store.stall('polls/p1/votes')")
+        seed_open(pg, ballots=h.GROUP1[:3])
+        pg.wait_for_timeout(300)
+        h.tab(pg, "results")
+        pg.wait_for_function("() => document.querySelector('#voters-note').textContent === 'Loading ballots…'")
+        pg.wait_for_timeout(200)
+        self.assertEqual(pg.inner_text("#voters-note"), "Loading ballots…")
+        self.assertEqual(pg.locator("#voters-table td.who").count(), 0)
+        self.assertNotIn("No votes yet", pg.inner_text("#voters-table"))
+        pg.evaluate("window.__store.release('polls/p1/votes')")
+        pg.wait_for_function("() => document.querySelectorAll('#voters-table td.who').length === 3")
+        self.assertNotIn("Loading", pg.inner_text("#voters-card"))
+
+
 class TestFailurePaths(Base):
     allowed_errors = ("permission-denied", "unavailable")
 
