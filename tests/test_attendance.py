@@ -5,7 +5,9 @@ open; it never blocks voting. The Admin console shows attendance, can add or rem
 someone, and shows "Remote" and each ballot's receipt code. The phone keeps its
 receipt and can check what is recorded under its name.
 """
+import io
 import unittest
+import zipfile
 
 import harness as h
 from base import Base
@@ -188,6 +190,71 @@ class TestCheckIn(Base):
         pg.click("#ci-change")
         pg.click('button[data-ci="remote"]')
         pg.wait_for_function(f"() => window.__store.get('meetings/m1/attendance/{h.slugify(h.GROUP1[0])}').mode === 'remote'")
+
+    # ---- voting-21: a shared phone (F75, F157) ----
+    def test_shared_phone_keeps_each_names_receipt_and_check_in(self):
+        """F75: on a shared phone the second person's receipt and check-in
+        replaced the first person's."""
+        pg = self.setup_voter()
+        a, b = h.GROUP1[0], h.GROUP1[1]
+        pg.click('button[data-ci="room"]')
+        pg.wait_for_selector("text=Checked in: in the room.")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+        code_a = pg.inner_text(".receipt-line .receipt-code")
+        pg.evaluate("window.confirm = () => true")
+        pg.click("#switch-voter")
+        h.pick_voter(pg, b)
+        pg.wait_for_selector(".checkin-card")                     # B has not checked in
+        pg.click('button[data-ci="remote"]')
+        pg.wait_for_selector("text=Checked in: remote.")
+        pg.click('button[data-c="against"]')
+        pg.wait_for_selector(".receipt-line")
+        self.assertNotEqual(pg.inner_text(".receipt-line .receipt-code"), code_a)
+        pg.click("#switch-voter")
+        h.pick_voter(pg, a)
+        pg.wait_for_selector('button[data-c="favour"][aria-pressed="true"]')
+        self.assertIn("You voted In favour", pg.inner_text("#app"))
+        self.assertEqual(pg.inner_text(".receipt-line .receipt-code"), code_a)
+        self.assertIn("Checked in: in the room.", pg.inner_text("#app"))
+        self.assertIsNone(pg.query_selector(".checkin-card"))
+        # After close, A's result card still has her receipt.
+        p = h.get(pg, "polls/p1")
+        h.seed(pg, "polls/p1", {**p, "status": "closed", "closedAt": h.ts(NOW), "result": {"v": 1, "kind": "motion", "outcome": "noq",
+            "weight": {"favour": 1, "against": 1, "abstain": 0}, "count": {"favour": 1, "against": 1, "abstain": 0}, "totalVotes": 2,
+            "quorumCount": 2, "quorumNeeded": 24, "eligible": 48, "rule": p["rule"], "savedAt": h.ts(NOW)}})
+        board(pg)
+        pg.click('[data-vtab="results"]')
+        pg.wait_for_selector(".receipt-box")
+        self.assertIn(code_a, pg.inner_text(".receipt-box"))
+
+    def test_not_you_after_check_in_warns(self):
+        """F157: a check-in under a mis-tapped name stays; Not you? says so and
+        tells the voter to tell the chair. Cancel keeps the name."""
+        pg = self.setup_voter()
+        a = h.GROUP1[0]
+        pg.click('button[data-ci="room"]')
+        pg.wait_for_selector("text=Checked in: in the room.")
+        said = []
+        pg.once("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        pg.click("#change-name")
+        pg.wait_for_timeout(100)
+        self.assertEqual(len(said), 1)
+        self.assertIn(f"You checked in as {a}.", said[0])
+        self.assertIn("That check-in stays. Tell the chair", said[0])
+        self.assertIn(f"Voting as {a}", pg.inner_text("#app"))   # Cancel keeps the name
+        pg.once("dialog", lambda d: d.accept())
+        pg.click("#change-name")
+        pg.wait_for_selector("#search")
+        self.assertEqual(h.get(pg, f"meetings/m1/attendance/{h.slugify(a)}")["mode"], "room")
+
+    def test_not_you_without_a_check_in_asks_nothing(self):
+        pg = self.setup_voter()
+        said = []
+        pg.on("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        pg.click("#change-name")
+        pg.wait_for_selector("#search")
+        self.assertEqual(said, [])
 
     def test_skip_hides_the_card(self):
         pg = self.setup_voter()
@@ -450,6 +517,34 @@ class TestLeadershipAttendance(Base):
         # No Receipt column: the code is the vote's hover text.
         self.assertNotIn("Receipt", pg.inner_text("#voters-table thead"))
         self.assertTrue(pg.get_attribute("#voters-table td.choice", "title").startswith("Receipt code: "))
+
+    def test_console_flags_two_check_ins_from_one_phone(self):
+        """F157: two names checked in from one phone (and a vote under a third
+        from it) are marked "same phone as" on the Attendance card and in the
+        meeting's Excel file."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_open(pg, ballots=[], meetingId="m1")
+            h.seed(pg, "meetings/m1/attendance/pat-example", {"name": "Pat Example", "slug": "pat-example", "mode": "room", "sessionId": "phone-1", "at": h.ts(NOW)})
+            h.seed(pg, "meetings/m1/attendance/sam-sample", {"name": "Sam Sample", "slug": "sam-sample", "mode": "room", "sessionId": "phone-1", "at": h.ts(NOW)})
+            h.seed(pg, "meetings/m1/attendance/lee-alone", {"name": "Lee Alone", "slug": "lee-alone", "mode": "remote", "sessionId": "phone-2", "at": h.ts(NOW)})
+            h.seed(pg, "polls/p1/votes/kim-third", {"name": "Kim Third", "slug": "kim-third", "choice": "favour", "group": "1", "weight": 1,
+                                                  "flagged": False, "submissionCount": 1, "sessionIds": ["phone-2"]})
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        pg.wait_for_selector("#attendance-card :text('same phone as Sam Sample')")
+        card = pg.inner_text("#attendance-card")
+        self.assertIn("same phone as Pat Example (check-in)", card)
+        self.assertIn("same phone as Kim Third (motion 1)", card)
+        h.tab(pg, "results")
+        with pg.expect_download() as dl:
+            pg.click("#meeting-export")
+        rows = h.sheet_rows(zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes())), 4)   # Attendance
+        col = rows[0].index("Same phone as")
+        by_name = {r[0]: r for r in rows[1:]}
+        self.assertEqual(by_name["Pat Example"][col], "Sam Sample (check-in)")
+        self.assertEqual(by_name["Sam Sample"][col], "Pat Example (check-in)")
+        self.assertEqual(by_name["Lee Alone"][col], "Kim Third (motion 1)")
 
     def test_check_in_setting_and_meeting_switch(self):
         pg = self.console(lambda pg: seed_meeting(pg))

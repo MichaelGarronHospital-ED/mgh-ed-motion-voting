@@ -8,7 +8,11 @@ Firestore (see harness.py). Run with:
 Every group maps to a promise the tool makes to a real person in a meeting.
 Tests marked REGRESSION pin a bug that was found and fixed; see CHANGES.md.
 """
+import io
+import json
+import re
 import unittest
+import zipfile
 
 from playwright.sync_api import sync_playwright
 
@@ -205,6 +209,7 @@ class TestCastingAVote(Base):
         pg.click("#writein-btn")
         pg.fill("#writein", "Brand New Locum")
         pg.click("#writein-confirm")
+        pg.click("#name-yes")
         pg.wait_for_selector('button[data-c="favour"]')
         pg.click('button[data-c="favour"]')
         pg.wait_for_timeout(200)
@@ -231,6 +236,177 @@ class TestCastingAVote(Base):
         pg.wait_for_timeout(200)
         self.assertIn("No motion open", pg.inner_text("#app"))
         self.assertEqual(pg.locator('button[data-c="favour"]').count(), 0)
+
+    # ---- voting-21: one name per phone, and Switch voter (F4, F73, F307, F440) ----
+    def voter_name(self, pg=None):
+        pg = pg or self.page
+        v = pg.evaluate("localStorage.getItem('ed_voter')")
+        return json.loads(v)["slug"] if v else None
+
+    def test_name_pick_asks_before_it_is_used(self):
+        """F4: a tap on the name next to yours set it at once. It now asks
+        "Vote as <Name>?" first; only Yes sets the name (keyboard too)."""
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        name = h.GROUP1[1]
+        li = f'#namelist li[data-slug="{h.slugify(name)}"]'
+        pg.fill("#search", name.split()[0])
+        pg.click(li)
+        pg.wait_for_selector("#name-yes")
+        self.assertIsNone(self.voter_name())
+        self.assertIn(f"Vote as {name}?", pg.inner_text("#app"))
+        self.assertEqual(pg.locator('button[data-c="favour"]').count(), 0)
+        pg.click("#name-back")                                  # Pick again: back to the list
+        pg.wait_for_selector("#name-yes", state="detached")
+        self.assertIsNone(self.voter_name())
+        self.assertNotIn("Vote as", pg.inner_text("#app"))
+        pg.focus(li)                                            # Space asks too, and does not answer
+        pg.keyboard.press(" ")
+        pg.wait_for_selector("#name-yes")
+        pg.wait_for_timeout(100)
+        self.assertIsNone(self.voter_name())
+        pg.click("#name-back")
+        pg.focus(li)                                            # the keyboard works the same
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector("#name-yes")
+        self.assertEqual(pg.evaluate("document.activeElement.id"), "name-yes")
+        self.assertIsNone(self.voter_name())
+        pg.keyboard.press("Enter")
+        pg.wait_for_selector('button[data-c="favour"]')
+        self.assertEqual(self.voter_name(), h.slugify(name))
+
+    def test_a_write_in_name_is_confirmed_too(self):
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        pg.click("#writein-btn")
+        pg.fill("#writein", "Brand New Locum")
+        pg.click("#writein-confirm")
+        pg.wait_for_selector("#name-yes")
+        self.assertIn("Vote as Brand New Locum?", pg.inner_text("#app"))
+        self.assertIsNone(self.voter_name())
+        pg.click("#name-yes")
+        pg.wait_for_selector('button[data-c="favour"]')
+        self.assertEqual(self.voter_name(), "brand-new-locum")
+
+    def test_switch_voter_says_the_old_vote_stays(self):
+        """F4: Switch voter said the old vote "stays recorded until a new one is
+        cast", as if it would be replaced. It stays counted: tell the chair."""
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        name = h.GROUP1[1]
+        h.pick_voter(pg, name)
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("#switch-voter")
+        said = []
+        pg.once("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        pg.click("#switch-voter")
+        pg.wait_for_timeout(100)
+        self.assertEqual(len(said), 1)
+        self.assertIn(f"The vote already cast under {name} stays counted.", said[0])
+        self.assertIn("tell the chair", said[0])
+        self.assertNotIn("until a new one is cast", said[0])
+        self.assertEqual(self.voter_name(), h.slugify(name))     # Cancel changes nothing
+        self.assertEqual(pg.evaluate("localStorage.getItem('ed_bound')"), h.slugify(name))
+
+    def test_name_cannot_change_while_a_vote_is_sending(self):
+        """F73: Not you? while a vote was on its way put the vote under one name
+        and the phone's lock and receipt under another (or none)."""
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        x, y = h.GROUP1[1], h.GROUP1[2]
+        h.pick_voter(pg, x)
+        pg.evaluate("window.__store.stall('polls/p1/votes')")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".sending-line")
+        pg.click("#change-name")
+        pg.wait_for_selector("text=Wait a moment: your vote is still sending.")
+        self.assertIn(f"Voting as {x}", pg.inner_text("#app"))
+        self.assertEqual(self.voter_name(), h.slugify(x))
+        self.assertIsNone(pg.query_selector("#search"))
+        pg.evaluate("window.__store.release('polls/p1/votes')")
+        pg.wait_for_selector(".receipt-line")
+        self.assertEqual(h.get(pg, f"polls/p1/votes/{h.slugify(x)}")["choice"], "favour")
+        self.assertIsNone(h.get(pg, f"polls/p1/votes/{h.slugify(y)}"))
+        self.assertEqual(pg.evaluate("localStorage.getItem('ed_bound')"), h.slugify(x))
+        rc = json.loads(pg.evaluate("localStorage.getItem('ed_receipts')"))["p1"]
+        self.assertEqual(rc["slug"], h.slugify(x))
+        self.assertNotIn("not sent", pg.inner_text("#app").lower())
+
+    def test_switch_voter_back_to_same_name_keeps_the_vote(self):
+        """F307: Switch voter, then the same name again, hid the vote just cast
+        and unlocked the phone."""
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        x = h.GROUP1[1]
+        h.pick_voter(pg, x)
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+        code = pg.inner_text(".receipt-line .receipt-code")
+        pg.evaluate("window.confirm = () => true")
+        pg.click("#switch-voter")
+        pg.wait_for_selector("#search")
+        h.pick_voter(pg, x)
+        pg.wait_for_selector('button[data-c="favour"][aria-pressed="true"]')
+        self.assertIn("You voted In favour", pg.inner_text("#app"))
+        self.assertEqual(pg.inner_text(".receipt-line .receipt-code"), code)
+        self.assertIsNotNone(pg.query_selector("#switch-voter"))
+        self.assertIsNone(pg.query_selector("#change-name"))
+        self.assertEqual(pg.evaluate("localStorage.getItem('ed_bound')"), h.slugify(x))
+
+    def test_older_tab_follows_the_phones_current_name(self):
+        """F440: a second tab changed the name and voted; the older tab still
+        said "Voting as" the old name, and a tap there voted under it."""
+        ctx = self.browser.new_context()
+        try:
+            pa, pb = ctx.new_page(), ctx.new_page()
+            h.wire(pa, self.errors)
+            h.wire(pb, self.errors)
+            x, y = h.GROUP1[1], h.GROUP1[2]
+            h.open_voter(pa, self.base)
+            h.seed_poll(pa)
+            h.build_board(pa)
+            h.pick_voter(pa, x)
+            pa.wait_for_selector('button[data-c="favour"]')
+            h.open_voter(pb, self.base)
+            h.seed_poll(pb)
+            h.build_board(pb)
+            pb.wait_for_selector("#change-name")                 # the phone's name: x
+            pb.click("#change-name")
+            h.pick_voter(pb, y)
+            pb.click('button[data-c="favour"]')
+            pb.wait_for_selector(".receipt-line")
+            pa.wait_for_function("n => document.querySelector('#app').innerText.includes('Voting as ' + n)", arg=y)
+            pa.click('button[data-c="against"]')
+            pa.wait_for_timeout(300)
+            self.assertIsNone(h.get(pa, f"polls/p1/votes/{h.slugify(x)}"))
+            self.assertEqual(pa.evaluate("localStorage.getItem('ed_bound')"), h.slugify(y))
+            rc = json.loads(pa.evaluate("localStorage.getItem('ed_receipts')"))["p1"]
+            self.assertEqual(rc["slug"], h.slugify(y))
+        finally:
+            ctx.close()
+
+    def test_a_tab_that_missed_the_name_change_sends_nothing(self):
+        """F440: a tab that slept through the change (no storage event) checks
+        the phone's name before sending, and sends nothing if it moved."""
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        x, y = h.GROUP1[1], h.GROUP1[2]
+        h.pick_voter(pg, x)
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate("""(n) => localStorage.setItem('ed_voter', JSON.stringify(
+            { name: n, slug: n.toLowerCase().replace(/[^a-z0-9]+/g, '-'), group: '1', weight: 1, isWriteIn: false }))""", y)
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(f"text=This phone is now voting as {y}. Check the name, then vote again.")
+        pg.wait_for_timeout(200)
+        self.assertEqual(h.writes(pg, "polls/p1/votes"), 0)
+        self.assertIn(f"Voting as {y}", pg.inner_text("#app"))
+        self.assertIsNone(pg.evaluate("localStorage.getItem('ed_bound')"))
 
 
 class TestResultsAreNeverWrong(Base):
@@ -1207,7 +1383,129 @@ class TestVoterReview(Base):
         pg.wait_for_timeout(250)
         h.tab(pg, "results")   # Who voted is on the Results tab
         pg.wait_for_timeout(250)
-        self.assertIn("Shared device", pg.inner_text("#voters-table"))
+        table = pg.inner_text("#voters-table")
+        self.assertIn(f"Same phone as {b} (this motion)", table)
+        self.assertIn(f"Same phone as {a} (this motion)", table)
+        self.assertIn("2 to review", pg.inner_text("#voters-note"))
+
+    # ---- voting-21: one phone, two names, across the meeting (F248, F416) ----
+    def test_shared_devices_unit(self):
+        """count.js sharedDevices: every other name that used one of the same
+        device ids, with where (a pure function)."""
+        pg = self.voter()
+        out = pg.evaluate("""async () => {
+            const c = await import('./js/count.js?v=' + window.__V);
+            const m = c.sharedDevices([
+              { slug: 'pat-example', name: 'Pat Example', sessionIds: ['d1'], where: 'motion 1' },
+              { slug: 'sam-sample', name: 'Sam Sample', sessionIds: ['d2', 'd1'], where: 'motion 2' },
+              { slug: 'sam-sample', name: 'Sam Sample', sessionIds: ['d1'], where: 'check-in' },
+              { slug: 'pat-example', name: 'Pat Example', sessionIds: ['d1'], where: 'check-in' },
+              { slug: 'lee-alone', name: 'Lee Alone', sessionIds: ['d3'], where: 'motion 1' },
+              { slug: 'no-device', name: 'No Device', where: 'check-in' },
+              { slug: '__proto__', name: 'Odd', sessionIds: ['__proto__'], where: 'motion 1' },
+            ]);
+            return { keys: [...m.keys()].sort(), pat: m.get('pat-example'), sam: m.get('sam-sample'),
+                     words: c.sharedDeviceWords(m.get('pat-example')), none: c.sharedDeviceWords(undefined) };
+        }""")
+        self.assertEqual(out["keys"], ["pat-example", "sam-sample"])
+        self.assertEqual(out["pat"], [{"slug": "sam-sample", "name": "Sam Sample", "where": ["motion 2", "check-in"]}])
+        self.assertEqual(out["sam"], [{"slug": "pat-example", "name": "Pat Example", "where": ["motion 1", "check-in"]}])
+        self.assertEqual(out["words"], "Sam Sample (motion 2, check-in)")
+        self.assertEqual(out["none"], "")
+
+    def cross_motion_console(self):
+        from test_meetings import seed_meeting
+        from test_saved_results import seed_open, NOW
+        from test_voter_board import seed_closed_saved
+        pg = self.page
+        h.load_admin(pg, self.base)
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+        seed_closed_saved(pg, "p1", NOW - 120000, text="First motion", meetingId="m1", order=0, voteCount=1)
+        seed_open(pg, "p2", text="Second motion", meetingId="m1", order=1, voteCount=1)
+        for pid, name in (("p1", "Pat Example"), ("p2", "Sam Sample")):
+            h.seed(pg, f"polls/{pid}/votes/{h.slugify(name)}", {"name": name, "slug": h.slugify(name), "choice": "favour",
+                   "group": "1", "weight": 1, "flagged": False, "submissionCount": 1, "sessionIds": ["phone-1"]})
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        return pg
+
+    def test_one_phone_two_names_on_different_motions_is_flagged(self):
+        """F248: Who voted compared devices within one motion only, so a phone
+        that voted as Pat on motion 1 and as Sam on motion 2 looked clean."""
+        pg = self.cross_motion_console()
+        h.tab(pg, "results")
+        pg.wait_for_selector("#voters-table :text('Same phone as Pat Example (motion 1)')")
+        self.assertIn("1 to review", pg.inner_text("#voters-note"))
+        with pg.expect_download() as dl:
+            pg.click("#meeting-export")
+        z = zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes()))
+        rows = h.sheet_rows(z, 3)                                    # Ballots
+        self.assertIn("Same phone as", rows[0])
+        col = rows[0].index("Same phone as")
+        by_name = {r[2]: r for r in rows[1:]}
+        self.assertEqual(by_name["Sam Sample"][col], "Pat Example (motion 1)")
+        self.assertEqual(by_name["Pat Example"][col], "Sam Sample (motion 2)")
+
+    def test_switch_voter_keeps_the_device_id_and_is_flagged(self):
+        """F416: Switch voter keeps the phone's device id, so the console can
+        see one phone used for two names. A locked phone offers Switch voter,
+        never Not you?."""
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        a, b = h.GROUP1[1], h.GROUP1[2]
+        h.pick_voter(pg, a)
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("#switch-voter")
+        self.assertIsNone(pg.query_selector("#change-name"))
+        device = pg.evaluate("localStorage.getItem('ed_session_id')")
+        self.assertTrue(device)
+        pg.evaluate("window.confirm = () => true")
+        pg.click("#switch-voter")
+        pg.wait_for_selector("#search")
+        self.assertEqual(pg.evaluate("localStorage.getItem('ed_session_id')"), device)   # kept, also after a reload
+        h.pick_voter(pg, b)
+        pg.click('button[data-c="against"]')
+        pg.wait_for_selector(".receipt-line")
+        va = h.get(pg, f"polls/p1/votes/{h.slugify(a)}")
+        vb = h.get(pg, f"polls/p1/votes/{h.slugify(b)}")
+        self.assertEqual(va["sessionIds"], [device])
+        self.assertEqual(vb["sessionIds"], [device])
+        # The console, given these two ballots, marks both.
+        console = self.browser.new_page()
+        try:
+            h.wire(console, self.errors)
+            h.load_admin(console, self.base)
+            h.seed_poll(console, vote_count=2)
+            for v in (va, vb):
+                h.seed(console, f"polls/p1/votes/{v['slug']}", v)
+            h.unlock_admin(console)
+            console.wait_for_selector("#console:not(.hide)")
+            h.tab(console, "results")
+            console.wait_for_selector("#voters-table :text('Same phone as')")
+            table = console.inner_text("#voters-table")
+            self.assertIn(f"Same phone as {b}", table)
+            self.assertIn(f"Same phone as {a}", table)
+        finally:
+            console.close()
+
+    def test_not_you_before_voting_changes_the_name(self):
+        pg = self.voter()
+        h.seed_poll(pg)
+        h.build_board(pg)
+        a, b = h.GROUP1[1], h.GROUP1[2]
+        h.pick_voter(pg, a)
+        pg.click("#change-name")
+        pg.wait_for_selector("#search")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('ed_voter')"))
+        h.pick_voter(pg, b)
+        pg.wait_for_selector('button[data-c="favour"]')
+        self.assertIn(f"Voting as {b}", pg.inner_text("#app"))
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("#switch-voter")
+        self.assertIsNone(pg.query_selector("#change-name"))     # not reachable after a vote
+        self.assertIsNotNone(h.get(pg, f"polls/p1/votes/{h.slugify(b)}"))
+        self.assertIsNone(h.get(pg, f"polls/p1/votes/{h.slugify(a)}"))
 
 
 class TestBallotFieldsAreNotCode(Base):

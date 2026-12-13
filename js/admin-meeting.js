@@ -4,7 +4,7 @@
 // Trash. Also fills the "Records of this meeting" card on the Results tab.
 import {
   onScreen, setScreen, onAttendance, addAttendance, removeAttendance, rosterPerson, createMeeting, updateMeeting, startMeeting, endMeeting, setMeetingDeleted, purgeMeeting, currentMeetings,
-  resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp,
+  resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp, sharedDevices, sharedDeviceWords,
 } from "./db.js?v=voting-20";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
 import { slugify } from "./roster.js?v=voting-20";
@@ -244,9 +244,13 @@ function renderAttendance() {
   }
   const list = a.list.slice().sort((x, y) => x.name.localeCompare(y.name));
   const room = list.filter((x) => x.mode === "room").length, remote = list.filter((x) => x.mode === "remote").length;
+  // One phone, more than one name (voting-21): these check-ins and the ballots
+  // already loaded (Who voted reads the closed motions' ballots).
+  const shared = sharedDevices(R.meetingDeviceEntries ? R.meetingDeviceEntries(m.id) : []);
+  const same = (x) => (x.sessionId && shared.has(x.slug) ? `, same phone as ${escapeHtml(sharedDeviceWords(shared.get(x.slug)))}` : "");
   el.innerHTML = `${head}
     <p>${a.loaded && !list.length ? "No check-ins yet." : a.loaded ? `Checked in: <strong>${list.length}</strong>${list.length ? ` (${[room ? `in the room ${room}` : "", remote ? `remote ${remote}` : ""].filter(Boolean).join(", ")})` : ""}` : "Loading attendance..."}</p>
-    ${list.length ? `<ul class="removed-list">${list.map((x) => `<li><span>${escapeHtml(x.name)} <span class="ed-muted">${x.mode === "remote" ? "remote" : "in the room"}${x.by === "leadership" ? ", added in the Admin console" : ""}${x.note ? `: ${escapeHtml(x.note)}` : ""}</span></span>
+    ${list.length ? `<ul class="removed-list">${list.map((x) => `<li><span>${escapeHtml(x.name)} <span class="ed-muted">${x.mode === "remote" ? "remote" : "in the room"}${x.by === "leadership" ? ", added in the Admin console" : ""}${same(x)}${x.note ? `: ${escapeHtml(x.note)}` : ""}</span></span>
       ${iconBtn("x", `Remove ${x.name} from attendance`, `data-att-remove="${escapeHtml(x.slug)}" data-name="${escapeHtml(x.name)}"`, "btn-quiet")}</li>`).join("")}</ul>` : ""}
     ${addOpen ? `<form id="att-form" class="card-inset stack-sm">
       <label class="ed-label" for="att-name">Name<input class="ed-field" id="att-name" type="text" list="roster-names" autocomplete="off" /></label>
@@ -276,6 +280,8 @@ function renderAttendance() {
     catch (err) { R.actionFailed(err, "Not allowed: the database refused the change."); }
   }));
 }
+
+R.attendanceCard = renderAttendance;
 
 function renderMeetingTrash() {
   const el = $("meeting-trash");

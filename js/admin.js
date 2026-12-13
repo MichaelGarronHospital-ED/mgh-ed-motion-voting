@@ -215,7 +215,7 @@ function boot() {
     if (changed) {
       if (votesUnsub) { votesUnsub(); votesUnsub = null; }
       S.activeVotes = []; S.activeLoaded = false;
-      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); });
+      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); if (R.attendanceCard) R.attendanceCard(); });
     }
     R.motions();
     R.results();
