@@ -1,5 +1,5 @@
 {
- "from": "voting-19",
+ "from": "voting-20",
  "imports": {
   "admin-meeting.js": [
    "wireMeeting"
