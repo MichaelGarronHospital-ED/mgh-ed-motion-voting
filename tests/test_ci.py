@@ -56,6 +56,16 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("node stress.mjs --check", wf)
         self.assertIn("python -m unittest discover -s tests", wf)
 
+    def test_ci_knows_the_live_release_and_the_firebase_version_exists(self):
+        """test_versions.py compares with origin/main, which a CI checkout of a
+        branch does not have; and the tests stub Firebase whatever its version,
+        so CI asks gstatic that the version js/db.js names exists."""
+        browser = WORKFLOW.read_text().split("\n  browser:\n", 1)[1]
+        fetch = browser.index("origin +main:refs/remotes/origin/main")
+        self.assertLess(fetch, browser.index("python -m unittest discover -s tests"))
+        self.assertIn("curl -fsI", browser)
+        self.assertIn("js/db.js", browser)
+
 
 if __name__ == "__main__":
     unittest.main()

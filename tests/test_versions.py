@@ -184,6 +184,23 @@ class TestVersions(unittest.TestCase):
                 self.assertEqual(sorted(set(names) - set(have)), [], f"{mod} no longer exports these")
             b.close()
 
+    def test_the_tests_refuse_another_firebase_version(self):
+        """The stubs answer only the pinned version (tests/base.py, the same as
+        js/db.js), so a page asking for another one fails here too."""
+        from playwright.sync_api import sync_playwright
+        with h.serve() as base, sync_playwright() as p:
+            b = p.chromium.launch()
+            pg = b.new_page()
+            errs = []
+            h.wire(pg, errs)
+            pg.goto(f"{base}/screen.html")
+            pg.wait_for_function("() => window.__store !== undefined")
+            self.assertEqual(errs, [])
+            ok = pg.evaluate("() => import('https://www.gstatic.com/firebasejs/9.9.9/firebase-app.js').then(() => true, () => false)")
+            self.assertFalse(ok)
+            self.assertTrue(any("9.9.9" in e for e in errs), errs)
+            b.close()
+
     def test_a_new_page_loads_with_nothing_unversioned(self):
         """Load each page and check every file of the site it fetched was versioned."""
         from playwright.sync_api import sync_playwright
