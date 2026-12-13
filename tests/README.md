@@ -90,6 +90,7 @@ connection. `where`, `orderBy`, `limit`, `startAfter`, `writeBatch`,
 | `dump()`, `get(path)`, `local(path)` | read the server copy (or the page's local view) |
 | `set(path, data)`, `del(path)` | write straight to the server, as another device would |
 | `stall(prefix)`, `release(prefix)` | hold back snapshots AND one-time reads under a path, to pin the "no data yet" state |
+| `holdTxRead(prefix)`, `releaseTxRead(prefix)` | hold back only the NEXT transaction read under a path (one send of several on its way) while later ones go through; on release it reads what the server holds then |
 | `order([prefixes])` | deliver first snapshots of those paths in that order |
 | `fail(prefix, code, kinds)` | make listeners, reads and writes under a path fail (e.g. `permission-denied`) |
 | `offline(true/false)` | cache-only snapshots; server reads and transactions fail; writes wait |

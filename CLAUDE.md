@@ -293,7 +293,8 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `sending` and `aria-busy`, with "Sending your vote... keep this page open." The tiles
   stay live, so a correction works. **Last tap wins**: every tap is numbered and
   `castVote(..., { isLatest })` makes an older send give up ("superseded") before and after
-  its read and on every retry. A send the rules refused tries up to twice more from a fresh
+  its read and on every retry (the page's part is pinned by
+  `test_a_first_tap_that_lands_late_never_replaces_the_second`). A send the rules refused tries up to twice more from a fresh
   read, because an older send, or the same name on another device, changed the ballot first
   (`rules.sending`, `rules.contention`); a closed motion refuses every time. A database that
   gave up under the room's votes ("aborted", "failed-precondition": `isBusy` in db.js) says
@@ -330,7 +331,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   meeting on screen. Every write into a meeting asks first through `confirmMeetingDate`
   (ended, planned for another day, or still open from an earlier day); a new motion after
   an ended earlier meeting goes into today's meeting (made for it). Agenda rows that are
-  not open can be moved to another meeting (More menu).
+  not open can be moved to another meeting (More menu). **"Still open from an earlier
+  day"** goes by when the meeting started, never by its date (`admin-state.js
+  leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated
+  yesterday but started today, or one running past midnight, is the live meeting. Opening
+  a motion in a meeting left open moves only its group's drafts to today's meeting
+  (`moveToMeeting(..., { draftsOnly: true })`); a motion already voted stays with that
+  day's records.
 - **Questions and elections** (`kind: "choice"`, `style` question or election, `options`
   [{id, label}], `optionIds`, `seats`, `threshold` plurality or majority). A ballot has
   `choice` "pick" (with `picks`, in option order) or "abstain" (empty picks); a motion
@@ -401,7 +408,8 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - Duplicate votes are **flagged, not blocked** (a genuine vote change must still
   work); write-ins land at 0 weight with a *NEW* tag until the Admin console assigns one.
   **One name per phone** (voting-21): a tap on a name asks "Vote as <Name>?" first (only
-  "Yes, that's me" sets it). After a vote the phone is locked to that name; "Switch voter"
+  "Yes, that's me" sets it, and the ballot's tiles then wait 0.7 s, so a double tap on
+  Yes never votes; `holdTiles`, without "New motion"). After a vote the phone is locked to that name; "Switch voter"
   says the vote already cast stays counted and to tell the chair if it was not theirs, and
   keeps the device id (`ed_session_id`). Neither Not you? nor Switch voter works while a
   vote is sending, and every tab follows the phone's name (`storage`, `pageshow`,
