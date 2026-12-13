@@ -11,9 +11,10 @@ import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
-  receiptCode, ballotReceipt, clockTime, isLeader,
+  receiptCode, ballotReceipt, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
+  leaveRefusedAccount, edRefusals, edAccepted,
 } from "./db.js?v=voting-20";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-20";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers } from "./util.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-20";
 
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
@@ -77,7 +78,7 @@ function startData() {
   const slowT = setTimeout(() => { if (board === undefined || boardFromCache) { boardSlow = true; render(); } }, 15000);
   onLive((data, snap) => {
     const fromCache = !!(snap.metadata && snap.metadata.fromCache);
-    if (!fromCache) { clearTimeout(slowT); boardSlow = false; }
+    if (!fromCache) { clearTimeout(slowT); boardSlow = false; edAccepted(); }
     boardFromCache = fromCache;
     if (fromCache && !data && board !== undefined) { render(); return; }   // keep the last screen
     const prevOpen = openMotion();
@@ -105,6 +106,9 @@ function failed(e) {
 let askAgain = false;
 try { askAgain = !!sessionStorage.getItem("mv_ed_again"); sessionStorage.removeItem("mv_ed_again"); } catch (e) { /* private mode */ }
 function signedOutAgain() {
+  // An ED sign-in the database refuses (rules that do not list this phone's
+  // account) would be refused again after the right password: move first.
+  if (member && !isLeader(member)) leaveRefusedAccount();
   try { sessionStorage.setItem("mv_ed_again", "1"); } catch (e) { /* private mode */ }
   leaderSignOut();
 }
@@ -123,7 +127,16 @@ watchMember((u) => {
 });
 
 // ---- render ----------------------------------------------------------------
+// "No connection" for a minute while the site itself answers: the internet works
+// and only the database is silent (its daily limit, say). Asked once per outage.
+let dbSilent = false, silentT = null;
+function watchSilence() {
+  if (!(boardSlow || (boardFromCache && board !== undefined))) { clearTimeout(silentT); silentT = null; dbSilent = false; return; }
+  if (silentT) return;
+  silentT = setTimeout(async () => { if (await siteAnswers() && silentT) { dbSilent = true; render(); } }, 60000);
+}
 function render() {
+  watchSilence();
   if (!authKnown) { app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...</p></div>`; return; }
   if (!member) { app.innerHTML = gateHTML(); wireGate(); return; }
   if (!me) { app.innerHTML = shell(pickerHTML()); wirePicker(); return; }
@@ -131,7 +144,7 @@ function render() {
   const tabBtn = (k, l) => `<button type="button" class="tab ${voterTab === k ? "active" : ""}" data-vtab="${k}" aria-pressed="${voterTab === k}">${l}</button>`;
   const tabs = `<nav class="tabs ed-seg" aria-label="Vote or results">${tabBtn("vote", "Vote")}${tabBtn("results", "Results")}</nav>`;
   const conn = (boardFromCache || boardSlow) && board !== undefined
-    ? `<p class="notice" role="status">${icon("alert", 20)}<span>No connection. Voting will work again when it reconnects. This screen may be out of date.</span></p>` : "";
+    ? `<p class="notice" role="status">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects. This screen may be out of date."}</span></p>` : "";
   const body = voterTab === "vote" ? `<div class="card stack">${voteBody()}</div>` : resultsBody();
   // A redraw keeps keyboard focus on the same control (a vote tile, an
   // option, a tab or any button with an id), so voting by keyboard works.
@@ -165,7 +178,9 @@ function gateHTML() {
   return `<div class="gate-screen"><div class="card gate">
     <span class="ed-badge" aria-hidden="true">ED</span>
     <h1>Motion Voting</h1>
-    <p class="ed-muted">${askAgain ? "Please enter the ED password again." : "Enter the ED password to vote."}</p>
+    <p class="ed-muted">${!askAgain ? "Enter the ED password to vote."
+      : edRefusals() >= 2 ? "The voting database is being updated. Tell the chair, then enter the ED password again."
+      : "This phone's sign-in was not accepted. Enter the ED password again."}</p>
     <form id="edgate" class="gate-form" autocomplete="on">
       <input class="pw-user" type="text" name="username" autocomplete="username" value="ED password" tabindex="-1" aria-hidden="true" />
       <label class="ed-label" for="edpw">ED password
@@ -276,7 +291,7 @@ function voteBody() {
             : `<button type="button" id="change-name" class="ed-btn ed-btn-plain linkbtn">Not you?</button>`}</div>`;
   if (board === undefined && !boardSlow) return head + `<p class="ed-hint">Connecting...</p>`;
   const ci = checkInHTML();
-  if (board === undefined) return head + `<p class="notice">${icon("alert", 20)}<span>No connection. Voting will work again when it reconnects.</span></p>`;
+  if (board === undefined) return head + `<p class="notice">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects."}</span></p>`;
   const open = openMotion();
   if (open) {
     // Only reveal a choice if THIS device sent it for this name: you can't
@@ -441,10 +456,21 @@ async function checkMyVote(id) {
       checks.set(id, { ok: true, text: `Recorded under your name: ${what}. It matches this phone's receipt.` });
     } else checks.set(id, { ok: false, text: "It does not match this phone's receipt. Please tell leadership." });
   } catch (e) {
-    checks.set(id, { ok: false, text: classify(e) === "refused" ? "Could not check right now. Please tell leadership." : "No connection. Try again." });
-    setTimeout(() => { checks.delete(id); render(); }, 4000);
+    // Refused: normal once the motion has closed (its ballots are Admin only),
+    // which may reach the server before this phone hears of it.
+    const closed = classify(e) === "refused" && await closedNow(id);
+    if (closed) checks.set(id, { ok: false, text: "Voting on this motion has closed. To check what was recorded, show your receipt code to ED leadership." });
+    else {
+      checks.set(id, { ok: false, text: classify(e) === "refused" ? "Could not check right now. Please tell leadership." : "No connection. Try again." });
+      setTimeout(() => { checks.delete(id); render(); }, 4000);
+    }
   }
   render();
+}
+
+// Has this motion closed on the server (one read; false if it cannot tell)?
+async function closedNow(id) {
+  try { const st = await withTimeout(pollStatusNow(id), 5000); return !!st && st !== "open"; } catch (e) { return false; }
 }
 
 // A board entry still without a result 30 seconds after THIS phone received it
@@ -567,11 +593,18 @@ async function submit(choice, picks) {
     // name's ballot once; if it says what was sent, it counts as recorded.
     const anyway = e && e.code === "timeout" ? await recordedAnyway(open, choice, picks) : false;
     if (anyway === true) { render(); return; }
-    if (anyway === "closed") {
+    if (isLimit(e)) voteMsg = LIMIT_MSG;
+    else if (anyway === "closed") {
       voteMsg = "Voting closed before this phone heard back. Your vote may have been counted. Ask leadership to check under your name.";
     } else if (kind === "refused") {
       const still = openMotion();
-      voteMsg = !still || still.id !== open.id ? "Voting on this motion has closed." : "Your vote could not be recorded. Please tell leadership.";
+      if (!still || still.id !== open.id) voteMsg = "Voting on this motion has closed.";
+      // The close may have reached the server before this phone's board: ask once.
+      // A refused vote writes nothing, so a vote sent earlier still stands.
+      else if (await closedNow(open.id)) {
+        const r = receipts()[open.id];
+        voteMsg = "Voting closed before your vote arrived. It was not counted." + (r && r.slug === me.slug ? " Your earlier vote stands." : "");
+      } else voteMsg = "Your vote could not be recorded. Please tell leadership.";
     } else voteMsg = "No connection. Your vote was not sent. Try again.";
     toast(voteMsg);
   }

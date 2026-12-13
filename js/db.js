@@ -132,6 +132,29 @@ export async function voterSignIn(password) {
   // none worked: if any was paused, say so (the wait is what helps), not the last answer
   throw pause || last;
 }
+// The database refused this device's ED sign-in (voting-21): rules that do not list
+// its account (put back older than the page) would refuse it after every correct
+// password. Move to ed@, the one account every rules version lists; a device
+// already on ed@ goes to another at random. Counts the refusals in this tab, so
+// the page can say "being updated" from the second one on; edAccepted() clears
+// it once the database answers.
+const REFUSED_KEY = "mv_ed_refused";
+export function edRefusals() {
+  try { return Number.parseInt(sessionStorage.getItem(REFUSED_KEY), 10) || 0; } catch (e) { return 0; }
+}
+export function edAccepted() { try { sessionStorage.removeItem(REFUSED_KEY); } catch (e) { /* private mode */ } }
+export function leaveRefusedAccount() {
+  const k = edSlot();
+  if (k !== 0) setSlot(0);
+  else {
+    const paused = pausedAccounts(Date.now());
+    const others = [...Array(ED_ACCOUNTS.length).keys()].filter((j) => j !== 0 && !paused[j]);
+    if (others.length) setSlot(shuffled(others)[0]);
+  }
+  const n = edRefusals() + 1;
+  try { sessionStorage.setItem(REFUSED_KEY, String(n)); } catch (e) { /* private mode */ }
+  return n;
+}
 export function leaderSignIn(password) { return signInAs(ACCOUNTS.leader, password); }
 export function leaderSignOut() { return signOut(auth); }
 // Was this a wrong password (as opposed to no connection, or throttling)?
@@ -181,6 +204,12 @@ export function classify(e) {
   if (c === "unavailable" || c === "deadline-exceeded" || c === "timeout") return "offline";
   return "other";
 }
+// The database's free daily limit is used up (voting-21). classify() calls it
+// "other"; callers check this first, because it will not come back for hours.
+export const isLimit = (e) => /resource-exhausted/.test(String(e && e.code));
+export const LIMIT_MSG = "The voting database has reached its free daily limit (it resets at 3 am). Nothing was saved. Finish this vote on paper or by show of hands.";
+// "No connection" for a minute while the site itself answers (util.js siteAnswers).
+export const DB_SILENT_MSG = "The internet works but the voting database is not answering. If this lasts, its daily limit may be used up: tell the chair (the meeting finishes on paper).";
 // Reject with code "timeout" if p takes longer than ms.
 export function withTimeout(p, ms) {
   let t;
@@ -772,6 +801,15 @@ export async function getOwnBallot(pollId, slug) {
 
 // ---- the voter page's reads ------------------------------------------------------
 // "Show earlier results": one read of config/history (null if it does not exist yet).
+// A motion's status, read once from the server ("open", "closed", ...; "missing"
+// if it is gone), or null on any error. The ED account may read every motion, so a
+// phone can tell "voting closed" from any other refusal (voting-21).
+export async function pollStatusNow(pollId) {
+  try {
+    const s = await getDocFromServer(pollRef(pollId));
+    return s.exists() ? String(s.data().status || "") || null : "missing";
+  } catch (e) { return null; }
+}
 export async function getHistoryOnce() {
   const s = await getDoc(historyRef());
   return s.exists() ? s.data() : null;

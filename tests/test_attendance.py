@@ -195,6 +195,26 @@ class TestReceipts(Base):
         pg.click("button[data-check='p1']")
         pg.wait_for_selector("text=It does not match this phone's receipt. Please tell leadership.")
 
+    def test_check_my_vote_after_close_points_to_the_receipt(self):
+        """Checked just as the chair closes, before this phone heard of it: the
+        ballot read is refused (closed ballots are Admin only), which is normal,
+        so the phone points to the receipt code instead of "tell leadership"."""
+        pg = self.page
+        pg.clock.install()
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[])
+        board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})   # the board still says open
+        pg.click("button[data-check='p1']")
+        pg.wait_for_selector("text=Voting on this motion has closed. To check what was recorded, show your receipt code to ED leadership.")
+        self.assertNotIn("Please tell leadership", pg.inner_text("#app"))
+        pg.clock.run_for(5000)
+        pg.wait_for_timeout(100)
+        self.assertIn("Voting on this motion has closed.", pg.inner_text("#app"))
+
     def test_after_close_the_receipt_is_checked_by_admin(self):
         """Closed: the phone keeps the receipt code, offers no check (the ballots
         are Admin only) and never reads the ballot."""

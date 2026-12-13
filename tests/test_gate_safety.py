@@ -68,6 +68,39 @@ class TestGateSafety(Base):
         self.assertTrue(pg.title().endswith("· Admin"), pg.title())
         self.assertNotIn("leadership", pg.inner_text("body").lower())
 
+    def refused_sign_in(self, pg):
+        """Type the ED password while the database refuses the board (rules that
+        do not list this phone's account); the page signs out and reloads."""
+        pg.wait_for_selector("#edpw")
+        pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
+        pg.evaluate("window.__reloaded = 1")
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_function("() => window.__reloaded === undefined && !!document.querySelector('#edpw')")
+
+    def test_refused_board_moves_the_phone_to_another_account(self):
+        """A rules rollback that no longer lists this phone's ED account: the
+        phone moves to ed@ (listed by every rules version) instead of signing in
+        to the refused account again and again (voting-21)."""
+        pg = self.page
+        pg.goto(f"{self.base}/index.html")
+        pg.wait_for_selector("#edpw")
+        pg.evaluate("localStorage.setItem('mv_ed_slot', '25')")
+        self.refused_sign_in(pg)
+        self.assertEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
+        gate = pg.inner_text("#app")
+        self.assertIn("This phone's sign-in was not accepted. Enter the ED password again.", gate)
+        self.assertNotIn("Please enter the ED password again.", gate)
+        # refused again (on ed@ too): the database is being updated, tell the chair
+        self.refused_sign_in(pg)
+        self.assertIn("The voting database is being updated. Tell the chair, then enter the ED password again.", pg.inner_text("#app"))
+        self.assertNotEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
+        # accepted: the count starts again
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_selector("#search")
+        pg.wait_for_function("() => sessionStorage.getItem('mv_ed_refused') === null")
+
     def test_voter_password_form_is_built_by_its_code(self):
         html = (h.REPO / "index.html").read_text()
         self.assertNotIn("<form", html)

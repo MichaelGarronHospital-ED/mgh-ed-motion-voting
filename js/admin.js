@@ -10,8 +10,9 @@ import {
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
+  isLimit, LIMIT_MSG, DB_SILENT_MSG,
 } from "./db.js?v=voting-20";
-import { toast, icon, escapeHtml } from "./util.js?v=voting-20";
+import { toast, icon, escapeHtml, siteAnswers } from "./util.js?v=voting-20";
 import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-20";
 import { watchVersion } from "./version.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-20";
@@ -142,13 +143,24 @@ window.addEventListener("resize", updateTabHint);
 // ----------------------------------------------------------------- banners
 // One line per problem, at the top of the console, until it clears.
 const banners = new Map();
+let connT = null, connSilent = false;   // see connWatch
 function setBanner(key, html, kind = "warn") {
+  if (key === "conn") { connWatch(!!html); if (html && connSilent) html = escapeHtml(DB_SILENT_MSG); }
   if (html) banners.set(key, { html, kind }); else banners.delete(key);
   const el = $("banners");
   el.innerHTML = [...banners.entries()].map(([k, b]) =>
     `<div class="banner ${b.kind}" data-banner="${k}">${icon(b.kind === "warn" ? "alert" : "check", 20)}<div>${b.html}</div></div>`).join("");
 }
 R.setBanner = setBanner;
+// "No connection" for a minute while the site itself answers: the internet works
+// and only the database is silent (its daily limit, say). Asked once per outage.
+function connWatch(on) {
+  if (!on) { clearTimeout(connT); connT = null; connSilent = false; return; }
+  if (connT) return;
+  connT = setTimeout(async () => {
+    if (await siteAnswers() && connT && banners.has("conn")) { connSilent = true; setBanner("conn", DB_SILENT_MSG); }
+  }, 60000);
+}
 // A newer version on the site (an update reached it while this tab was open).
 watchVersion(() => setBanner("version", `A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button> If this keeps showing, wait 10 minutes and reload.`));
 $("banners").addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
@@ -424,6 +436,11 @@ async function closeFlow(id) {
   } catch (e) {
     clearTimeout(slowT); clearTimeout(stuckT);
     S.busy -= 1;
+    if (isLimit(e)) {
+      sheet.status(LIMIT_MSG);
+      sheet.hint(""); sheet.actions([["OK", () => sheet.close()]]);
+      return false;
+    }
     if (e && e.why === "closed") {
       sheet.status("Could not close: it is already closed.");
       sheet.hint(""); sheet.actions([["OK", () => sheet.close()]]);
@@ -476,7 +493,9 @@ async function saveFlow(id) {
   } catch (e) {
     console.warn("save failed", e);
     const kind = classify(e);
-    if (kind === "refused") {
+    if (isLimit(e)) {
+      sheet.status(LIMIT_MSG);
+    } else if (kind === "refused") {
       const why = (await rulesNeedUpdate()) ? DB_UPDATE_MSG : "the database refused it.";
       sheet.status(`Result not saved: ${why}`);
     } else {
@@ -495,6 +514,7 @@ R.saveFlow = saveFlow;
 // A refused or failed action, in plain words.
 async function actionFailed(e, refusedText) {
   console.warn(e);
+  if (isLimit(e)) { toast(LIMIT_MSG); return; }
   const kind = classify(e);
   if (kind === "refused") toast((await rulesNeedUpdate()) ? DB_UPDATE_MSG : refusedText);
   else toast("Not saved: no connection. Try again.");

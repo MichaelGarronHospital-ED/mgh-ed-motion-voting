@@ -217,11 +217,69 @@ class TestVoterBoard(Base):
         pg.click('button[data-c="favour"]')
         pg.wait_for_selector("text=Your vote could not be recorded. Please tell leadership.")
 
+    def test_vote_refused_after_close_says_voting_closed(self):
+        """The close reached the server first but not yet this phone's board: one
+        read of the motion tells the voter voting closed (voting-21)."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})   # config/live left open
+        pg.evaluate("window.__store.fail('polls/p1/votes', 'permission-denied', 'w')")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("text=Voting closed before your vote arrived. It was not counted.")
+        text = pg.inner_text("#app") + pg.inner_text("#toast")
+        self.assertNotIn("Please tell leadership", text)
+        self.assertNotIn("Your earlier vote stands", text)
+
+    def test_vote_refused_after_close_keeps_the_earlier_vote(self):
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})
+        pg.click('button[data-c="against"]')
+        pg.wait_for_selector("text=Voting closed before your vote arrived. It was not counted. Your earlier vote stands.")
+        self.assertEqual(h.get(pg, f"polls/p1/votes/{h.slugify(h.GROUP1[1])}")["choice"], "favour")
+
+    def test_vote_at_daily_limit_says_paper(self):
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate("window.__store.fail('polls/p1/votes', 'resource-exhausted', 'w')")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("text=reached its free daily limit")
+        self.assertIn("paper or by show of hands", pg.inner_text("#app"))
+        self.assertNotIn("No connection", pg.inner_text("#app"))
+
+    def test_database_silent_but_site_up_mentions_limit(self):
+        """No answer from the database for over a minute while the site itself
+        answers: the phone says the database is not answering, not "No connection"."""
+        pg = self.page
+        pg.clock.install()
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate("window.__store.offline(true)")
+        pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.")
+        pg.clock.run_for(61000)
+        pg.wait_for_selector("text=The internet works but the voting database is not answering.")
+        self.assertIn("daily limit may be used up", pg.inner_text("#app"))
+        self.assertNotIn("No connection", pg.inner_text("#app"))
+
     def test_voter_listener_refused_shows_ed_card(self):
         pg = self.voter()
         pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
         pg.wait_for_selector("#edpw")
-        self.assertIn("Please enter the ED password again.", pg.inner_text("#app"))
+        self.assertIn("This phone's sign-in was not accepted. Enter the ED password again.", pg.inner_text("#app"))
+        self.assertNotIn("Please enter the ED password again.", pg.inner_text("#app"))
 
     def test_earlier_results_offline_offers_try_again(self):
         pg = self.voter()
