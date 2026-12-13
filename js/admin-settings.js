@@ -173,7 +173,7 @@ export function signInReportText(r) {
   }
   const parts = Object.entries(per).map(([pg, whys]) =>
     `${pg}: ${Object.entries(whys).map(([w, n]) => `${n} \u00d7 ${w}`).join(", ")}`);
-  const when = tsMillis(r.at) ? new Date(tsMillis(r.at)).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Sending";
+  const when = tsMillis(r.at) ? new Date(tsMillis(r.at)).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Sending";
   return `${when}. ${deviceName(r.device)}${r.acct === "leader" ? " (Admin password)" : ""}. ${parts.join("; ")}`;
 }
 async function loadSignIns() {

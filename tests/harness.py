@@ -16,6 +16,17 @@ import pathlib
 import re
 import socketserver
 import threading
+import time
+
+# The ED's time zone (js/count.js ED_TIME_ZONE). The tests and the browser run
+# in it on every machine (GitHub's runs in UTC), so "today" in a test is the
+# same day as the page's. Tests about dates set their own page zone
+# (timezone_id) and fixed times, and never rely on the clock.
+ED_TZ = "America/Toronto"
+os.environ["TZ"] = ED_TZ
+time.tzset()
+# chromium.launch(**LAUNCH): the browser in the ED's zone too.
+LAUNCH = {"env": {**os.environ, "TZ": ED_TZ}}
 
 HERE = pathlib.Path(__file__).parent
 TOOL = HERE.parent

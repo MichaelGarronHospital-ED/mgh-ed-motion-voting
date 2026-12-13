@@ -19,7 +19,7 @@ class Base(unittest.TestCase):
         cls._serve = h.serve()
         cls.base = cls._serve.__enter__()
         cls._pw = sync_playwright().start()
-        cls.browser = cls._pw.chromium.launch()
+        cls.browser = cls._pw.chromium.launch(**h.LAUNCH)
 
     @classmethod
     def tearDownClass(cls):

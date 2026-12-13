@@ -255,6 +255,21 @@ class TestMeetings(Console):
         self.assertIn("In the room (added in the Admin console)", everything)   # stored as by: "leadership"
         self.assertNotIn("leadership", everything.lower())
 
+    def test_all_records_file_named_with_the_local_date_in_the_evening(self):
+        """voting-22: at 8:30 pm on Dec 12 in Toronto (01:30 on Dec 13 in
+        UTC) the file of all records is named for Dec 12, the day the Summary
+        sheet says it was exported, on a laptop in any zone."""
+        for zone in ("America/Toronto", "Europe/London"):
+            pg = self.browser.new_page(timezone_id=zone)
+            h.wire(pg, self.errors)
+            self.addCleanup(pg.close)
+            pg.clock.install(time=datetime.datetime(2026, 12, 13, 1, 30, tzinfo=datetime.timezone.utc))
+            h.open_admin(pg, self.base)
+            pg.click("#export-menu summary")
+            with pg.expect_download() as dl:
+                pg.click("#export-all")
+            self.assertEqual(dl.value.suggested_filename, "motion-voting-records-2026-12-12.xlsx", zone)
+
     def test_meeting_export_gives_no_opened_time_for_a_draft(self):
         """Fix round 11: a motion opened by mistake and moved to the Trash
         before its first vote is a draft again, and keeps its opening time

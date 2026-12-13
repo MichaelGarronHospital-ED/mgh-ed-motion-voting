@@ -353,6 +353,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the open motion with its result first. "Delete meeting permanently" works only from the
   Trash: motions first, the meeting last, so running it again finishes a half-done delete.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
+  Stored and compared dates are Toronto dates (`count.js localDate`, `ED_TIME_ZONE`),
+  whatever the device's zone (voting-22): past results, the board's day, today's
+  meeting, "Earlier motions" and file names agree on every laptop; times on screen are
+  the device's own. Change history and sign-in problem lines always show the year.
   **The console's meeting on screen follows the date** (voting-21, `selectedMeeting`):
   this laptop's pick (`pinMeeting`, kept for that day only), else the open one, else a
   planned one dated today, else one that ended today, else the next planned one, else the
