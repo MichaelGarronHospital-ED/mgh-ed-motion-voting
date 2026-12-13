@@ -16,7 +16,7 @@ import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
 } from "./count.js?v=voting-20";
 import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-20";
-import { agendaOrder, agendaNumbers } from "./count.js?v=voting-20";
+import { agendaOrder, agendaNumbers, draftsToMove } from "./count.js?v=voting-20";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -479,15 +479,19 @@ export async function purgeMeeting(id) {
 
 // Move a motion (with its amendments) to another meeting, at the end of its
 // agenda. Allowed on closed motions: it never changes a result.
-// opts.draftsOnly (voting-21): only the motions of the group not voted yet
+// opts.draftsOnly (voting-21): only the drafts count.js draftsToMove picks
 // move; a voted one stays in the meeting it was voted in, so that meeting's
-// records keep it. A moved draft whose main motion stays goes to the end of
-// the new agenda by itself. Returns how many motions moved.
+// records keep it, and a draft with a voted amendment stays with it. A moved
+// draft whose parent stays goes to the end of the new agenda by itself.
+// A group with an open vote never moves: its result belongs to the meeting it
+// is voted in. Returns how many motions moved.
 export async function moveToMeeting(pollId, meetingId, opts = {}) {
   const all = [pollId];
   for (let i = 0; i < all.length; i++) knownPolls.filter((p) => p.amends === all[i]).forEach((p) => all.push(p.id));
-  const draft = (id) => (knownPolls.find((p) => p.id === id) || {}).status === "draft";
-  const group = opts.draftsOnly ? all.filter(draft) : all;
+  if (!opts.draftsOnly && all.some((id) => (knownPolls.find((p) => p.id === id) || {}).status === "open")) {
+    throw Object.assign(new Error("a motion is open"), { code: "failed-precondition", why: "open" });
+  }
+  const group = opts.draftsOnly ? draftsToMove(knownPolls, pollId) : all;
   if (!group.length) return 0;
   const moving = new Set(group);
   let top = knownPolls.filter((p) => p.meetingId === meetingId && !p.amends).reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);

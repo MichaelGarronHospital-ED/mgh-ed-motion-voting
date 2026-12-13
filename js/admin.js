@@ -10,7 +10,7 @@ import {
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy,
+  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
 } from "./db.js?v=voting-20";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
@@ -531,6 +531,22 @@ async function actionFailed(e, refusedText) {
 }
 R.actionFailed = actionFailed;
 
+// The voted motion that keeps a draft in its meeting (draftsToMove): the
+// first voted one below the highest draft above it (or itself) that stays.
+function votedWith(id) {
+  const byId = (x) => S.polls.find((q) => q.id === x);
+  let a = byId(id);
+  while (a && a.amends && (byId(a.amends) || {}).status === "draft") a = byId(a.amends);
+  const ids = a ? [a.id] : [];
+  for (let i = 0; i < ids.length; i++) {
+    const kids = S.polls.filter((x) => x.amends === ids[i]);
+    const v = kids.find((x) => x.status !== "draft" && !x.deleted) || kids.find((x) => x.status !== "draft");
+    if (v) return v;
+    kids.forEach((x) => ids.push(x.id));
+  }
+  return null;
+}
+
 // Open a draft motion (closing any other open motion first, with its result).
 async function openFlow(id) {
   const p = S.polls.find((x) => x.id === id) || {};
@@ -543,12 +559,18 @@ async function openFlow(id) {
   let m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
   // Its meeting was left open from an earlier day: end it, and open this
   // motion (with its amendments not voted yet) in today's meeting instead. A
-  // motion already voted stays in that meeting's records.
-  if (m && m.status === "open" && R.staleOpenMeeting() && R.staleOpenMeeting().id === m.id) {
+  // motion already voted stays in that meeting's records, and so does a motion
+  // with a voted amendment (count.js draftsToMove): it opens there, asked first.
+  let top = p;
+  while (top.amends) top = S.polls.find((x) => x.id === top.amends) || { id: top.id };
+  const stale = m && m.status === "open" && R.staleOpenMeeting() && R.staleOpenMeeting().id === m.id;
+  if (stale && !draftsToMove(S.polls, top.id).includes(id)) {
+    const v = votedWith(id);
+    const what = v && n(v.id) ? `${v.amends ? "amendment" : "motion"} ${n(v.id)}` : "an amendment to it";
+    if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and ${what} was voted in it. This motion stays in that meeting with it, so that day's records keep them together. Open it there?`)) return;
+  } else if (stale) {
     if (!confirm(`${R.staleAsk(m)} This motion moves to today's meeting.`)) return;
     if (!(await R.endFlow(m.id))) return;
-    let top = p;
-    while (top.amends) top = S.polls.find((x) => x.id === top.amends) || { id: top.id };
     let today;
     try {
       today = await R.todaysMeeting();

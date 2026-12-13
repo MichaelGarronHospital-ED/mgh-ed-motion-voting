@@ -103,6 +103,25 @@ describe("meetings", () => {
     assert.deepEqual(logs.map((e) => e.pollId), ["d1b"]);
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
+  it("the real move (voting-21): a draft with a voted amendment stays with it, and a group with an open vote never moves", async () => {
+    const a = await app();
+    as(leader());
+    const result = { v: 1, kind: "motion", outcome: "pass", totalVotes: 1, quorumCount: 1, quorumNeeded: 1, eligible: 1, rule: {}, savedAt: past(), weight: { favour: 1, against: 0, abstain: 0 }, count: { favour: 1, against: 0, abstain: 0 } };
+    await seed("polls/d2", { text: "Main motion", order: 1, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1" });
+    await seed("polls/c2a", { text: "Voted amendment", order: 0, status: "closed", voteCount: 1, archived: false, deleted: false, meetingId: "m1", amends: "d2", result });
+    await seed("polls/d3", { text: "Another main motion", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1" });
+    await seed("polls/o3a", { text: "Amendment being voted", order: 0, status: "open", voteCount: 0, archived: false, deleted: false, meetingId: "m1", amends: "d3" });
+    await seed("meetings/m2", { title: "Today", date: "2026-11-21", status: "planned", deleted: false });
+    const polls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+    const meetings = async () => (await getDocs(collection(leader(), "meetings"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+    a.forgetBoard();
+    a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings());
+    await a.ensureBoard();
+    assert.equal(await a.moveToMeeting("d2", "m2", { draftsOnly: true }), 0);
+    await assert.rejects(a.moveToMeeting("d3", "m2"), (e) => e.why === "open");
+    for (const id of ["d2", "c2a", "d3", "o3a"]) assert.equal((await readRaw(`polls/${id}`)).meetingId, "m1");
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
 });
 
 describe("change-log retention", () => {

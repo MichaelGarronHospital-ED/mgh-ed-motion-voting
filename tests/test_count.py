@@ -82,6 +82,21 @@ class TestCountingRules(Base):
               { id: 'a', order: 0 }, { id: 'b', order: 1, deleted: true }, { id: 'c', order: 2 }]);""")
         self.assertEqual(nums, {"a": "1", "c": "2"})
 
+    def test_drafts_to_move_keep_a_voted_amendment_with_its_motion(self):
+        """Which drafts of a group leave a meeting left open from an earlier
+        day (voting-21): a draft goes with its parent, or alone under a voted
+        one, but never while something below it was voted, and never away
+        from a parent draft that stays."""
+        got = self.unit("""
+            const P = (id, status, amends) => ({ id, status, ...(amends ? { amends } : {}) });
+            const polls = [
+              P('m', 'draft'), P('ma', 'closed', 'm'), P('mb', 'draft', 'm'), P('mb1', 'draft', 'mb'),
+              P('c', 'closed'), P('ca', 'draft', 'c'), P('ca1', 'closed', 'ca'), P('ca2', 'draft', 'ca'),
+              P('cb', 'draft', 'c'), P('cb1', 'draft', 'cb'), P('cc', 'closed', 'c'), P('cc1', 'draft', 'cc'),
+              P('d', 'draft'), P('da', 'draft', 'd')];
+            return ['m', 'c', 'd'].map((t) => c.draftsToMove(polls, t).sort());""")
+        self.assertEqual(got, [[], ["cb", "cb1", "cc1"], ["d", "da"]])
+
     def test_own_ballot_state(self):
         """What a phone says about its own ballot (voting-21): gone, changed
         elsewhere, also used by another phone, or as sent."""

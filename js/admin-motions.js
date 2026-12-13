@@ -213,6 +213,13 @@ export function renderMotions() {
   }
 }
 
+// The motion or any amendment below it is open (a vote in progress).
+function groupOpen(id) {
+  const ids = [id];
+  for (let i = 0; i < ids.length; i++) S.polls.filter((x) => x.amends === ids[i] && !x.deleted).forEach((x) => ids.push(x.id));
+  return ids.some((x) => (S.polls.find((q) => q.id === x) || {}).status === "open");
+}
+
 function motionRow(p, agenda) {
   // editing allowed only before the first vote, and never once a result is saved
   const locked = (p.voteCount || 0) > 0 || !!p.result;
@@ -235,9 +242,10 @@ function motionRow(p, agenda) {
   const amendPassed = S.polls.some((a) => a.amends === p.id && a.result && a.result.outcome === "pass") && p.status === "draft";
   const times = [p.openedAt && `Opened ${clockTime(p.openedAt)}`, p.status === "closed" && p.closedAt && `closed ${clockTime(p.closedAt)}`].filter(Boolean).join(", ");
   const meetings = currentMeetings().filter((m) => !m.deleted && m.id !== p.meetingId);
-  // On an agenda, a main motion that is not open can be moved (a motion filed
-  // under the wrong meeting): "Move to a meeting" in More shows the choice.
-  const canMove = !p.amends && meetings.length && (!agenda || p.status !== "open");
+  // A main motion can be moved (a motion filed under the wrong meeting):
+  // "Move to a meeting" in More shows the choice. Never while it or one of its
+  // amendments is open: the result belongs to the meeting it is voted in.
+  const canMove = !p.amends && meetings.length && !groupOpen(p.id);
   const move = canMove && (!agenda || movingId === p.id) ? `<span class="row move-to">
       <label class="sr" for="move-${id}">Meeting to move ${escapeHtml(label)} to</label>
       <select class="ed-field btn-sm" id="move-${id}" data-move-target="${id}">${meetings.sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(meetingLabel(m))}</option>`).join("")}</select>
@@ -376,6 +384,7 @@ export async function motionAction(act, id) {
     if (!sel) return;
     const m = currentMeetings().find((x) => x.id === sel.value);
     if (!m) return;
+    if (groupOpen(id)) { toast("Not moved: a vote on this motion is open. Close it first."); movingId = null; renderMotions(); return; }
     if (await guard(moveToMeeting(id, m.id), `Moved to ${meetingLabel(m)}.`)) movingId = null;
   } else if (act === "archive") {
     await guard(setArchived(id, true), "Motion archived.");

@@ -374,6 +374,29 @@ export function agendaOrder(polls) {
   });
   return out;
 }
+// The drafts of a motion's group (the motion and every amendment below it)
+// that may leave a meeting left open from an earlier day (voting-21). A
+// voted motion stays with that day's records, and so does every draft above
+// it, so a voted amendment is never cut off from its motion (agendaOrder would
+// then number it as a motion of its own and renumber the saved results). A
+// draft goes with its parent, or by itself when its parent was voted; a draft
+// under a draft that stays stays too. Returns ids, top first.
+export function draftsToMove(polls, topId) {
+  const kids = (id) => polls.filter((p) => p.amends === id);
+  const byId = Object.fromEntries(polls.map((p) => [p.id, p]));
+  const votedBelow = (id) => kids(id).some((k) => k.status !== "draft" || votedBelow(k.id));
+  const out = [];
+  const walk = (id, parentStays) => {
+    const p = byId[id];
+    if (!p) return;
+    const moves = p.status === "draft" && !parentStays && !votedBelow(id);
+    if (moves) out.push(id);
+    // Below a voted motion, each draft starts afresh; below a draft, it follows.
+    kids(id).forEach((k) => walk(k.id, p.status === "draft" && !moves));
+  };
+  walk(topId, false);
+  return out;
+}
 export function agendaNumbers(polls) {
   const out = {};
   agendaOrder(polls).forEach((r) => { out[r.poll.id] = r.number; });

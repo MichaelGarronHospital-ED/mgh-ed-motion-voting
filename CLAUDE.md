@@ -330,14 +330,18 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   latest. New meeting does not pick itself while another is open; End keeps the ended
   meeting on screen. Every write into a meeting asks first through `confirmMeetingDate`
   (ended, planned for another day, or still open from an earlier day); a new motion after
-  an ended earlier meeting goes into today's meeting (made for it). Agenda rows that are
-  not open can be moved to another meeting (More menu). **"Still open from an earlier
+  an ended earlier meeting goes into today's meeting (made for it). A main motion can be
+  moved to another meeting (More menu) unless it or one of its amendments is open
+  (`moveToMeeting` refuses too: a result belongs to the meeting it is voted in). **"Still open from an earlier
   day"** goes by when the meeting started, never by its date (`admin-state.js
   leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated
   yesterday but started today, or one running past midnight, is the live meeting. Opening
   a motion in a meeting left open moves only its group's drafts to today's meeting
-  (`moveToMeeting(..., { draftsOnly: true })`); a motion already voted stays with that
-  day's records.
+  (`moveToMeeting(..., { draftsOnly: true })`, `count.js draftsToMove`); a motion already
+  voted stays with that day's records, and so does a draft with a voted amendment below
+  it: a voted amendment cut off from its motion would be numbered as a motion of its own,
+  renumbering that day's saved results. Such a motion opens in the earlier meeting, asked
+  first.
 - **Questions and elections** (`kind: "choice"`, `style` question or election, `options`
   [{id, label}], `optionIds`, `seats`, `threshold` plurality or majority). A ballot has
   `choice` "pick" (with `picks`, in option order) or "abstain" (empty picks); a motion

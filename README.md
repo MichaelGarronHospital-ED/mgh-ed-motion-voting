@@ -102,7 +102,8 @@ the record.
    until the end of the day. The console asks before it adds to, opens in or starts a
    meeting that has ended or is dated another day, and before it adds attendance to a
    meeting that has not started. A motion filed under the wrong meeting: its **More**
-   menu → **Move to a meeting** (not while its vote is open; a saved result never changes).
+   menu → **Move to a meeting** (not while a vote on it or one of its amendments is open; a
+   saved result never changes).
    Use **Up** and **Down** to reorder; **Add amendment** on a motion; **Details** for the
    mover, seconder and notes (editable any time, even after the vote).
 2. **At the start:** Meeting tab → **Start meeting**. On the computer connected to the
@@ -159,7 +160,8 @@ the record.
    without names). The ended meeting stays on screen for the rest of the day. If End was
    forgotten, the Meeting tab says "Still open from" that day; adding a motion then asks
    to end it and start a meeting for today, and opening a motion moves it there (anything
-   already voted stays with that day's records). This goes by when the meeting started:
+   already voted stays with that day's records; a motion whose amendment was voted that
+   day stays with it and opens in that meeting, asked first). This goes by when the meeting started:
    one started today, whatever its date, or one running past midnight, is not asked about.
 8. A test meeting: move it to the Trash (Meeting tab), then **Delete meeting permanently**
    from the Trash. A few lines stay in the change history, which is intended.
