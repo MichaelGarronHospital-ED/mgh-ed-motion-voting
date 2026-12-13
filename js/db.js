@@ -136,7 +136,7 @@ export async function voterSignIn(password) {
 // its account (put back older than the page) would refuse it after every correct
 // password. Move to ed@, the one account every rules version lists; a device
 // already on ed@ goes to another at random. Counts the refusals in this tab, so
-// the page can say "being updated" from the second one on; edAccepted() clears
+// the page can say "needs an update" from the second one on; edAccepted() clears
 // it once the database answers.
 const REFUSED_KEY = "mv_ed_refused";
 export function edRefusals() {
