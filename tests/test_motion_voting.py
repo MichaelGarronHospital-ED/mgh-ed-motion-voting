@@ -261,13 +261,13 @@ class TestCastingAVote(Base):
         pg.wait_for_selector("#name-yes", state="detached")
         self.assertIsNone(self.voter_name())
         self.assertNotIn("Vote as", pg.inner_text("#app"))
-        pg.focus(li)                                            # Space asks too, and does not answer
+        pg.focus(li + " button")                                # Space asks too, and does not answer
         pg.keyboard.press(" ")
         pg.wait_for_selector("#name-yes")
         pg.wait_for_timeout(100)
         self.assertIsNone(self.voter_name())
         pg.click("#name-back")
-        pg.focus(li)                                            # the keyboard works the same
+        pg.focus(li + " button")                                # the keyboard works the same
         pg.keyboard.press("Enter")
         pg.wait_for_selector("#name-yes")
         self.assertEqual(pg.evaluate("document.activeElement.id"), "name-yes")

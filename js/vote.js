@@ -28,6 +28,32 @@ document.title = ORG_NAME;
 const app = document.getElementById("app");
 const sessionId = getSessionId();
 
+// ---- what a screen reader hears (voting-21) --------------------------------------
+// #app is redrawn on every board or roster change, so nothing inside it is a
+// live region (it would be read again on each redraw). Every message is said
+// once, when it is new, from one line outside #app (#sr-say). It is emptied
+// first and filled a moment later, so the same words said twice are read twice;
+// messages that come together are said together. The toast shows the same
+// words and is hidden from screen readers on this page.
+let sayT = null, saying = "";
+function announce(msg) {
+  const el = document.getElementById("sr-say");
+  if (!el || !msg) return;
+  if (!sayT) el.textContent = "";
+  saying = saying ? `${saying} ${msg}` : msg;
+  clearTimeout(sayT);
+  sayT = setTimeout(() => { el.textContent = saying; saying = ""; sayT = null; }, 100);
+}
+function notify(msg) { toast(msg); announce(msg); }
+// A notice drawn from state (a vote removed elsewhere, a write-in turned down):
+// said when it first appears, not on every redraw. tag tells two notices with the
+// same words apart (another motion).
+const saidLast = {};
+function sayOnce(key, text, tag = text) {
+  if (text && tag !== saidLast[key]) announce(text);
+  saidLast[key] = text ? tag : "";
+}
+
 // ---- state -----------------------------------------------------------------
 // The phone's storage, or memory where the browser refuses it (Safari "Block All
 // Cookies", some in-app browsers): reading localStorage then throws, and the page
@@ -229,7 +255,10 @@ document.addEventListener("visibilitychange", () => {
   cameBack = Date.now();
   reloadIfSafe();
 });
-watchRelease(() => { newer = true; render(); reloadIfSafe(); });
+watchRelease(() => {
+  if (!newer) announce("A newer version is available. Reload the page.");
+  newer = true; render(); reloadIfSafe();
+});
 app.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
 
 // ---- this phone's own ballot --------------------------------------------------
@@ -277,7 +306,8 @@ function ownNote(open, state) {
   if (state === "missing") text = "Your vote is no longer recorded under your name. Please vote again.";
   else if (state === "changed") text = `Your recorded vote was changed from another device. It now says ${choiceWords(open, own.ballot)}. If that was not you, vote again and tell the chair.`;
   else if (state === "shared") text = "Another phone has also voted under your name on this motion. Please tell the chair.";
-  return text ? `<p class="notice own-note" role="status">${icon("alert", 20)}<span>${escapeHtml(text)}</span></p>` : "";
+  sayOnce("own", text, `${open.id} ${text}`);
+  return text ? `<p class="notice own-note">${icon("alert", 20)}<span>${escapeHtml(text)}</span></p>` : "";
 }
 // What a ballot or receipt says, in words: "Against", "Abstain", "Dr B and Dr C".
 function choiceWords(open, v, extraLabels) {
@@ -321,7 +351,12 @@ function navigate(prev, now) {
     // first load, nor after a quiet gap.
     const recent = (shownBallot && shownBallot !== now.id) || (goneId && goneId !== now.id && Date.now() - goneAt < 5000);
     if (recent) { holdUntil = Date.now() + 1500; clearTimeout(holdT); holdT = setTimeout(render, 1500); }
-  } else if (prev) voterTab = "results";
+    const text = String(now.text || "");
+    announce(`Voting open. ${now.number ? `Motion ${now.number}: ` : ""}${text.length > 200 ? `${text.slice(0, 200)}...` : text}`);
+  } else if (prev) {
+    voterTab = "results";
+    announce("Voting closed. The result is under Results.");
+  }
 }
 // Which motion's ballot is on screen, and which one left it last (and when).
 let shownBallot = null, goneId = null, goneAt = 0, holdUntil = 0, holdT = null;
@@ -368,40 +403,79 @@ function watchSilence() {
   if (silentT) return;
   silentT = setTimeout(async () => { if (await siteAnswers() && silentT) { dbSilent = true; render(); } }, 60000);
 }
+// "No connection" is said when it has lasted 3 s (the first snapshot often comes
+// from the phone's cache), and "Connected again" only after it was said.
+let connSaid = false, connT = null;
+function sayConnection(off) {
+  if (off) {
+    if (!connSaid && !connT) connT = setTimeout(() => { connT = null; connSaid = true; announce("No connection. This screen may be out of date."); }, 3000);
+    return;
+  }
+  clearTimeout(connT); connT = null;
+  if (connSaid) { connSaid = false; announce("Connected again."); }
+}
+// What is on screen now, so a redraw that changes nothing is skipped (voting-21):
+// no blip, nothing typed or opened is lost. "picker": the name picker, which a
+// board or roster change never rebuilds (only its list and the meeting line).
+let lastHtml = null;
 function render() {
   checkMe();
   watchSilence();
   watchOwn();
   if (!authKnown || !member || !me) trackShown(null);
-  if (!authKnown) { app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...</p></div>`; return; }
-  if (!member) { app.innerHTML = gateHTML(); wireGate(); return; }
-  if (!me) { app.innerHTML = shell(pickerHTML()); wirePicker(); return; }
+  if (!authKnown) { lastHtml = null; app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...</p></div>`; return; }
+  // The password screen is drawn once: a redraw would empty the box being typed in.
+  if (!member) { if (lastHtml !== "gate" || !document.getElementById("edgate")) { lastHtml = "gate"; app.innerHTML = gateHTML(); wireGate(); } return; }
+  if (!me) {
+    if (lastHtml === "picker" && document.getElementById("search")) { pickerChanged(); return; }
+    // Focus on a control that is now gone (Not you?, Continue) goes to the page
+    // title, not the page body; not to the search box (a phone would open its keyboard).
+    const f = document.activeElement, inApp = !!f && f !== app && app.contains(f);
+    lastHtml = "picker"; app.innerHTML = shell(pickerHTML()); wirePicker();
+    if (inApp) app.querySelector(".page-title").focus({ preventScroll: true });
+    return;
+  }
   trackShown(voterTab === "vote" && openMotion() ? openMotion().id : null);
 
   const tabBtn = (k, l) => `<button type="button" class="tab ${voterTab === k ? "active" : ""}" data-vtab="${k}" aria-pressed="${voterTab === k}">${l}</button>`;
   const tabs = `<nav class="tabs ed-seg" aria-label="Vote or results">${tabBtn("vote", "Vote")}${tabBtn("results", "Results")}</nav>`;
-  const conn = (boardFromCache || boardSlow) && board !== undefined
-    ? `<p class="notice" role="status">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects. This screen may be out of date."}</span></p>` : "";
+  const off = (boardFromCache || boardSlow) && board !== undefined;
+  sayConnection(off);
+  const conn = off
+    ? `<p class="notice">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects. This screen may be out of date."}</span></p>` : "";
   const body = voterTab === "vote" ? `<div class="card stack">${voteBody()}</div>` : resultsBody();
+  const html = shell(conn + tabs + body);
+  if (html === lastHtml) return;
   // A redraw keeps keyboard focus on the same control (a vote tile, an
-  // option, a tab or any button with an id), so voting by keyboard works.
+  // option, a tab or any button with an id), so voting by keyboard works,
+  // without scrolling to it (Android scrolled back to the tapped tile). If that
+  // control is gone (a name just chosen, the tab switched at close, the check
+  // answered), focus lands on the heading of what is shown, or the check's
+  // answer, never on the page body. Focus outside #app is never moved.
   const f = document.activeElement;
-  const key = f && app.contains(f) ? ["data-c", "data-pick", "data-draft-abstain", "data-vtab", "data-check", "data-ci", "id"].find((a) => f.hasAttribute(a)) : null;
+  const inApp = !!f && f !== app && app.contains(f);
+  const key = inApp ? ["data-c", "data-pick", "data-draft-abstain", "data-vtab", "data-check", "data-ci", "data-fold", "id"].find((a) => f.hasAttribute(a)) : null;
   const val = key ? f.getAttribute(key) : null;
-  app.innerHTML = shell(conn + tabs + body);
+  app.innerHTML = html;
+  lastHtml = html;
   wireVoter();
-  if (key) {
-    const again = app.querySelector(`[${key}="${CSS.escape(val)}"]`);
-    if (again) again.focus();
-  }
+  let again = key ? app.querySelector(`[${key}="${CSS.escape(val)}"]`) : null;
+  if (!again && key === "data-check") again = app.querySelector(`[data-checknote="${CSS.escape(val)}"]`);
+  if (!again && inApp) again = app.querySelector("[data-land]") || app.querySelector(".page-title");
+  if (again) again.focus({ preventScroll: true });
 }
 
 function shell(inner) {
-  const m = board && board.meeting;
-  const update = newer ? `<p class="notice" role="status">${icon("alert", 20)}<span>A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button></span></p>` : "";
   return `<header class="topbar"><span class="ed-badge" aria-hidden="true">ED</span><span class="brand">MGH Emergency Department</span></header>
-    <h1 class="ed-title page-title">Motion Voting</h1>
-    <p class="lede">${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}. ` : ""}Tap to cast your vote. Results update live.</p>${update}${inner}`;
+    <h1 class="ed-title page-title" tabindex="-1">Motion Voting</h1>
+    <p class="lede">${ledeHTML()}</p>${updateHTML()}${inner}`;
+}
+function ledeHTML() {
+  const m = board && board.meeting;
+  return `${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}. ` : ""}Tap to cast your vote. Results update live.`;
+}
+function updateHTML() {
+  return newer ? `<p class="notice update-note">${icon("alert", 20)}<span>A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button></span></p>` : "";
 }
 function niceDate(d) {
   if (!d) return "";
@@ -454,13 +528,13 @@ function wireGate() {
 // ---- name picker -----------------------------------------------------------
 function pickerHTML() {
   return `<div class="card stack">${nameNote ? `
-    <p class="notice name-note" role="status">${icon("alert", 20)}<span>${escapeHtml(nameNote)}</span></p>` : ""}
+    <p class="notice name-note">${icon("alert", 20)}<span>${escapeHtml(nameNote)}</span></p>` : ""}
     <p class="notice">${icon("warn", 20)}<span>Choose <strong>your own name only</strong> and vote once. Votes are linked to your name and device and checked for duplicates.</span></p>
     <label class="ed-label" for="search">Find your name
       <input class="ed-field" id="search" type="text" placeholder="Start typing your name" autocomplete="off" />
     </label>
     <div id="name-confirm" class="card-inset stack-sm name-confirm hide" role="group" aria-labelledby="name-ask"></div>
-    <ul id="namelist" class="namelist" role="listbox" aria-label="Physicians"></ul>
+    <ul id="namelist" class="namelist" aria-label="Physicians"></ul>
     <button id="writein-btn" type="button" class="ed-btn ed-btn-plain linkbtn" aria-expanded="false" aria-controls="writein-box">My name isn't listed</button>
     <div id="writein-box" class="hide stack">
       <label class="ed-label" for="writein">Type your full name
@@ -475,15 +549,32 @@ function renderNames(filter = "") {
   const el = document.getElementById("namelist");
   if (!el) return;
   if (!rosterReady) {
-    el.innerHTML = `<li class="none" role="option" aria-disabled="true" aria-selected="false">${rosterSlow
+    el.innerHTML = `<li class="none">${rosterSlow
       ? "The list has not loaded yet. Check your connection." : "Loading the list of names..."}</li>`;
     return;
   }
   const f = filter.trim().toLowerCase();
   const list = currentRoster().filter((p) => p.name.toLowerCase().includes(f));
   el.innerHTML = list.length
-    ? list.map((p) => `<li data-slug="${escapeHtml(p.slug)}" tabindex="0" role="option" aria-selected="false">${escapeHtml(p.name)}</li>`).join("")
-    : `<li class="none" role="option" aria-disabled="true" aria-selected="false">No match. Use “My name isn't listed” below.</li>`;
+    ? list.map((p) => `<li data-slug="${escapeHtml(p.slug)}"><button type="button" class="name">${escapeHtml(p.name)}</button></li>`).join("")
+    : `<li class="none">No match. Use “My name isn't listed” below.</li>`;
+}
+// Said when typing pauses: how many names match the search box.
+let matchT = null;
+function sayMatches() {
+  const search = document.getElementById("search");
+  if (!search || !rosterReady || !search.value.trim()) return;
+  const n = document.querySelectorAll("#namelist li[data-slug]").length;
+  announce(n === 0 ? "No match. Use My name isn't listed." : n === 1 ? "1 name matches." : `${n} names match.`);
+}
+// The picker is up and the board or the roster changed: only the meeting line,
+// the newer-version notice and the list change. The search box, the write-in
+// box and what is typed in them, and the keyboard, stay as they are.
+function pickerChanged() {
+  const lede = app.querySelector(".lede");
+  if (lede) lede.innerHTML = ledeHTML();
+  if (newer && lede && !app.querySelector(".update-note")) lede.insertAdjacentHTML("afterend", updateHTML());
+  namesChanged();
 }
 // The list (or the roster's arrival) changed while the picker is up.
 function namesChanged() {
@@ -495,11 +586,11 @@ function namesChanged() {
 function wirePicker() {
   renderNames();
   const search = document.getElementById("search");
-  search.addEventListener("input", () => renderNames(search.value));
-  // Enter / Space on a focused name does what a tap does (keyboard users)
-  document.getElementById("namelist").addEventListener("keydown", (e) => {
-    if ((e.key === "Enter" || e.key === " ") && e.target.closest("li[data-slug]")) { e.preventDefault(); e.target.click(); }
+  search.addEventListener("input", () => {
+    renderNames(search.value);
+    clearTimeout(matchT); matchT = setTimeout(sayMatches, 600);
   });
+  // Each name is a button: a tap, Enter or Space, or a screen reader, all click it.
   document.getElementById("namelist").addEventListener("click", (e) => {
     const li = e.target.closest("li[data-slug]"); if (!li) return;
     const p = rosterPerson(li.dataset.slug); if (!p) return;
@@ -513,7 +604,7 @@ function wirePicker() {
   document.getElementById("writein-confirm").addEventListener("click", () => {
     if (!rosterReady) return;
     const name = document.getElementById("writein").value.trim();
-    if (name.length < 3) { toast("Please type your full name."); return; }
+    if (name.length < 3) { notify("Please type your full name."); return; }
     const slug = slugify(name);
     const p = rosterPerson(slug);
     if (p) askName({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false }, null);
@@ -533,13 +624,13 @@ function askName(v, fromSlug) {
   document.getElementById("name-yes").addEventListener("click", () => setVoter(v));
   document.getElementById("name-back").addEventListener("click", () => {
     box.classList.add("hide"); box.innerHTML = "";
-    const li = fromSlug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(fromSlug)}"]`) : null;
+    const li = fromSlug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(fromSlug)}"] button`) : null;
     (li || document.getElementById(fromSlug ? "search" : "writein")).focus();
   });
   document.getElementById("name-yes").focus();
 }
 function setVoter(v) {
-  if (deviceBound() && deviceBound() !== v.slug) { toast("This device has already voted."); return; }
+  if (deviceBound() && deviceBound() !== v.slug) { notify("This device has already voted."); return; }
   me = v; ls.set("ed_voter", JSON.stringify(v));
   nameChanged();
   // Back to a name this phone voted under on the open motion: its vote is
@@ -580,6 +671,7 @@ function dropName(note) {
   if (deviceBound() === me.slug) ls.del("ed_bound");
   ls.del("ed_voter"); me = null;
   nameChanged(); nameNote = note;
+  announce(note);
 }
 // Under "Voting as", for a write-in: marked "Not a physician" (with a way back
 // to the list), or still new. Points are never mentioned to voters.
@@ -587,9 +679,11 @@ function writeinNote() {
   if (!rosterReady || !me.isWriteIn || rosterPerson(me.slug)) return "";
   const wi = rosterWriteins();
   if (own1(wi, me.slug) && wi[me.slug] && wi[me.slug].status === "dismissed") {
-    return `<div class="notice writein-note" role="status">${icon("alert", 20)}<span>Your name is not on the physicians list. If you are on it under another spelling, tap Find my name.
+    sayOnce("writein", "Your name is not on the physicians list. If you are on it under another spelling, tap Find my name.");
+    return `<div class="notice writein-note">${icon("alert", 20)}<span>Your name is not on the physicians list. If you are on it under another spelling, tap Find my name.
       <button type="button" id="find-name" class="ed-btn ed-btn-tinted btn-sm">Find my name</button></span></div>`;
   }
+  sayOnce("writein", "");
   return `<p class="ed-hint writein-note">Your name is new to the list. ED leadership will review it.</p>`;
 }
 
@@ -612,7 +706,7 @@ function syncVoter() {
 function nameMoved(what = "vote") {
   if (nameSlug(storedVoter()) === nameSlug(me)) return false;
   syncVoter();
-  toast(me ? `This phone is now voting as ${me.name}. Check the name, then ${what} again.`
+  notify(me ? `This phone is now voting as ${me.name}. Check the name, then ${what} again.`
     : `The name on this phone was changed. Choose your name, then ${what} again.`);
   return true;
 }
@@ -623,6 +717,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 
 // ---- vote tab --------------------------------------------------------------
 const CHOICES = [["favour", "In favour", "check"], ["against", "Against", "x"], ["abstain", "Abstain", "minus"]];
+const amendOpen = new Set();   // motions whose "Amendment to motion N" fold is open: a redraw keeps it open
 function voteBody() {
   // Every voter (courtesy and write-ins included) sees the same ballot. The
   // weighting (0 for courtesy) is applied behind the scenes; leadership sees it
@@ -660,8 +755,8 @@ function voteBody() {
     return head + `
       <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
       ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
-      <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
-      ${open.amendsNumber ? `<details class="about amend-fold"><summary>Amendment to motion ${escapeHtml(open.amendsNumber)}</summary><p class="ed-hint">${escapeHtml(open.amendsText || "")}</p></details>` : ""}
+      <h2 class="motion-text" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
+      ${open.amendsNumber ? `<details class="about amend-fold" data-amend="${escapeHtml(open.id)}"${amendOpen.has(open.id) ? " open" : ""}><summary data-fold="${escapeHtml(open.id)}">Amendment to motion ${escapeHtml(open.amendsNumber)}</summary><p class="ed-hint">${escapeHtml(open.amendsText || "")}</p></details>` : ""}
       ${(open.threshold || (open.rule && open.rule.threshold)) === "twoThirds" ? `<p class="ed-hint">Needs two-thirds of the points cast to pass.</p>` : ""}
       <div class="votes" role="group" aria-label="Your vote">${CHOICES.map(tile).join("")}</div>
       ${sendingLine(busy)}${voteMsgHTML(open)}${note}
@@ -669,7 +764,7 @@ function voteBody() {
         : "You have not voted on this yet."}</p>${receiptLine(open, mine)}${ci}`;
   }
   return head + voteMsgHTML(null) + ci + `<div class="ed-empty">${icon("clock", 40)}
-    <strong>No motion open right now</strong>
+    <strong data-land tabindex="-1">No motion open right now</strong>
     <span>${board === null ? "Voting starts once the Admin console has been opened." : "Closed motions appear under Results."}</span></div>`;
 }
 
@@ -679,16 +774,16 @@ function receiptLine(open, mine) {
   if (!mine || !mine.code) return "";
   const what = mine.choice === "pick" ? "your picks" : labelOf(mine.choice);
   return `<p class="ed-hint receipt-line">Recorded${open.number ? ` for Motion ${escapeHtml(open.number)}` : ""}: ${escapeHtml(what)}. Receipt <span class="receipt-code">${escapeHtml(mine.code)}</span>. ${escapeHtml(clockTime(mine.at))}.</p>
-    ${checks.has(open.id) ? checkNote(checks.get(open.id))
+    ${checks.has(open.id) ? checkNote(open.id, checks.get(open.id))
       : `<div><button type="button" class="ed-btn ed-btn-tinted btn-sm" data-check="${escapeHtml(open.id)}">Check my recorded vote</button></div>`}`;
 }
 // The newest tap, while it is on its way to this motion.
 function busyTap(open) { return sendingTap && sendingTap.pollId === open.id ? sendingTap : null; }
 function sendingLine(busy) {
-  return busy ? `<p class="ed-hint sending-line" role="status">Sending your vote... keep this page open.</p>` : "";
+  return busy ? `<p class="ed-hint sending-line">Sending your vote... keep this page open.</p>` : "";
 }
 function newMotionPill() {
-  return holding() ? ` <span class="ed-pill ed-pill-warn new-motion" role="status">New motion</span>` : "";
+  return holding() ? ` <span class="ed-pill ed-pill-warn new-motion">New motion</span>` : "";
 }
 // What a casting problem says where it is shown. Under its own motion's ballot,
 // its text. Anywhere else it names its motion (the phone may have moved on to
@@ -704,10 +799,10 @@ function msgText(m, open) {
   return t;
 }
 function voteMsgHTML(open) {
-  return voteMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(msgText(voteMsg, open))}</span></p>` : "";
+  return voteMsg ? `<p class="ed-error err">${icon("alert", 18)}<span>${escapeHtml(msgText(voteMsg, open))}</span></p>` : "";
 }
-function checkNote(c) {
-  return `<p class="${c.ok ? "ed-hint" : "notice"}" role="status">${c.ok ? "" : icon("alert", 18)}<span>${escapeHtml(c.text)}</span></p>`;
+function checkNote(id, c) {
+  return `<p class="${c.ok ? "ed-hint" : "notice"}" data-checknote="${escapeHtml(id)}" tabindex="-1">${c.ok ? "" : icon("alert", 18)}<span>${escapeHtml(c.text)}</span></p>`;
 }
 
 // ---- check-in (only while the meeting is open and check-in is on) -----------
@@ -753,7 +848,7 @@ function checkInHTML() {
       ${changing ? `<button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="keep">Keep as is</button>`
         : `<button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="skip">Skip</button>`}</div>
     ${changing ? `<p class="ed-hint">To take your name off attendance, ask the chair.</p>` : ""}
-    ${checkInMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(checkInMsg)}</span></p>` : ""}
+    ${checkInMsg ? `<p class="ed-error err">${icon("alert", 18)}<span>${escapeHtml(checkInMsg)}</span></p>` : ""}
   </div>`;
 }
 async function doCheckIn(mode) {
@@ -775,18 +870,18 @@ async function doCheckIn(mode) {
     if (!me || me.slug !== who.slug) return;
     checkInMsg = "";
     checkInAgain = false;
-    toast(mode === "remote" ? "Checked in: remote." : "Checked in: in the room.");
+    notify(mode === "remote" ? "Checked in: remote." : "Checked in: in the room.");
   };
   // Refused: this phone's board may be out of date (the meeting may have
   // ended), so read it once before choosing the words.
   const failed = async (e) => {
     console.warn(e);
-    if (classify(e) !== "refused") { checkInMsg = "Not sent: no connection. Try again."; return; }
+    if (classify(e) !== "refused") { checkInMsg = "Not sent: no connection. Try again."; announce(checkInMsg); return; }
     await recheckBoard(true);
     const now = board && board.meeting;
-    if (now && now.id === m.id && now.status === "open") { checkInMsg = "Check-in is not available yet."; return; }
+    if (now && now.id === m.id && now.status === "open") { checkInMsg = "Check-in is not available yet."; announce(checkInMsg); return; }
     checkInMsg = "Check-in is closed for this meeting.";
-    toast(checkInMsg);   // the card itself has gone with the meeting
+    notify(checkInMsg);   // the card itself has gone with the meeting
   };
   try {
     await withTimeout(sent, 10000);
@@ -795,6 +890,7 @@ async function doCheckIn(mode) {
     if (e && e.code === "timeout") {
       // Nothing is queued: the answer may still come. If it does, it counts.
       checkInMsg = "No answer yet. Tap again, or wait.";
+      announce(checkInMsg);
       sent.then(() => { if (current()) { done(); render(); } },
         async (err) => { if (current()) { await failed(err); render(); } });
     } else if (current()) await failed(e);
@@ -853,7 +949,7 @@ function choiceBallot(open, mine, note) {
   return `
     <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
     ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
-    <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
+    <h2 class="motion-text" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
     <p class="ed-hint">${multi ? `Pick up to ${seats}, or Abstain, then tap Submit vote.` : open.style === "election" ? "Pick 1 candidate." : "Pick 1."}${seats === 1 && open.threshold === "majority" ? " The winner needs more than half of the points." : ""}</p>
     <div class="votes options" role="group" aria-label="Your vote">${tiles}
       ${abstain}</div>
@@ -867,11 +963,11 @@ function pickBar(open, { busy, off, dirty, valid, mine, recordedNow }) {
   const seats = open.seats || 1;
   const now = recordedNow ? ` Recorded now: ${escapeHtml(recordedNow)}.` : "";
   let line;
-  if (busy) line = `<p class="ed-hint sending-line" id="pick-count" aria-live="polite">Sending your vote... keep this page open.</p>`;
-  else if (dirty && valid) line = `<p class="notice" id="pick-count" aria-live="polite">${icon("alert", 20)}<span>Not sent yet. Tap Submit vote to ${draft.abstain ? "abstain" : "record your picks"}.${now}</span></p>`;
-  else if (dirty) line = `<p class="ed-hint" id="pick-count" aria-live="polite">Pick up to ${seats}, or Abstain.${now}</p>`;
-  else if (mine) line = `<p class="ed-hint" id="pick-count" aria-live="polite">${mine.choice === "abstain" ? "Your vote is recorded." : "Your picks are recorded."}</p>`;
-  else line = `<p class="ed-hint" id="pick-count" aria-live="polite">Nothing picked yet.</p>`;
+  if (busy) line = `<p class="ed-hint sending-line" id="pick-count">Sending your vote... keep this page open.</p>`;
+  else if (dirty && valid) line = `<p class="notice" id="pick-count">${icon("alert", 20)}<span>Not sent yet. Tap Submit vote to ${draft.abstain ? "abstain" : "record your picks"}.${now}</span></p>`;
+  else if (dirty) line = `<p class="ed-hint" id="pick-count">Pick up to ${seats}, or Abstain.${now}</p>`;
+  else if (mine) line = `<p class="ed-hint" id="pick-count">${mine.choice === "abstain" ? "Your vote is recorded." : "Your picks are recorded."}</p>`;
+  else line = `<p class="ed-hint" id="pick-count">Nothing picked yet.</p>`;
   const label = busy ? "Sending..." : !dirty && mine ? "Recorded" : "Submit vote";
   const can = !busy && !off && dirty && valid;
   return `<div class="pick-bar">${line}<div><button type="button" id="submit-picks" class="ed-btn ed-btn-filled"${busy ? ` aria-busy="true"` : ""}${can ? "" : " disabled"}>${label}</button></div></div>`;
@@ -886,8 +982,8 @@ function resultsBody() {
   if (latest) entries.sort((a, b) => (b[0] === latest) - (a[0] === latest));
   const title = board && board.meeting ? "This meeting" : "Latest results";
   const cards = entries.map(([id, e]) => resultCard(id, e, { latest: id === latest, onBoard: true })).join("");
-  let html = entries.length ? `<h2 class="section-title">${title}</h2>${cards}`
-    : `<div class="card"><div class="ed-empty"><strong>No results yet</strong><span>Closed motions will appear here.</span></div></div>`;
+  let html = entries.length ? `<h2 class="section-title" data-land tabindex="-1">${title}</h2>${cards}`
+    : `<div class="card"><div class="ed-empty"><strong data-land tabindex="-1">No results yet</strong><span>Closed motions will appear here.</span></div></div>`;
   html += earlierHTML();
   return html;
 }
@@ -924,12 +1020,12 @@ function resultCard(id, e, opts = {}) {
     // Closed: the ballots are Admin only, so the check is Admin's (the console
     // shows the same code from the stored ballot).
     extra.push(`<div class="stack-sm receipt-box"><p class="ed-hint">Your receipt: <span class="receipt-code">${escapeHtml(rc.code)}</span> (${escapeHtml(what)})</p>
-      ${checks.has(id) ? checkNote(checks.get(id)) : ""}
+      ${checks.has(id) ? checkNote(id, checks.get(id)) : ""}
       <p class="ed-hint">To check what was recorded under your name, show this code to ED leadership (the Admin console shows the same code). It does not prove who tapped.</p></div>`);
   } else if (tried) {
     // A vote that came too late, or that this phone could not confirm: it
     // stays said here after the toast has gone.
-    extra.push(`<p class="notice attempt-note" role="status">${icon("alert", 18)}<span>${escapeHtml(tried)}</span></p>`);
+    extra.push(`<p class="notice attempt-note">${icon("alert", 18)}<span>${escapeHtml(tried)}</span></p>`);
   } else if (opts.onBoard && me) {
     // A vote missed behind another app: say so plainly on this meeting's results.
     extra.push(`<p class="ed-hint no-vote">This phone sent no vote on this motion.</p>`);
@@ -960,6 +1056,7 @@ async function checkMyVote(id) {
       setTimeout(() => { checks.delete(id); render(); }, 4000);
     }
   }
+  announce(checks.get(id).text);
   render();
 }
 
@@ -1025,13 +1122,16 @@ async function loadEarlier() {
 
 // ---- wiring ----------------------------------------------------------------
 function wireVoter() {
+  document.querySelectorAll("details[data-amend]").forEach((d) => d.addEventListener("toggle", () => {
+    if (d.open) amendOpen.add(d.dataset.amend); else amendOpen.delete(d.dataset.amend);
+  }));
   document.querySelectorAll("[data-vtab]").forEach((t) =>
     t.addEventListener("click", () => { voterTab = t.dataset.vtab; render(); }));
   const cn = document.getElementById("change-name");
   if (cn) cn.addEventListener("click", (e) => {
     e.preventDefault();
     if (stillSending()) return;
-    if (deviceBound()) { toast("This device is locked after voting."); return; }
+    if (deviceBound()) { notify("This device is locked after voting."); return; }
     // A check-in under this name stays on the meeting's attendance (only
     // Admin can take it off): say so before the name goes.
     const m = board && board.meeting;
@@ -1066,7 +1166,8 @@ function wireVoter() {
     if (busyTap(open) || draft.pollId !== open.id || draft.slug !== me.slug) return;   // locked while sending
     if (draft.picks.has(id)) draft.picks.delete(id);
     else if (draft.picks.size < open.seats) { draft.picks.add(id); draft.abstain = false; }
-    else { toast(`Pick up to ${open.seats}. Untick one first.`); return; }
+    else { notify(`Pick up to ${open.seats}. Untick one first.`); return; }
+    announce(`You picked ${draft.picks.size}.`);
     render();
     const again = document.querySelector(`button[data-pick="${CSS.escape(id)}"]`); if (again) again.focus();
   }));
@@ -1107,7 +1208,7 @@ let sendingTap = null;          // the newest tap, while on its way: { pollId, n
 // under one name and the phone's lock and receipt under another.
 function stillSending() {
   if (!sending && !sendingTap) return false;
-  toast("Wait a moment: your vote is still sending.");
+  notify("Wait a moment: your vote is still sending.");
   return true;
 }
 function submit(choice, picks) {
@@ -1161,12 +1262,12 @@ function recorded(tap, count) {
   if (own && own.pollId === tap.pollId) own.ballot = undefined;
   if (tap.seq !== tapSeq) return;   // a newer tap speaks for itself
   if (voteMsg && voteMsg.pollId === tap.pollId) voteMsg = null;
-  toast(recordedWords(tap));
+  notify(recordedWords(tap));
 }
 function say(tap, kind, text) {
   if (tap.seq !== tapSeq) return;   // only the newest tap speaks
   voteMsg = { pollId: tap.pollId, number: tap.number, kind, text, at: Date.now() };
-  toast(msgText(voteMsg, openMotion()));
+  notify(msgText(voteMsg, openMotion()));
 }
 // The send failed (it wrote nothing).
 async function notRecorded(tap, e) {

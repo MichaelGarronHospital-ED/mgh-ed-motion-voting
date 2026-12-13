@@ -17,7 +17,10 @@
 </head>
 <body>
   <main class="wrap" id="app"><p class="boot-note">Starting... If this message stays, reload the page.</p></main>
-  <div id="toast" class="toast toast-top ed-toast hide" role="status" aria-live="polite"></div>
+  <!-- Screen readers hear every message from this one line, outside #app (which
+       is redrawn). The toast shows the same words, so it is hidden from them. -->
+  <p id="sr-say" class="sr" role="status" aria-live="polite" aria-atomic="true"></p>
+  <div id="toast" class="toast toast-top ed-toast hide" aria-hidden="true"></div>
   <script type="module" src="js/vote.js?v=voting-20"></script>
 </body>
 </html>

@@ -386,6 +386,14 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   accept only the exact ballot shape `castVote` writes, so a new ballot field is
   refused until the rules allow it. Roll back by republishing the previous rules
   version (Firebase console history) or `git revert`, never by opening the database.
+- **The voter page redraws `#app` on every board or roster change** (voting-21): a redraw
+  that changes nothing is skipped, the name picker is drawn once and then only its list and
+  meeting line change (what is typed stays), the amendment fold stays open, and focus is
+  restored without scrolling (or lands on the heading, never the page body). Nothing inside
+  `#app` is a live region (`role=alert`, `role=status`, `aria-live`): it would be read again
+  on each redraw. Each message is said once, when it is new, through `announce` /
+  `notify` in `vote.js` (the `#sr-say` line outside `#app`); the voter page's toast is
+  hidden from screen readers so nothing is read twice. Names in the picker are buttons.
 - **Everything stored is shown as text.** Ballot fields are typed by voters, so any
   value put into `innerHTML` goes through `escapeHtml` (js/util.js). Both pages
   also carry a Content-Security-Policy `<meta>`: a new script host or Firebase

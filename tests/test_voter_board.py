@@ -1176,5 +1176,155 @@ class TestVoteSending(Base):
         self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
 
 
+
+def patch_live(pg, **fields):
+    """Change the board as the console would (another field, a new meeting title)."""
+    live = h.get(pg, "config/live")
+    live.update(fields)
+    h.seed(pg, "config/live", live)
+
+
+def meeting(title):
+    return {"id": "m1", "title": title, "date": "2026-12-13", "status": "open", "checkIn": False}
+
+
+SAID = """() => {
+    window.__said = [];
+    new MutationObserver(() => { const t = document.getElementById('sr-say').textContent; if (t) window.__said.push(t); })
+        .observe(document.getElementById('sr-say'), { childList: true, characterData: true, subtree: true });
+}"""
+
+
+class TestVoterRedraw(Base):
+    """The voter page redraws on every board or roster change (voting-21, G9):
+    what someone typed, opened or scrolled to stays, focus never drops to the
+    page body, and a screen reader hears each message once, from one line
+    outside the redrawn part."""
+    allowed_errors = ("permission-denied", "unavailable")
+
+    def said(self, pg, words, timeout=3000):
+        pg.wait_for_function("w => document.getElementById('sr-say').textContent.includes(w)", arg=words, timeout=timeout)
+
+    def test_board_update_keeps_what_is_typed_in_the_name_picker(self):
+        """F10: the chair opening a motion, or the Wi-Fi blipping, wiped the
+        name being typed, closed the write-in box and dropped the keyboard."""
+        pg = self.voter()
+        build_board(pg)
+        pg.wait_for_selector("#namelist li[data-slug]")
+        typed = h.GROUP1[0]
+        pg.fill("#search", typed)
+        n = pg.locator("#namelist li[data-slug]").count()
+        self.assertGreaterEqual(n, 1)
+        seed_open(pg)                                   # the chair opens a motion
+        build_board(pg)
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.offline(true)")    # and the Wi-Fi blips
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.input_value("#search"), typed)
+        self.assertEqual(pg.evaluate("document.activeElement.id"), "search")
+        self.assertEqual(pg.locator("#namelist li[data-slug]").count(), n)
+        pg.evaluate("window.__store.offline(false)")
+        pg.wait_for_timeout(200)
+        pg.click("#writein-btn")                        # the write-in box, part typed
+        pg.fill("#writein", "Pat Newlocum-Smi")
+        patch_live(pg, meeting=meeting("Department meeting"))
+        pg.wait_for_selector("text=Department meeting")
+        pg.wait_for_timeout(200)
+        self.assertFalse(pg.is_hidden("#writein-box"))
+        self.assertEqual(pg.input_value("#writein"), "Pat Newlocum-Smi")
+        self.assertEqual(pg.evaluate("document.activeElement.id"), "writein")
+
+    def test_refresh_keeps_the_amendment_fold_open_and_the_scroll_place(self):
+        """F156: a refresh closed the amendment fold and scrolled the phone back
+        to the tile it had tapped."""
+        pg = self.page
+        pg.set_viewport_size({"width": 375, "height": 600})
+        h.open_voter(pg, self.base)
+        seed_open(pg, text="A long motion. " * 60)
+        build_board(pg)
+        patch_live(pg, open={**h.get(pg, "config/live")["open"], "amendsNumber": "2", "amendsText": "The motion it amends."})
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector("details.amend-fold")
+        pg.focus('button[data-c="favour"]')
+        pg.evaluate("document.querySelector('details.amend-fold').open = true")
+        pg.evaluate("window.scrollTo(0, 0)")
+        pg.wait_for_timeout(100)
+        roster = h.get(pg, "config/roster") or {"groups": {}, "added": {}, "removed": {}}
+        h.seed(pg, "config/roster", {**roster, "writeins": {"zed-locum": {"name": "Zed Locum", "status": "new"}}})
+        pg.wait_for_timeout(200)
+        patch_live(pg, meeting=meeting("Department meeting"))
+        pg.wait_for_selector("text=Department meeting")
+        pg.wait_for_timeout(200)
+        self.assertTrue(pg.evaluate("document.querySelector('details.amend-fold').open"))
+        self.assertLess(pg.evaluate("window.scrollY"), 5)
+        self.assertEqual(pg.evaluate("document.activeElement.dataset.c"), "favour")
+
+    def test_screen_reader_hears_voting_open_and_close(self):
+        """F14: nothing was spoken when voting opened or closed, and focus
+        dropped to the page body after a name was picked or the tab switched."""
+        pg = self.voter()
+        build_board(pg)
+        self.assertEqual(pg.evaluate("document.getElementById('app').contains(document.getElementById('sr-say'))"), False)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector("text=No motion open right now")
+        self.assertNotEqual(pg.evaluate("document.activeElement.tagName"), "BODY")
+        seed_open(pg, text="Approve the new schedule", number="3")
+        build_board(pg)
+        self.said(pg, "Voting open. Motion 3: Approve the new schedule")
+        pg.focus('button[data-c="favour"]')
+        seed_closed_saved(pg, "p1", NOW - 1000, text="Approve the new schedule", number="3")
+        build_board(pg)
+        self.said(pg, "Voting closed")
+        pg.wait_for_function("() => document.activeElement.classList.contains('section-title')")
+        seed_open(pg, pid="p2", text="Second motion", order=1)
+        build_board(pg)
+        pg.wait_for_selector('button[data-c="favour"]:not([disabled])')
+        pg.click('button[data-c="favour"]')
+        self.said(pg, "recorded")
+
+    def test_messages_are_said_once_and_never_inside_the_redrawn_page(self):
+        """F242: a refused vote's alert was read again on every redraw, and the
+        answer to Check my recorded vote was never read out."""
+        pg = self.voter()
+        seed_open(pg)
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate(SAID)
+        pg.evaluate("window.__store.fail('polls/p1', 'permission-denied', 'w')")
+        pg.click('button[data-c="favour"]')
+        self.said(pg, "could not be recorded")
+        for i in range(3):
+            patch_live(pg, meeting=meeting(f"Meeting {i}"))
+            pg.wait_for_selector(f"text=Meeting {i}")
+        pg.wait_for_timeout(300)
+        said = pg.evaluate("window.__said")
+        self.assertEqual(len([t for t in said if "could not be recorded" in t]), 1, said)
+        self.assertEqual(pg.locator("#app [role=alert], #app [role=status], #app [aria-live]").count(), 0)
+        pg.evaluate("window.__store.unfail('polls/p1')")
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("button[data-check]")
+        pg.click("button[data-check]")
+        self.said(pg, "Recorded under your name")
+        self.assertIsNotNone(pg.evaluate("document.activeElement.getAttribute('data-checknote')"))
+
+    def test_name_list_is_buttons_and_says_how_many_match(self):
+        """F163: the list claimed to be a pick list (arrow keys did nothing) and
+        a search that matched nobody was silent."""
+        pg = self.voter()
+        pg.wait_for_selector("#namelist li[data-slug]")
+        self.assertEqual(pg.locator("#namelist[role=listbox], #namelist [role=option]").count(), 0)
+        rows = pg.locator("#namelist li[data-slug]").count()
+        self.assertEqual(pg.locator("#namelist li[data-slug] > button").count(), rows)
+        pg.fill("#search", "zzz")
+        pg.wait_for_timeout(800)
+        self.said(pg, "No match")
+        pg.fill("#search", h.GROUP1[0].split()[0])
+        pg.wait_for_timeout(800)
+        n = pg.locator("#namelist li[data-slug]").count()
+        self.said(pg, f"{n} name matches" if n == 1 else f"{n} names match")
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("text=Voting as")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
