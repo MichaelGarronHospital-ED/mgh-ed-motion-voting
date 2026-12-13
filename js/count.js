@@ -432,3 +432,17 @@ export function receiptCode(pollId, slug, choice, picks, submissionCount) {
   return out;
 }
 export function ballotReceipt(pollId, v) { return receiptCode(pollId, v.slug, v.choice, v.picks, v.submissionCount); }
+
+// The phone's own ballot compared with what this phone sent (voting-21).
+// receipt: { choice, picks } kept on the phone; ballot: the stored ballot or
+// null; sessionId: this device's id. "ok", "missing" (no ballot under the name
+// any more), "changed" (the choice or picks differ) or "shared" (the same
+// choice, but another device has also voted under this name).
+export function ownBallotState(receipt, ballot, sessionId) {
+  if (!receipt) return "ok";
+  if (!ballot) return "missing";
+  const picks = (x) => JSON.stringify(Array.isArray(x) ? x : []);
+  if (ballot.choice !== receipt.choice || picks(ballot.picks) !== picks(receipt.picks)) return "changed";
+  if ((Array.isArray(ballot.sessionIds) ? ballot.sessionIds : []).some((s) => s !== sessionId)) return "shared";
+  return "ok";
+}

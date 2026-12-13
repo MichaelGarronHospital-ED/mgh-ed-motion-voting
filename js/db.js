@@ -802,6 +802,19 @@ export async function getOwnBallot(pollId, slug) {
   const s = await getDocFromServer(doc(db, "polls", pollId, "votes", slug));
   return s.exists() ? { id: s.id, ...s.data() } : null;
 }
+// The phone's own ballot, live, while the motion is open and this phone holds a
+// receipt for it (voting-21): cb(ballot or null, snap). A refusal goes to
+// onError (normal once the motion closes: closed ballots are Admin only).
+export function onOwnBallot(pollId, slug, cb, onError) {
+  return onSnapshot(doc(db, "polls", pollId, "votes", slug), { includeMetadataChanges: true }, (snap) => {
+    cb(snap.exists() ? { id: snap.id, ...snap.data() } : null, snap);
+  }, (e) => { if (onError) onError(e); else console.warn(e); });
+}
+// The board, read once from the server (a phone coming back to the page).
+export async function getLiveOnce() {
+  const s = await getDocFromServer(liveRef());
+  return s.exists() ? s.data() : null;
+}
 
 // ---- the voter page's reads ------------------------------------------------------
 // "Show earlier results": one read of config/history (null if it does not exist yet).
@@ -1394,15 +1407,20 @@ export async function whyCloseRefused(pollId, openedAtSeen) {
 // down with the ballot, otherwise it only ever ratchets up and both of those
 // go wrong. Guarded at 0 so a double-removal can't drive it negative.
 // Ballots of a closed motion are locked (the rules refuse this).
-export async function clearVote(pollId, voteId) {
+// Since voting-21 it writes a "remove-vote" change-log entry (whose vote, and
+// what it said) in the same transaction; the voter's phone sees the ballot go.
+export async function clearVote(pollId, voteId, name) {
   const pRef = pollRef(pollId);
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(doc(db, "polls", pollId, "votes", voteId));
     if (!snap.exists()) return;                       // already gone
     const poll = await tx.get(pRef);
     const n = (poll.exists() && poll.data().voteCount) || 0;
+    const v = snap.data();
+    const who = String(v.name || name || voteId).slice(0, 80);
     tx.delete(doc(db, "polls", pollId, "votes", voteId));
     if (poll.exists()) tx.update(pRef, { voteCount: Math.max(0, n - 1) });
+    writeLog(tx, { action: "remove-vote", pollId, text: `Removed the vote of ${who}`, before: { name: who, choice: v.choice } });
   });
 }
 

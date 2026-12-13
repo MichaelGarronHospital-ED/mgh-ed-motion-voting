@@ -68,12 +68,22 @@ class TestVoterBoard(Base):
         self.assertEqual(h.outcomes(pg.inner_text("#app")).count("Passed"), 10)
 
     def test_voter_page_only_listens_to_two_docs(self):
+        """Two documents, plus (voting-21) its own ballot while that motion is
+        open and this phone has voted on it; never a ballot after close."""
         pg = self.voter()
-        seed_open(pg, ballots=h.GROUP1[:3])
+        seed_open(pg, ballots=h.GROUP1[1:4])
         build_board(pg)
         h.pick_voter(pg, h.GROUP1[0])
         pg.wait_for_selector('button[data-c="favour"]')
+        pg.wait_for_timeout(200)
+        self.assertEqual(sorted(pg.evaluate("window.__store.listenerPaths()")), ["config/live", "config/roster"])
         pg.click('button[data-c="favour"]')
+        pg.wait_for_timeout(300)
+        slug = h.slugify(h.GROUP1[0])
+        self.assertEqual(sorted(pg.evaluate("window.__store.listenerPaths()")),
+                         ["config/live", "config/roster", f"polls/p1/votes/{slug}"])
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})
+        build_board(pg)
         pg.wait_for_timeout(300)
         self.assertEqual(sorted(pg.evaluate("window.__store.listenerPaths()")), ["config/live", "config/roster"])
 
@@ -305,6 +315,212 @@ class TestVoterBoard(Base):
         pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.")
         self.assertIn("may be out of date", pg.inner_text("#app"))
         self.assertEqual(pg.locator('button[data-c="favour"]').count(), 1)
+
+
+def seed_meeting(pg, mid="m1", **extra):
+    d = {"title": "ED department meeting", "date": "2026-11-20", "status": "open", "chair": "", "notes": "",
+         "checkIn": True, "archived": False, "deleted": False, "createdAt": h.ts(NOW - 99999)}
+    d.update(extra)
+    h.seed(pg, f"meetings/{mid}", d)
+
+
+def keep_receipt(pg, pid, name, choice="favour", picks=None):
+    """What a phone keeps after voting (as vote.js keepReceipt), put in by hand."""
+    pg.evaluate("""([pid, slug, choice, picks]) => {
+        const r = JSON.parse(localStorage.getItem('ed_receipts') || '{}');
+        r[pid] = { slug, choice, at: Date.now(), code: 'TEST1' };
+        if (picks) r[pid].picks = picks;
+        localStorage.setItem('ed_receipts', JSON.stringify(r));
+        localStorage.setItem('ed_bound', slug); }""", [pid, h.slugify(name), choice, picks])
+
+
+def watch_text(pg, *words):
+    """Record whether any of these words ever appear on the page (a flash)."""
+    pg.evaluate("""(words) => { window.__seen = [];
+        new MutationObserver(() => { const t = document.body.innerText;
+          words.forEach((w) => { if (t.includes(w) && !window.__seen.includes(w)) window.__seen.push(w); }); })
+          .observe(document.body, { childList: true, subtree: true, characterData: true }); }""", list(words))
+
+
+def set_visible(pg, visible):
+    """Hide or show the page as a phone does (Safari behind Zoom, a locked screen)."""
+    pg.evaluate("""(v) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => !v });
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (v ? 'visible' : 'hidden') });
+        document.dispatchEvent(new Event('visibilitychange')); }""", visible)
+
+
+class TestOwnBallot(Base):
+    """voting-21: the phone watches its own ballot while the motion is open
+    (F7, F109), and the wording around a missed or repeated vote (F193, F216,
+    F218, F414)."""
+    allowed_errors = ("permission-denied", "unavailable")
+
+    def voted(self, name=None, choice="favour"):
+        name = name or h.GROUP1[0]
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, name)
+        pg.click(f'button[data-c="{choice}"]')
+        pg.wait_for_selector(".receipt-line")
+        pg.wait_for_timeout(200)
+        return pg, h.slugify(name)
+
+    def test_phone_says_vote_removed_after_admin_removes_it(self):
+        pg, slug = self.voted()
+        self.assertIn("You voted", pg.inner_text("#app"))
+        pg.evaluate(f"window.__store.del('polls/p1/votes/{slug}')")
+        pg.wait_for_selector("text=Your vote is no longer recorded under your name. Please vote again.")
+        text = pg.inner_text("#app")
+        self.assertNotIn("You voted", text)
+        self.assertNotIn("Recorded:", text)
+        self.assertEqual(pg.locator(".vote[aria-pressed='true']").count(), 0)
+        # voting again puts it right
+        pg.click('button[data-c="against"]')
+        pg.wait_for_selector("text=You voted Against")
+        pg.wait_for_timeout(200)
+        self.assertNotIn("no longer recorded", pg.inner_text("#app"))
+
+    def test_phone_says_its_vote_was_changed_elsewhere(self):
+        pg, slug = self.voted()
+        b = h.get(pg, f"polls/p1/votes/{slug}")
+        h.seed(pg, f"polls/p1/votes/{slug}", {**b, "choice": "against", "submissionCount": 2,
+                                              "sessionIds": b["sessionIds"] + ["another-device"], "flagged": True})
+        pg.wait_for_selector("text=Your recorded vote was changed from another device.")
+        text = pg.inner_text("#app")
+        self.assertIn("It now says Against. If that was not you, vote again and tell the chair.", text)
+        self.assertNotIn("You voted In favour", text)
+
+    def test_phone_says_another_phone_used_its_name(self):
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        slug = h.slugify(h.GROUP1[0])
+        h.seed(pg, f"polls/p1/votes/{slug}", {"name": h.GROUP1[0], "slug": slug, "group": "1", "weight": 1,
+                                              "isWriteIn": False, "choice": "favour", "sessionIds": ["another-device"],
+                                              "submissionCount": 1, "flagged": False})
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("text=Another phone has also voted under your name on this motion. Please tell the chair.")
+        self.assertIn("You voted In favour", pg.inner_text("#app"))
+
+    def test_own_ballot_watch_never_flashes_on_own_vote(self):
+        pg, slug = self.voted()
+        watch_text(pg, "changed from another device", "no longer recorded", "Another phone")
+        for c in ("against", "abstain", "favour", "favour"):
+            pg.click(f'button[data-c="{c}"]')
+            pg.wait_for_timeout(150)
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.evaluate("window.__seen"), [])
+        self.assertIn("You voted In favour", pg.inner_text("#app"))
+
+    def test_results_put_the_latest_closed_motion_first(self):
+        pg = self.voter()
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+        seed_closed_saved(pg, "main", NOW - 60000, text="The main motion", order=0, meetingId="m1")
+        seed_closed_saved(pg, "amd", NOW - 120000, text="The amendment", order=0, meetingId="m1", amends="main")
+        h.build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('[data-vtab="results"]')
+        pg.wait_for_timeout(200)
+        first = pg.locator("#app .card.stack").first.inner_text()
+        self.assertIn("The main motion", first)
+        self.assertIn("Latest result", first)
+        self.assertEqual(pg.locator("text=Latest result").count(), 1)
+
+    def test_revote_tells_the_voter_to_vote_again(self):
+        pg = self.voter()
+        seed_closed_saved(pg, "c1", NOW - 120000, text="Same wording")
+        seed_open(pg, "p2", text="Same wording", order=1, revoteOf="c1", revoteReason="Two ballots under the wrong name.")
+        h.pick_voter(pg, h.GROUP1[0])
+        keep_receipt(pg, "c1", h.GROUP1[0])
+        build_board(pg)
+        pg.wait_for_selector('button[data-c="favour"]')
+        text = pg.inner_text("#app")
+        self.assertIn("This is a new vote. Votes from the earlier round do not count here. Please vote again.", text)
+        self.assertIn("In the earlier round this phone voted In favour. That vote does not carry over.", text)
+        self.assertIn("You have not voted on this yet.", text)
+        self.assertNotIn("You can change your vote", text)
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector("text=You voted In favour")
+        self.assertNotIn("Please vote again", pg.inner_text("#app"))
+
+    def test_hidden_tab_title_says_vote_open(self):
+        pg = self.voter()
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000), checkIn=False)
+        h.seed_poll(pg, pid="p1", status="draft", text="A motion")
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "meetingId": "m1"})
+        h.build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("text=No motion open right now")
+        normal = pg.title()
+        set_visible(pg, False)
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "open", "openedAt": h.ts(NOW)})
+        h.build_board(pg)
+        pg.wait_for_function("() => document.title.includes('Vote open')")
+        self.assertEqual(pg.title(), "Vote open: Motion 1")
+        set_visible(pg, True)
+        pg.wait_for_function("(t) => document.title === t", arg=normal)
+
+    def test_result_card_says_this_phone_sent_no_vote(self):
+        pg = self.voter()
+        seed_closed_saved(pg, "c1", NOW - 120000, text="Voted on", order=0)
+        seed_closed_saved(pg, "c2", NOW - 60000, text="Missed", order=1)
+        h.pick_voter(pg, h.GROUP1[0])
+        keep_receipt(pg, "c1", h.GROUP1[0])
+        build_board(pg)
+        pg.click('[data-vtab="results"]')
+        pg.wait_for_selector("#r-c2")
+        self.assertIn("This phone sent no vote on this motion.", pg.inner_text("#r-c2"))
+        self.assertNotIn("This phone sent no vote", pg.inner_text("#r-c1"))
+
+    def test_resume_rechecks_the_board(self):
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("text=Voting open")
+        pg.evaluate("window.__store.mute('config/live')")
+        seed_closed_saved(pg, "p1", NOW - 1000, text="Test motion")
+        build_board(pg)
+        pg.wait_for_timeout(300)
+        self.assertIn("Voting open", pg.inner_text("#app"))          # the listener stays silent
+        pg.evaluate("window.__store.resetCounts()")
+        set_visible(pg, True)
+        pg.wait_for_function("() => !document.querySelector('#app').innerText.includes('Voting open')", timeout=9000)
+        self.assertEqual(h.reads(pg, "config/live"), 1)
+        pg.click('[data-vtab="vote"]')
+        pg.wait_for_selector("text=No motion open right now")
+        set_visible(pg, True)                                         # again within 5 s: no second read
+        pg.wait_for_timeout(300)
+        self.assertEqual(h.reads(pg, "config/live"), 1)
+
+    def test_resume_offline_shows_no_connection(self):
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("text=Voting open")
+        pg.evaluate("window.__store.mute('config/live')")
+        pg.evaluate("window.__store.fail('config/live', 'unavailable', 'r')")
+        set_visible(pg, True)
+        pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.", timeout=9000)
+        self.assertEqual(pg.locator('button[data-c="favour"]').count(), 1)    # never blocks a vote
+
+    def test_checkin_refused_after_meeting_ended_says_closed(self):
+        pg = self.voter()
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000), checkIn=True)
+        h.build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector('button[data-ci="remote"]')
+        pg.evaluate("window.__store.mute('config/live')")
+        h.seed(pg, "meetings/m1", {**h.get(pg, "meetings/m1"), "status": "closed", "endedAt": h.ts(NOW)})
+        h.build_board(pg)
+        pg.evaluate("window.__store.fail('meetings/m1/attendance', 'permission-denied', 'w')")
+        pg.click('button[data-ci="remote"]')
+        pg.wait_for_selector("text=Check-in is closed for this meeting.")
+        self.assertNotIn("not available yet", pg.inner_text("#app"))
 
 
 class TestConsoleBoard(Base):

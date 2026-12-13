@@ -331,7 +331,7 @@ const ACTION_WORDS = {
   trash: "Moved to Trash", restore: "Restored", purge: "Deleted permanently", move: "Moved",
   settings: "Settings changed", roster: "Physician list changed", "roster-bulk": "Physician list updated by paste",
   writein: "Write-in reviewed", meeting: "Meeting changed", attendance: "Attendance changed",
-  "history-purge": "Old history deleted",
+  "history-purge": "Old history deleted", "remove-vote": "Vote removed",
 };
 R.logAction = (a) => ACTION_WORDS[a] || a;
 export function logLine(e) {
@@ -440,8 +440,11 @@ function paintVoters(poll, votes) {
   }));
   $("voters-table").querySelectorAll("button[data-del]").forEach((b) =>
     b.addEventListener("click", () => {
-      if (!confirm("Remove this vote? This changes the result for this motion.")) return;
-      clearVote(poll.id, b.dataset.del).catch((e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked."));
+      const v = votes.find((x) => x.id === b.dataset.del);
+      const name = v && v.name;
+      if (!confirm(name ? `Remove ${name}'s vote? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
+        : "Remove this vote? This changes the result for this motion.")) return;
+      clearVote(poll.id, b.dataset.del, v && v.name).catch((e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked."));
     }));
 }
 

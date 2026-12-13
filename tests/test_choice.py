@@ -237,6 +237,23 @@ class TestChoiceVoter(Base):
         self.assertIn("18 pts · 20 votes", text)
         self.assertNotIn("options", h.get(pg, "config/live")["results"]["q1"])     # labels only in the result
 
+    def test_runoff_says_vote_again(self):
+        """voting-21 (F414): a run-off says plainly that the earlier round does not carry over."""
+        pg = self.voter()
+        seed_choice(pg, "q1", threshold="majority", status="closed", closedAt=h.ts(NOW - 60000))
+        seed_choice(pg, "q2", threshold="majority", order=1, revoteOf="q1", revoteReason="Run-off: no option had more than half.",
+                    options=OPTS[:2], optionIds=["o1", "o2"])
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.evaluate("""(slug) => { localStorage.setItem('ed_receipts', JSON.stringify({ q1: { slug, choice: 'pick', picks: ['o2'], at: Date.now(), code: 'TEST1' } }));
+            localStorage.setItem('ed_bound', slug); }""", h.slugify(h.GROUP1[0]))
+        build_board(pg)
+        pg.wait_for_selector('button[data-pick="o1"]')
+        text = pg.inner_text("#app")
+        self.assertIn("This is a run-off. Please vote again.", text)
+        self.assertIn("In the earlier round this phone voted for Dr B. That vote does not carry over.", text)
+        self.assertIn("You have not voted on this yet.", text)
+        self.assertNotIn("You can change your vote", text)
+
     def test_choice_vote_on_rules_without_questions_says_tell_leadership(self):
         """Step-6 page on the step-5 rules: a question ballot is refused."""
         pg = self.voter()

@@ -82,6 +82,25 @@ class TestCountingRules(Base):
               { id: 'a', order: 0 }, { id: 'b', order: 1, deleted: true }, { id: 'c', order: 2 }]);""")
         self.assertEqual(nums, {"a": "1", "c": "2"})
 
+    def test_own_ballot_state(self):
+        """What a phone says about its own ballot (voting-21): gone, changed
+        elsewhere, also used by another phone, or as sent."""
+        got = self.unit("""
+            const r = { choice: 'favour' }, p = { choice: 'pick', picks: ['o1'] };
+            const b = (x) => ({ choice: 'favour', sessionIds: ['me'], ...x });
+            return [
+              c.ownBallotState(null, null, 'me'),
+              c.ownBallotState(r, null, 'me'),
+              c.ownBallotState(r, b({ choice: 'against', sessionIds: ['me', 'other'] }), 'me'),
+              c.ownBallotState(r, b({ sessionIds: ['me', 'other'] }), 'me'),
+              c.ownBallotState(r, b({ sessionIds: ['other'] }), 'me'),
+              c.ownBallotState(r, b(), 'me'),
+              c.ownBallotState(p, { choice: 'pick', picks: ['o2'], sessionIds: ['me'] }, 'me'),
+              c.ownBallotState(p, { choice: 'pick', picks: ['o1'], sessionIds: ['me'] }, 'me'),
+              c.ownBallotState({ choice: 'abstain', picks: [] }, { choice: 'abstain', picks: [], sessionIds: ['me'] }, 'me'),
+            ];""")
+        self.assertEqual(got, ["ok", "missing", "changed", "shared", "shared", "ok", "changed", "ok", "ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

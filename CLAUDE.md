@@ -203,13 +203,21 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Sign-in problem reports (`signins/`)**: written only by a signed-in ED or Admin device
   about its own earlier failures (`at`, `acct`, `lines`, `device`; bounded plain text);
   Admin reads; nobody edits or deletes. A claim, like a ballot (HONEST LIMITS).
-- **Change log (`log/`)**: open, close, catch-up, re-open and permanent delete write an
-  entry in the same batch or transaction. Admin only; never edited.
+- **Change log (`log/`)**: open, close, catch-up, re-open, permanent delete and removing
+  a ballot (`remove-vote`, with whose vote and what it said; voting-21) write an entry in
+  the same batch or transaction. Admin only; never edited.
 - **Phones read two small documents, and no ballot but their own while it is open**
   (voting, "Check my recorded vote"). `config/live` (the board: what
   is open and this meeting's results) and `config/roster`; past results are one read of
   `config/history` on a tap. "You voted" comes from the phone's own record
-  (`ed_receipts`). Both documents are built from the motions alone (`board.js`), patched
+  (`ed_receipts`). Since voting-21 a phone also listens to its own ballot, only while that
+  motion is open and the phone holds a receipt for it (`onOwnBallot`, compared by
+  `count.js ownBallotState`): it says when Admin removed the vote, another phone changed
+  it, or another phone also voted under the name. Snapshots from the cache or during its
+  own vote are ignored; a refusal only stops the watch (never a sign-out). Coming back to
+  the page (visible again, back online) reads `config/live` once (`getLiveOnce`, at most
+  every 5 s, 8 s timeout); used only if the listener said nothing meanwhile.
+  Both documents are built from the motions alone (`board.js`), patched
   by field path inside every action that changes them (`boardPatch`), and written whole
   only by `healBoard` (on console load, "Save result now", and "Fix it"; never while
   writes are pending; at most every 30 s). A console never rewrites the board on its

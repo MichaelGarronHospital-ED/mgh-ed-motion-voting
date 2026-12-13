@@ -1,8 +1,9 @@
 // ============================================================================
 //  VOTERS' BOARD. Pure functions, no Firebase.
 //
-//  Phones listen to two small documents only: config/live (the board: what is
-//  open, and this meeting's results) and config/roster. Earlier results are in
+//  Phones listen to two small documents: config/live (the board: what is
+//  open, and this meeting's results) and config/roster (and, while it is open,
+//  their own ballot: vote.js). Earlier results are in
 //  config/history, read once when a voter taps "Show earlier results".
 //  Both are built from the motions alone (never from a laptop's selections or
 //  roster names), so two consoles always build the same board.
