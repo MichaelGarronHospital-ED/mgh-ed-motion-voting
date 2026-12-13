@@ -8,10 +8,13 @@ on:
     branches: ['**']
   pull_request:
 
-# Only the newest commit on a branch matters; an older run still going is cancelled.
+# On a branch only the newest commit matters, so an older run still going is
+# cancelled. On main every run goes to the end (each commit has its own group):
+# Pages publishes main within a minute, so each merge's result must be known.
+# tests/test_ci.py checks this.
 concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  group: tests-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'latest' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
