@@ -1262,6 +1262,34 @@ class TestVoterRedraw(Base):
         self.assertEqual(pg.input_value("#writein"), "Pat Newlocum-Smi")
         self.assertEqual(pg.evaluate("document.activeElement.id"), "writein")
 
+    def test_board_update_keeps_focus_on_a_name_in_the_list(self):
+        """Voting-21, round 3: keyboard or screen-reader focus on a name
+        button dropped to the page when the chair opened a motion (the list
+        is drawn again). It stays on that name, with or without a search,
+        and goes to the search box if the name left the list."""
+        pg = self.voter()
+        build_board(pg)
+        pg.wait_for_selector("#namelist li[data-slug]")
+        slug = h.slugify(h.GROUP1[2])
+        btn = f'#namelist li[data-slug="{slug}"] button'
+        focused = "() => { const a = document.activeElement; const li = a && a.closest('#namelist li'); return li ? li.dataset.slug : a.id || a.tagName; }"
+        pg.focus(btn)
+        seed_open(pg)                                   # the chair opens a motion
+        build_board(pg)
+        pg.wait_for_timeout(400)
+        self.assertEqual(pg.evaluate(focused), slug)
+        pg.fill("#search", h.GROUP1[2][:4])
+        pg.focus(btn)
+        patch_live(pg, meeting=meeting("Department meeting"))
+        pg.wait_for_selector("text=Department meeting")
+        pg.wait_for_timeout(200)
+        self.assertEqual(pg.evaluate(focused), slug)
+        self.assertEqual(pg.input_value("#search"), h.GROUP1[2][:4])
+        roster = h.get(pg, "config/roster") or {"groups": {}, "added": {}, "removed": {}}
+        h.seed(pg, "config/roster", {**roster, "removed": {slug: True}})   # the name leaves the list
+        pg.wait_for_function("(s) => !document.querySelector(`#namelist li[data-slug=\"${s}\"]`)", arg=slug)
+        self.assertEqual(pg.evaluate(focused), "search")
+
     def test_refresh_keeps_the_amendment_fold_open_and_the_scroll_place(self):
         """F156: a refresh closed the amendment fold and scrolled the phone back
         to the tile it had tapped."""

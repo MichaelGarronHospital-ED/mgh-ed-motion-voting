@@ -588,9 +588,17 @@ function pickerChanged() {
   namesChanged();
 }
 // The list (or the roster's arrival) changed while the picker is up.
+// Keyboard or screen-reader focus on a name stays on that name (or goes to
+// the search box if the name left the list), never down to the page.
 function namesChanged() {
   const search = document.getElementById("search");
+  const was = document.activeElement && document.activeElement.closest ? document.activeElement.closest("#namelist li") : null;
+  const slug = was ? was.dataset.slug || "" : null;
   renderNames(search ? search.value : "");
+  if (was) {
+    const b = slug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(slug)}"] button`) : null;
+    (b || search || document.getElementById("namelist")).focus();
+  }
   const go = document.getElementById("writein-confirm");
   if (go) go.disabled = !rosterReady;
 }
