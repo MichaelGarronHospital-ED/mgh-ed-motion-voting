@@ -220,7 +220,14 @@ Firebase console → Firestore Database → **Rules** lists every published vers
 pick the one before and publish it again. Or `git revert` the change here and deploy
 again (below). Never open the database to everyone as a fix: the ballots carry names.
 **Close any open motion before rolling the page back**, then roll back one step at a time:
-the page first (`git revert -m 1 <merge>`), then its rules.
+the page first, then its rules. **A page rollback goes forward** (since voting-21): on a
+branch, `python3 tests/set_version.py --snapshot`, then `git revert -m 1 <merge>`, then
+`python3 tests/set_version.py voting-N+1` (the next number after the live one; it refuses a
+lower one). Run the tests: if `test_versions` says a name the live release imports is
+missing, keep it (a harmless stub is fine) until it passes. Merge by pull request, then
+reload open consoles and projectors (they also say "A newer version is available" by
+themselves). A bare `git revert` of a release fails CI: the number would go down, and open
+pages would never be told, and a browser could mix the two releases' files.
 **Never put back rules older than a release that added ED accounts (voting-17, voting-20)
 while that release's page is live**: the older rules do not know the newer accounts, so
 phones saved on them are refused. Roll the page back first. (Since voting-21 a refused
@@ -251,10 +258,14 @@ the new rules, so nothing breaks in between.
 ### After an update
 
 - Close and reopen every console and projector tab after an update reaches the site.
-  An open console also says "A newer version is available. Reload."
+  An open console, projector or voting page also says "A newer version is available.
+  Reload." (since voting-21 the voting page too; it reloads by itself when someone comes
+  back to the tab with no motion open and no vote being sent).
 - After the account email change, every phone and the console ask for the password
   once: the ED password for voters, the Admin password for the console. Then it is
   back to normal.
 - Browsers keep the site's files for up to 10 minutes, so for a short time a page can
-  mix old and new files and stay on "Starting...": reload it. To check a new
-  version straight away, use a private window, or wait 10 minutes.
+  mix old and new files and stay on "Starting...": reload it. Since voting-21 a page
+  whose code is of another release says "This page is a mix of two versions. Reload."
+  and keeps working. To check a new version straight away, use a private window, or
+  wait 10 minutes.
