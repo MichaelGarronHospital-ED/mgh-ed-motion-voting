@@ -1151,6 +1151,51 @@ class TestAgenda(Console):
         h.motion_act(pg, "del", "old")
         pg.wait_for_function("() => window.__store.get('polls/old').deleted === true")
 
+    def test_a_motion_opened_by_mistake_goes_to_the_trash_before_its_first_vote(self):
+        """Motion 2 was opened by mistake. Before anyone votes, More > Delete
+        still moves it to the Trash, after the question, as it did before fix
+        round 8: no ballot and no saved result, so nothing in the records is
+        lost (Archive is not offered on an open motion). Voters stop seeing it."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "First", order=0)
+            seed_open(pg, "o2", "Opened by mistake", order=1, meetingId="m1")
+            seed_motion(pg, "d3", "Third", order=2)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        acts = pg.eval_on_selector_all('#motion-list .menu-item[data-id="o2"]', "els => els.map(e => e.dataset.act)")
+        self.assertIn("del", acts)
+        self.assertNotIn("archive", acts)
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return true; }; }")
+        h.motion_act(pg, "del", "o2")
+        pg.wait_for_function("() => window.__store.get('polls/o2').deleted === true")
+        self.assertEqual(len(pg.evaluate("window.__asked")), 1)
+        self.assertNotIn("already voted", pg.inner_text("#toast"))
+        pg.wait_for_function("() => !window.__store.get('config/live').open")
+        self.assertEqual(len(self.logs(pg, "trash")), 1)
+
+    def test_a_refusal_names_an_archived_voted_motion_where_the_chair_can_find_it(self):
+        """Motion 2 was voted, then archived: its row is gone from the agenda
+        (which reads 1, 3), but it keeps its number. A refusal because of it
+        says it is archived, and its row under Archived shows its number, so
+        the chair can tell what is in the way."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "First", order=0)
+            seed_closed_saved(pg, "c2", NOW - 40000, meetingId="m1", ballots=3, order=1, text="Voted then archived", archived=True)
+            seed_motion(pg, "d3", "Third", order=2)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        self.assertEqual(self.agenda_numbers(pg), ["1", "3"])
+        pg.click('#motion-list button[data-act="down"][data-id="d1"]')
+        pg.wait_for_selector("text=Not moved: Motion 2 (archived, listed under Archived) was already voted.")
+        pg.evaluate("window.confirm = () => true")
+        h.motion_act(pg, "del", "d1")
+        pg.wait_for_selector("text=Not moved to Trash: Motion 2 (archived, listed under Archived) was already voted")
+        self.assertEqual([h.get(pg, f"polls/{i}")["deleted"] for i in ("d1", "c2")], [False, False])
+        pg.click("#arch-header")
+        self.assertIn("Motion 2, ED department meeting", pg.inner_text("#arch-body"))
+
     def test_restore_never_changes_a_voted_motions_number(self):
         """A draft trashed before the motion after it was voted as Motion 1:
         restoring it in its old place would make that Motion 2, so it comes back

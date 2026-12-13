@@ -103,10 +103,13 @@ export function numbers() {
   return out;
 }
 R.numbers = numbers;
-// "Motion 2" or "Amendment 2a" for a message, from its agenda number.
+// "Motion 2" or "Amendment 2a" for a message, from its agenda number. An
+// archived one keeps its number but has no row on the agenda, so the message
+// says where to find it (its row under Archived shows the number).
 function votedName(p, nums) {
   const r = nums[p.id];
-  return r ? `${p.amends ? "Amendment" : "Motion"} ${r.number}` : "A motion";
+  if (!r) return "A motion";
+  return `${p.amends ? "Amendment" : "Motion"} ${r.number}${p.archived ? " (archived, listed under Archived)" : ""}`;
 }
 
 // The Add form is open by default only while the meeting on screen has no motions.
@@ -184,7 +187,7 @@ export function renderMotions() {
   if (archived.length) {
     html += collapsibleCard("arch", "folder", "Archived", archived.length, expanded.arch,
       "Kept for reference, hidden from voters. Unarchive to see full results again.",
-      archived.map(archivedRow).join(""));
+      archived.map((p) => archivedRow(p, nums)).join(""));
   }
   if (trashed.length) {
     html += collapsibleCard("trash", "trash", "Trash", trashed.length, expanded.trash,
@@ -314,9 +317,14 @@ function motionRow(p, agenda) {
   </div>`;
 }
 
-function archivedRow(p) {
+function archivedRow(p, nums) {
+  // Its agenda number and meeting: it still holds that number, and a refusal
+  // may name it by that number.
+  const r = p.meetingId && nums[p.id];
+  const m = r && currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
+  const where = r ? `${p.amends ? "Amendment" : "Motion"} ${r.number}${m ? `, ${meetingLabel(m)}` : ""}` : "";
   return `<div class="poll-item">
-    <div class="text"><div class="meta"><span class="ed-pill ed-pill-quiet">Archived</span></div><p>${escapeHtml(p.text)}</p></div>
+    <div class="text"><div class="meta"><span class="ed-pill ed-pill-quiet">Archived</span>${where ? `<span class="ed-hint">${escapeHtml(where)}</span>` : ""}</div><p>${escapeHtml(p.text)}</p></div>
     <div class="row">
       <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="unarchive" data-id="${escapeHtml(p.id)}">Unarchive</button>
     </div>
@@ -383,9 +391,7 @@ export async function motionAction(act, id) {
     catch (e) {
       if (e && e.why === "renumber") {
         // A voted motion keeps the number the room voted it under (fix round 5).
-        const r = e.poll && nums[e.poll.id];
-        const w = r ? `${e.poll.amends ? "Amendment" : "Motion"} ${r.number}` : "A motion";
-        toast(`Not moved: ${w} was already voted. Moving this would change its number in the meeting's records.`);
+        toast(`Not moved: ${e.poll ? votedName(e.poll, nums) : "A motion"} was already voted. Moving this would change its number in the meeting's records.`);
         renderMotions();
         return;
       }
@@ -410,8 +416,7 @@ export async function motionAction(act, id) {
     // A voted motion after it on the agenda keeps the number it was voted under.
     const later = renumbers(polls, groupIds(polls, id))[0];
     if (later) {
-      const w = nums[later.id] ? `${later.amends ? "Amendment" : "Motion"} ${nums[later.id].number}` : "A motion";
-      toast(`Not moved: ${w} comes after it on this agenda and was already voted. Moving this one would change that number in the meeting's records.`);
+      toast(`Not moved: ${votedName(later, nums)} comes after it on this agenda and was already voted. Moving this one would change that number in the meeting's records.`);
       movingId = null; renderMotions(); return;
     }
     if (await guard(moveToMeeting(id, m.id), `Moved to ${meetingLabel(m)}.`)) movingId = null;
@@ -444,8 +449,11 @@ export async function motionAction(act, id) {
     // result are in the meeting's records, and the Trash would free its number
     // for the next motion. Nor does a step that changes a voted motion's
     // number (round 6). Each step is checked in the order it is written.
+    // An open motion with no ballot and no saved result is not voted yet: it
+    // may go (opened by mistake), as long as no other voted number changes.
+    const votedYet = (p) => p.status !== "open" || (p.voteCount || 0) > 0 || !!p.result;
     const blocked = (ids) => {
-      const own = ids.map(pollOf).find((p) => p.meetingId && p.status && p.status !== "draft");
+      const own = ids.map(pollOf).find((p) => p.meetingId && p.status && p.status !== "draft" && votedYet(p));
       if (own) return { hit: own, own: true };
       const hit = ids.map((_, i) => renumbers(polls, ids.slice(0, i + 1))[0]).find(Boolean);
       return hit ? { hit } : null;
