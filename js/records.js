@@ -3,15 +3,16 @@
 // every motion with its result, every named ballot, and the roster, in one Excel
 // file; or the results on paper / as a PDF. Ballots are read fresh for every
 // motion (not just the one on screen), so the file is complete.
-import { ORG_NAME } from "./config.js?v=voting-20";
+import { ORG_NAME } from "./config.js?v=voting-21";
 import {
   weightForVote, groupForVote, getVotesFor, resolvedRoster, eligibleCount, quorumThreshold,
   resultOf, outcomeWords, sortMotions, currentRule, liveEligible, quorumNeededFor, weightIn,
   currentMeetings, agendaOrder, getLogForMeeting, tsMillis, getAttendanceOnce, ballotReceipt,
-} from "./db.js?v=voting-20";
-import { escapeHtml, labelOf, fmt, toast, voteWords } from "./util.js?v=voting-20";
-import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-20";
-import { $, S, R, catLabel, groupLabel, download, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
+  sharedDevices, sharedDeviceWords,
+} from "./db.js?v=voting-21";
+import { escapeHtml, labelOf, fmt, toast, voteWords } from "./util.js?v=voting-21";
+import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-21";
+import { $, S, R, catLabel, groupLabel, download, meetingLabel, niceDate } from "./admin-state.js?v=voting-21";
 
 export function wireRecords() {
   $("export-all").addEventListener("click", () => { closeMenu(); exportAll(); });
@@ -133,7 +134,7 @@ const when = (t) => { const ms = tsMillis(t); return ms === null ? "" : new Date
 const ruleWords = (r) => !r ? "" : `${r.threshold === "twoThirds" ? "Two-thirds of the points cast" : "More points in favour than against"}; quorum ${r.quorumPercent}%; points ${r.weights["1"]} / ${r.weights["2"]} / ${r.weights.courtesy}${r.tieRule === "fails" ? "; a tie does not pass" : ""}`;
 async function gatherMeeting(meetingId) {
   const m = currentMeetings().find((x) => x.id === meetingId);
-  const rows = agendaOrder(S.polls.filter((p) => p.meetingId === meetingId));
+  const rows = agendaOrder(S.polls.filter((p) => p.meetingId === meetingId));   // the meeting's full list: archived drafts take no row
   const votes = await Promise.all(rows.map((r) => getVotesFor(r.poll.id)));
   let log = [], attendance = [];
   try { log = await getLogForMeeting(meetingId); } catch (e) { console.warn(e); }
@@ -146,8 +147,19 @@ async function gatherMeeting(meetingId) {
   });
   return { m, recs, log, attendance };
 }
+// One phone (device id) under more than one name anywhere in the meeting, its
+// ballots and check-ins (voting-21): slug -> "Pat Example (motion 1)". From what
+// is already loaded; nothing extra is read.
+function samePhone(recs, attendance) {
+  const entries = [];
+  recs.forEach((r) => r.votes.forEach((v) => entries.push({ slug: v.slug, name: v.name, sessionIds: v.sessionIds, where: `motion ${r.number}` })));
+  attendance.forEach((a) => { if (a.sessionId) entries.push({ slug: a.slug, name: a.name, sessionIds: [a.sessionId], where: "check-in" }); });
+  const shared = sharedDevices(entries);
+  return (slug) => sharedDeviceWords(shared.get(slug));
+}
 function meetingTables({ m, recs, log, attendance = [] }) {
   const att = Object.fromEntries(attendance.map((a) => [a.slug, a]));
+  const same = samePhone(recs, attendance);
   const numOf = Object.fromEntries(recs.map((r) => [r.poll.id, r.number]));
   const people = new Map();   // slug -> { name, group, motions }
   recs.forEach((r) => r.votes.forEach((v) => {
@@ -173,23 +185,25 @@ function meetingTables({ m, recs, log, attendance = [] }) {
     if (p.supersededBy) notes.push("Replaced by a re-vote");
     if ((p.priorResults || []).length) notes.push(`Re-opened ${p.priorResults.length} time(s); earlier count: ${outcomeWords(p.priorResults[p.priorResults.length - 1], "record")}`);
     motions.push([r.number, p.text, p.amends ? (numOf[p.amends] || "") : "", p.amends ? "Amendment" : "Motion", p.mover || "", p.seconder || "",
-      when(p.openedAt), p.status === "closed" ? when(p.closedAt) : "", ruleWords(t.rule), r.result,
+      // A draft has no Opened time, as on the console: one opened by mistake
+      // and put back to a draft keeps its old openedAt (fix round 11).
+      p.status !== "draft" ? when(p.openedAt) : "", p.status === "closed" ? when(p.closedAt) : "", ruleWords(t.rule), r.result,
       t.weight.favour, t.weight.against, t.weight.abstain, t.count.favour, t.count.against, t.count.abstain,
       `${t.quorumCount} of ${t.quorumNeeded}`, notes.join("; "), p.notes || "", optionsText(t)]);
   });
-  const ballots = [["Number", "Motion", "Name", "Category", "Weight", "Vote", "Remote", "Receipt", "Submissions", "Flagged", "Write-in"]];
+  const ballots = [["Number", "Motion", "Name", "Category", "Weight", "Vote", "Remote", "Receipt", "Submissions", "Flagged", "Write-in", "Same phone as"]];
   recs.forEach((r) => [...r.votes].sort((a, b) => a.name.localeCompare(b.name)).forEach((v) => ballots.push([
     r.number, r.poll.text, v.name, v.isWriteIn ? "Write-in" : groupLabel(groupForVote(v, r.poll)), weightForVote(v, r.poll),
     voteWords(v, r.poll), att[v.slug] && att[v.slug].mode === "remote" ? "Yes" : "", ballotReceipt(r.poll.id, v),
-    v.submissionCount || 1, v.flagged ? "Yes" : "", v.isWriteIn ? "Yes" : ""])));
+    v.submissionCount || 1, v.flagged ? "Yes" : "", v.isWriteIn ? "Yes" : "", same(v.slug)])));
   // Everyone who checked in, was added, or voted.
-  const sheet = [["Name", "Category", "Checked in as", "Time", "Motions voted on", "Note"]];
+  const sheet = [["Name", "Category", "Checked in as", "Time", "Motions voted on", "Note", "Same phone as"]];
   const slugs = new Set([...Object.keys(att), ...people.keys()]);
   [...slugs].map((s) => {
     const a = att[s], e = people.get(s);
     const name = (a && a.name) || (e && e.name) || s;
     const how = a ? `${a.mode === "remote" ? "Remote" : "In the room"}${a.by === "leadership" ? " (added in the Admin console)" : ""}` : "Voted, did not check in";
-    return [name, e ? (e.group === "writein" ? "Write-in" : catLabel(e.group)) : "", how, a ? when(a.at) : "", e ? e.motions.join(", ") : "", (a && a.note) || ""];
+    return [name, e ? (e.group === "writein" ? "Write-in" : catLabel(e.group)) : "", how, a ? when(a.at) : "", e ? e.motions.join(", ") : "", (a && a.note) || "", same(s)];
   }).sort((x, y) => x[0].localeCompare(y[0])).forEach((row) => sheet.push(row));
   const changes = [["Time", "Change", "By", "Details", "Reason"]];
   log.forEach((e) => changes.push([when(e.at), R.logAction ? R.logAction(e.action) : e.action, e.by || "", e.text || "", e.action === "catch-up" ? "" : (e.reason || "")]));
@@ -217,6 +231,10 @@ export async function printMeeting(meetingId) {
   try { data = await gatherMeeting(meetingId); }
   catch (e) { console.error(e); toast("Could not load the results. Check your connection and try again."); return; }
   const { m, recs } = data;
+  // Minutes name no one; the names are in the Excel download's "Same phone as".
+  const same = samePhone(recs, data.attendance || []);
+  const names = new Set([...recs.flatMap((r) => r.votes.map((v) => v.slug)), ...(data.attendance || []).map((a) => a.slug)]);
+  const sharedCount = [...names].filter((s) => same(s)).length;
   const blocks = recs.map((r) => {
     const p = r.poll, t = r.t;
     return `<section class="pr-motion"><h2>${escapeHtml(r.number)}. ${escapeHtml(p.text)}</h2>
@@ -232,5 +250,6 @@ export async function printMeeting(meetingId) {
   showPrint(`<h1>${escapeHtml(meetingLabel(m))}</h1>
     <p class="pr-sub">${m.startedAt ? `Started ${escapeHtml(when(m.startedAt))}. ` : ""}${m.endedAt ? `Ended ${escapeHtml(when(m.endedAt))}. ` : ""}${m.chair ? `Chair: ${escapeHtml(m.chair)}. ` : ""}Printed ${escapeHtml(new Date().toLocaleString())}.</p>
     ${blocks || "<p>No motions on this agenda.</p>"}
+    ${sharedCount ? `<p class="pr-sub">A phone used for more than one name: ${sharedCount} names (votes or check-ins). See "Same phone as" in the Excel download.</p>` : ""}
     <p class="pr-sub">Named ballots are in the Excel download.</p>`);
 }

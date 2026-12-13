@@ -1,13 +1,14 @@
 // ============================================================================
 //  VOTERS' BOARD. Pure functions, no Firebase.
 //
-//  Phones listen to two small documents only: config/live (the board: what is
-//  open, and this meeting's results) and config/roster. Earlier results are in
+//  Phones listen to two small documents: config/live (the board: what is
+//  open, and this meeting's results) and config/roster (and, while it is open,
+//  their own ballot: vote.js). Earlier results are in
 //  config/history, read once when a voter taps "Show earlier results".
 //  Both are built from the motions alone (never from a laptop's selections or
 //  roster names), so two consoles always build the same board.
 // ============================================================================
-import { sortMotions, tsMillis, localDate, agendaOrder } from "./count.js?v=voting-20";
+import { sortMotions, tsMillis, localDate, agendaOrder } from "./count.js?v=voting-21";
 
 const SIZE_CAP = 600000;   // characters of JSON; Firestore's limit is 1 MiB per document
 
@@ -82,7 +83,9 @@ export function boardMeeting(meetings) {
   });
   return best;
 }
-// Agenda numbers of every motion, per meeting.
+// Agenda numbers of every motion, per meeting (agendaOrder over each
+// meeting's full list, Trash and Archived included: saved numbers there are
+// reserved).
 function numbersFor(polls) {
   const byMeeting = {};
   polls.forEach((p) => { if (p.meetingId) (byMeeting[p.meetingId] = byMeeting[p.meetingId] || []).push(p); });

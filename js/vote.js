@@ -1,26 +1,58 @@
 // ============================================================================
-//  VOTER PAGE. Phones listen to two small documents only: config/live (the
-//  board: the open motion and this meeting's results) and config/roster (the
-//  name list). Earlier results are one read of config/history, on a tap.
-//  A phone never listens to ballots: "You voted ..." comes from this phone's
-//  own record of what it sent.
+//  VOTER PAGE. Phones listen to two small documents: config/live (the board:
+//  the open motion and this meeting's results) and config/roster (the name
+//  list). Earlier results are one read of config/history, on a tap.
+//  "You voted ..." comes from this phone's own record of what it sent. Since
+//  voting-21 a phone also listens to ONE ballot: its own, while that motion is
+//  open and it has voted on it, so it can say when Admin removed the vote or
+//  another phone voted under the same name. Never anyone else's ballot, and
+//  never after the motion closes. Coming back to the page (unlocked, back from
+//  another app, back online) reads the board once from the server.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-20";
-import { ORG_NAME } from "./config.js?v=voting-20";
+import { slugify } from "./roster.js?v=voting-21";
+import { ORG_NAME } from "./config.js?v=voting-21";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
-  receiptCode, ballotReceipt, clockTime, isLeader,
-} from "./db.js?v=voting-20";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-20";
-import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-20";
+  receiptCode, ballotReceipt, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
+  leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState, rosterWriteins, isBusy,
+} from "./db.js?v=voting-21";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
+import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-21";
 
+sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
 
 document.title = ORG_NAME;
 const app = document.getElementById("app");
 const sessionId = getSessionId();
+
+// ---- what a screen reader hears (voting-21) --------------------------------------
+// #app is redrawn on every board or roster change, so nothing inside it is a
+// live region (it would be read again on each redraw). Every message is said
+// once, when it is new, from one line outside #app (#sr-say). It is emptied
+// first and filled a moment later, so the same words said twice are read twice;
+// messages that come together are said together. The toast shows the same
+// words and is hidden from screen readers on this page.
+let sayT = null, saying = "";
+function announce(msg) {
+  const el = document.getElementById("sr-say");
+  if (!el || !msg) return;
+  if (!sayT) el.textContent = "";
+  saying = saying ? `${saying} ${msg}` : msg;
+  clearTimeout(sayT);
+  sayT = setTimeout(() => { el.textContent = saying; saying = ""; sayT = null; }, 100);
+}
+function notify(msg) { toast(msg); announce(msg); }
+// A notice drawn from state (a vote removed elsewhere, a write-in turned down):
+// said when it first appears, not on every redraw. tag tells two notices with the
+// same words apart (another motion).
+const saidLast = {};
+function sayOnce(key, text, tag = text) {
+  if (text && tag !== saidLast[key]) announce(text);
+  saidLast[key] = text ? tag : "";
+}
 
 // ---- state -----------------------------------------------------------------
 // The phone's storage, or memory where the browser refuses it (Safari "Block All
@@ -41,26 +73,87 @@ const ls = {
   del(k) { delete kept[k]; try { localStorage.removeItem(k); } catch (e) { /* memory only */ } },
 };
 let me = null;                  // {name,slug,group,weight,isWriteIn}
-try { me = JSON.parse(ls.get("ed_voter") || "null"); } catch (e) { me = null; }
+function storedVoter() { try { return JSON.parse(ls.get("ed_voter") || "null"); } catch (e) { return null; } }
+me = storedVoter();
+// The name list from the server (voting-21). Until config/roster has come from
+// the server the picker shows no names: the built-in list alone may still hold a
+// name Admin removed and miss one Admin added. Then the saved name is checked
+// against it on every redraw (checkMe).
+let rosterReady = false;        // config/roster has come from the server
+let rosterSlow = false;         // ...not within 15 s
+let nameNote = "";              // why the picker is back, said above it
 let voterTab = "vote";          // "vote" | "results"
 let board;                      // undefined: not known yet; null: not created yet; else config/live
 let boardFromCache = false;     // the last board came from the phone's cache (no connection)
 let boardSlow = false;          // no answer from the server within 15 s
-let voteMsg = "";               // a casting problem, shown under the ballot
+// A casting problem: { pollId, number, kind, text, at }. It belongs to its
+// motion: under that motion's ballot it says text; anywhere else it names the
+// motion (msgText). kind: "late", "unknown", "notyet", "offline", "busy", "refused", "limit".
+let voteMsg = null;
 let earlier = { state: "idle" };   // "Show earlier results"
 const stale = new Map();        // motion id -> { timer, state, result } for a late result
 
-// What this phone sent (kept on the phone, last 50 motions): pollId -> { slug, choice, at }.
+// What this phone sent (kept on the phone, last 50 motions): pollId -> { slug,
+// choice, at, code, n, picks, bySlug }. Since voting-21 every name used on this
+// phone keeps its own receipt in bySlug (a shared phone: the second person's
+// vote no longer replaces the first's). The top level is the newest one, as
+// before, so a tab of the previous release still reads it. Read through receiptFor.
 function receipts() { try { return JSON.parse(ls.get("ed_receipts") || "{}") || {}; } catch (e) { return {}; } }
+const own1 = (o, k) => !!o && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, k);
+// The latest of what this phone recorded under this name for this motion, or null.
+function receiptFor(pollId, slug, r = receipts()) {
+  const e = own1(r, pollId) ? r[pollId] : null;
+  if (!e || !slug) return null;
+  const top = e.slug === slug ? e : null;
+  const by = own1(e.bySlug, slug) ? e.bySlug[slug] : null;
+  if (top && by) return (top.at || 0) >= (by.at || 0) ? top : by;
+  return top || by;
+}
+// Each name's entry, an older top-level entry included (it had no bySlug).
+function bySlugOf(e) {
+  const out = e && e.bySlug && typeof e.bySlug === "object" ? { ...e.bySlug } : {};
+  if (e && e.slug && (!own1(out, e.slug) || (out[e.slug].at || 0) < (e.at || 0))) {
+    const { bySlug, ...flat } = e;
+    out[e.slug] = flat;
+  }
+  return out;
+}
 function keepReceipt(pollId, slug, choice, picks, count) {
   const r = receipts();
-  r[pollId] = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count) };
-  if (picks) r[pollId].picks = picks;
-  const ids = Object.keys(r).sort((a, b) => r[b].at - r[a].at).slice(0, 50);
-  const out = {}; ids.forEach((id) => { out[id] = r[id]; });
-  ls.set("ed_receipts", JSON.stringify(out));
+  const entry = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count), n: count || 1 };
+  if (picks) entry.picks = picks;
+  r[pollId] = { ...entry, bySlug: { ...bySlugOf(r[pollId]), [slug]: entry } };
+  ls.set("ed_receipts", JSON.stringify(newest50(r)));
+  forgetAttempt(pollId);   // recorded after all
   checks.delete(pollId);   // a new receipt: an earlier check no longer applies
+  ownStopped = null;
 }
+function newest50(m) {
+  const out = {};
+  Object.keys(m).sort((a, b) => m[b].at - m[a].at).slice(0, 50).forEach((id) => { out[id] = m[id]; });
+  return out;
+}
+// A vote this phone could not confirm (voting-21; last 50 motions): pollId ->
+// { slug, state, at }. "late": it reached the server after voting closed and
+// was not counted. "unknown": no answer, and voting closed before the phone
+// could check. The motion's result card says it, after the toast has gone.
+// A receipt replaces it.
+function attempts() { try { return JSON.parse(ls.get("ed_attempts") || "{}") || {}; } catch (e) { return {}; } }
+function keepAttempt(pollId, slug, state) {
+  const a = attempts();
+  a[pollId] = { slug, state, at: Date.now() };
+  ls.set("ed_attempts", JSON.stringify(newest50(a)));
+}
+function forgetAttempt(pollId) {
+  const a = attempts();
+  if (!a[pollId]) return;
+  delete a[pollId];
+  ls.set("ed_attempts", JSON.stringify(a));
+}
+const ATTEMPT_WORDS = {
+  late: "This phone's vote reached the server after voting closed. It was not counted.",
+  unknown: "This phone could not confirm your vote. Ask ED leadership to check under your name.",
+};
 
 const openMotion = () => (board ? board.open : null);
 
@@ -69,15 +162,17 @@ function startData() {
   // Keep current categories loaded (names for the picker; a late result is
   // counted with them). Not while the name picker is up: re-rendering it would
   // wipe what they are part-way through typing, so only its list is redrawn.
-  onRosterOverrides(() => {
+  const rosterT = setTimeout(() => { if (!rosterReady) { rosterSlow = true; namesChanged(); } }, 15000);
+  onRosterOverrides((groups, snap) => {
+    if (!(snap && snap.metadata && snap.metadata.fromCache)) { rosterReady = true; rosterSlow = false; clearTimeout(rosterT); }
     if (me) { render(); return; }
-    const search = document.getElementById("search");
-    renderNames(search ? search.value : "");
-  });
+    namesChanged();
+  }, { meta: true });
   const slowT = setTimeout(() => { if (board === undefined || boardFromCache) { boardSlow = true; render(); } }, 15000);
   onLive((data, snap) => {
+    liveSeq++;
     const fromCache = !!(snap.metadata && snap.metadata.fromCache);
-    if (!fromCache) { clearTimeout(slowT); boardSlow = false; }
+    if (!fromCache) { clearTimeout(slowT); boardSlow = false; edAccepted(); }
     boardFromCache = fromCache;
     if (fromCache && !data && board !== undefined) { render(); return; }   // keep the last screen
     const prevOpen = openMotion();
@@ -85,16 +180,210 @@ function startData() {
     // upgrade): nothing is open for phones until it exists.
     if (data) board = data;
     else if (!fromCache) board = null;
-    navigate(prevOpen, openMotion());
-    render();
+    boardChanged(prevOpen);
   }, { meta: true, onError: failed });
+}
+// A new board (from the listener, or read on coming back to the page).
+function boardChanged(prevOpen) {
+  const now = openMotion();
+  if ((prevOpen && prevOpen.id) !== (now && now.id)) {
+    ownStopped = null;
+    // A tab in the background (a laptop behind Zoom) says so in its title. A
+    // phone asleep cannot be alerted at all: the chair says it aloud.
+    if (now && document.hidden) document.title = `Vote open${now.number ? `: Motion ${now.number}` : ""}`;
+    else if (!now) document.title = ORG_NAME;
+  }
+  navigate(prevOpen, now);
+  render();
+}
+
+// ---- coming back to the page --------------------------------------------------
+// A phone woken from the background may hold a connection that has quietly
+// died: the board listener says nothing and the screen still shows a vote the
+// chair has closed. So on coming back (visible again, restored from the back
+// button, back online; at most every 5 s) the board is read once from the
+// server. The answer is used only if the listener said nothing meanwhile (its
+// news is newer). No answer within 8 s: "No connection". Nothing waits on it,
+// so it never blocks a vote. A late answer still counts (fix round 6): after a
+// reconnect the listener says nothing when the board has not changed, so that
+// answer, or the next vote the server confirms (a fresh read), is what clears
+// "No connection".
+let liveSeq = 0, lastRecheck = 0, recheckGen = 0;
+async function recheckBoard(force) {
+  if (!started || !member) return false;
+  if (!force && Date.now() - lastRecheck < 5000) return false;
+  lastRecheck = Date.now();
+  const seq = liveSeq, gen = ++recheckGen;
+  const use = (data) => {
+    boardSlow = false; boardFromCache = false;
+    const prevOpen = openMotion();
+    board = data;
+    boardChanged(prevOpen);
+  };
+  const read = getLiveOnce();
+  try {
+    const data = await withTimeout(read, 8000);
+    if (seq !== liveSeq) return true;
+    use(data);
+    return true;
+  } catch (e) {
+    console.warn("board check", e && e.code);
+    if (seq === liveSeq && classify(e) !== "refused") {
+      boardSlow = true; render();
+      if (e && e.code === "timeout") {
+        read.then((data) => { if (seq === liveSeq && gen === recheckGen && boardSlow) use(data); }, () => {});
+      }
+    }
+    return false;
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  document.title = ORG_NAME;
+  recheckBoard();
+});
+window.addEventListener("pageshow", (e) => { if (e.persisted) recheckBoard(); });
+window.addEventListener("online", () => { recheckBoard(); });
+
+// ---- another version on the site (voting-21) -----------------------------------
+// A tab left open between meetings would keep running old code. The page says
+// "A newer version is available" with a Reload button (util.js watchRelease: a
+// small version.txt fetch, no database read). Coming back to the tab, with no
+// motion open and nothing being sent, it reloads by itself; never at load or
+// while open (that could repeat while the site still serves older files), and
+// at most once in 10 minutes.
+let newer = false, cameBack = 0, checkInsOut = 0;
+function reloadIfSafe() {
+  if (!newer || document.visibilityState !== "visible" || Date.now() - cameBack > 5000) return;
+  if (openMotion() || sending || sendingTap || checkInsOut) return;
+  try {
+    if (Date.now() - Number(sessionStorage.getItem("mv_reloaded_at") || 0) < 10 * 60 * 1000) return;
+    sessionStorage.setItem("mv_reloaded_at", String(Date.now()));
+  } catch (e) { return; }   // cannot remember it: never reload by itself
+  location.reload();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  cameBack = Date.now();
+  reloadIfSafe();
+});
+watchRelease(() => {
+  if (!newer) announce("A newer version is available. Reload the page.");
+  newer = true; render(); reloadIfSafe();
+});
+app.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
+
+// ---- this phone's own ballot --------------------------------------------------
+// While a motion is open and this phone has voted on it under the chosen name,
+// one listener on that ballot: Admin may remove it, or another phone may vote
+// under the same name. Snapshots from the cache, or while this phone's own vote
+// is on its way, are ignored, so a phone's own vote never reads as "changed".
+// A refusal (normal once the motion closes) only stops the watch: never a sign-out.
+let own = null;          // { key, pollId, unsub, ballot: undefined (not known yet) | null (gone) | the ballot }
+let ownStopped = null;   // the watch that was refused (not tried again for that motion)
+let sending = 0;         // votes on their way
+function watchOwn() {
+  const open = openMotion();
+  const r = open && me && member ? receiptFor(open.id, me.slug) : null;
+  const key = r ? `${open.id}/${me.slug}` : null;
+  if ((own ? own.key : null) === key) return;
+  if (own) own.unsub();
+  own = null;
+  if (!key || key === ownStopped) return;
+  const pollId = open.id, slug = me.slug;
+  const w = { key, pollId, ballot: undefined, unsub: () => {} };
+  own = w;
+  w.unsub = onOwnBallot(pollId, slug, (b, snap) => {
+    const meta = snap.metadata || {};
+    if (own !== w || meta.fromCache || meta.hasPendingWrites || sending) return;
+    const rc = receiptFor(pollId, slug);
+    // An older copy of this phone's own ballot (its count is behind the receipt).
+    if (b && rc && rc.n && (b.submissionCount || 1) < rc.n && (b.sessionIds || []).includes(sessionId)) return;
+    w.ballot = b;
+    render();
+  }, (e) => {
+    console.warn("own ballot", e && e.code);
+    if (own !== w) return;
+    w.unsub(); own = null; ownStopped = key;
+    render();
+  });
+}
+// "ok", "missing", "changed" or "shared" (count.js ownBallotState); "ok" until known.
+function ownState(open, mine) {
+  if (!mine || !own || own.pollId !== open.id || own.ballot === undefined) return "ok";
+  return ownBallotState(mine, own.ballot, sessionId);
+}
+function ownNote(open, state) {
+  let text = "";
+  if (state === "missing") text = "Your vote is no longer recorded under your name. Please vote again.";
+  else if (state === "changed") text = `Your recorded vote was changed from another device. It now says ${choiceWords(open, own.ballot)}. If that was not you, vote again and tell the chair.`;
+  else if (state === "shared") text = "This name was also used from another device or browser on this motion. If that was not you, tell the chair.";
+  sayOnce("own", text, `${open.id} ${text}`);
+  return text ? `<p class="notice own-note">${icon("alert", 20)}<span>${escapeHtml(text)}</span></p>` : "";
+}
+// What a ballot or receipt says, in words: "Against", "Abstain", "Dr B and Dr C".
+function choiceWords(open, v, extraLabels) {
+  if (v.choice !== "pick") return labelOf(v.choice);
+  const labels = { ...(extraLabels || {}), ...Object.fromEntries((open.options || []).map((o) => [o.id, o.label])) };
+  return (v.picks || []).map((id) => labels[id] || id).join(" and ");
+}
+// A re-vote or run-off says plainly that the earlier round does not carry over,
+// and, if this phone voted in it under this name, what it said then.
+function againHTML(open, mine) {
+  if (!open.revoteOf || mine) return "";
+  const runoff = /^run-off/i.test(open.revoteReason || "");
+  let text = runoff ? "This is a run-off. Please vote again." : "This is a new vote. Votes from the earlier round do not count here. Please vote again.";
+  const r = receiptFor(open.revoteOf, me.slug);
+  if (r) {
+    const prior = board && board.results && board.results[open.revoteOf];
+    const opts = (prior && ((prior.result && prior.result.options) || prior.options)) || [];
+    const said = r.choice === "abstain" ? "abstained"
+      : r.choice === "pick" ? (() => {
+        const labels = Object.fromEntries(opts.map((o) => [o.id, o.label]));
+        const known = (r.picks || []).every((id) => labels[id] || (open.options || []).some((o) => o.id === id));
+        return known ? `voted for ${choiceWords(open, r, labels)}` : "voted";
+      })()
+      : `voted ${labelOf(r.choice)}`;
+    text += ` In the earlier round this phone ${said}. That vote does not carry over.`;
+  }
+  return `<p class="ed-hint again-note"><strong>${escapeHtml(text)}</strong></p>`;
 }
 // Auto-navigate the voter: to the result when the open motion closes, back to
 // the ballot when the next motion opens.
+// A message about another motion stays (it names that motion) for a minute;
+// one about the motion now open is from an earlier round, so it goes.
 function navigate(prev, now) {
   if (!me || (prev && prev.id) === (now && now.id)) return;
-  if (now) { voterTab = "vote"; voteMsg = ""; }
-  else if (prev) voterTab = "results";
+  if (now) {
+    voterTab = "vote";
+    if (voteMsg && (voteMsg.pollId === now.id || Date.now() - voteMsg.at > 60000)) voteMsg = null;
+    // Another motion's ballot was on screen just now (a direct swap, or a
+    // close and then an open): a tap meant for it must not land on this one,
+    // drawn in the same place. The tiles wait 1.5 s under "New motion". Not on
+    // first load, nor after a quiet gap.
+    const recent = (shownBallot && shownBallot !== now.id) || (goneId && goneId !== now.id && Date.now() - goneAt < 5000);
+    if (recent) holdTiles(1500, true);
+    const text = String(now.text || "");
+    announce(`Voting open. ${now.number ? `Motion ${now.number}: ` : ""}${text.length > 200 ? `${text.slice(0, 200)}...` : text}`);
+  } else if (prev) {
+    voterTab = "results";
+    announce("Voting closed. The result is under Results.");
+  }
+}
+// Which motion's ballot is on screen, and which one left it last (and when).
+let shownBallot = null, goneId = null, goneAt = 0, holdUntil = 0, holdT = null, holdNew = false;
+const holding = () => Date.now() < holdUntil;
+// The tiles are off for ms (never shortening a longer hold). isNew: a new
+// motion, said under "New motion"; otherwise a name just chosen.
+function holdTiles(ms, isNew) {
+  const until = Date.now() + ms;
+  if (until <= holdUntil) return;
+  holdUntil = until; holdNew = isNew;
+  clearTimeout(holdT); holdT = setTimeout(render, ms);
+}
+function trackShown(id) {
+  if (shownBallot && shownBallot !== id) { goneId = shownBallot; goneAt = Date.now(); }
+  shownBallot = id;
 }
 // A listener was refused (the ED sign-in is gone) or failed.
 function failed(e) {
@@ -105,6 +394,9 @@ function failed(e) {
 let askAgain = false;
 try { askAgain = !!sessionStorage.getItem("mv_ed_again"); sessionStorage.removeItem("mv_ed_again"); } catch (e) { /* private mode */ }
 function signedOutAgain() {
+  // An ED sign-in the database refuses (rules that do not list this phone's
+  // account) would be refused again after the right password: move first.
+  if (member && !isLeader(member)) leaveRefusedAccount();
   try { sessionStorage.setItem("mv_ed_again", "1"); } catch (e) { /* private mode */ }
   leaderSignOut();
 }
@@ -123,34 +415,90 @@ watchMember((u) => {
 });
 
 // ---- render ----------------------------------------------------------------
+// "No connection" for a minute while the site itself answers: the internet works
+// and only the database is silent (its daily limit, say). Asked once per outage.
+let dbSilent = false, silentT = null;
+function watchSilence() {
+  if (!(boardSlow || (boardFromCache && board !== undefined))) { clearTimeout(silentT); silentT = null; dbSilent = false; return; }
+  if (silentT) return;
+  silentT = setTimeout(async () => { if (await siteAnswers() && silentT) { dbSilent = true; render(); } }, 60000);
+}
+// "No connection" is said when it has lasted 3 s (the first snapshot often comes
+// from the phone's cache), and "Connected again" only after it was said.
+let connSaid = false, connT = null;
+function sayConnection(off) {
+  if (off) {
+    if (!connSaid && !connT) connT = setTimeout(() => { connT = null; connSaid = true; announce("No connection. This screen may be out of date."); }, 3000);
+    return;
+  }
+  clearTimeout(connT); connT = null;
+  if (connSaid) { connSaid = false; announce("Connected again."); }
+}
+// What is on screen now, so a redraw that changes nothing is skipped (voting-21):
+// no blip, nothing typed or opened is lost. "picker": the name picker, which a
+// board or roster change never rebuilds (only its list and the meeting line).
+let lastHtml = null;
 function render() {
-  if (!authKnown) { app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...</p></div>`; return; }
-  if (!member) { app.innerHTML = gateHTML(); wireGate(); return; }
-  if (!me) { app.innerHTML = shell(pickerHTML()); wirePicker(); return; }
+  checkMe();
+  watchSilence();
+  watchOwn();
+  if (!authKnown || !member || !me) trackShown(null);
+  if (!authKnown) { lastHtml = null; app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...</p></div>`; return; }
+  // The password screen is drawn once: a redraw would empty the box being typed in.
+  if (!member) { if (lastHtml !== "gate" || !document.getElementById("edgate")) { lastHtml = "gate"; app.innerHTML = gateHTML(); wireGate(); } return; }
+  if (!me) {
+    if (lastHtml === "picker" && document.getElementById("search")) { pickerChanged(); return; }
+    // Focus on a control that is now gone (Not you?, Continue) goes to the page
+    // title, not the page body; not to the search box (a phone would open its keyboard).
+    const f = document.activeElement, inApp = !!f && f !== app && app.contains(f);
+    lastHtml = "picker"; app.innerHTML = shell(pickerHTML()); wirePicker();
+    if (inApp) app.querySelector(".page-title").focus({ preventScroll: true });
+    return;
+  }
+  trackShown(voterTab === "vote" && openMotion() ? openMotion().id : null);
 
   const tabBtn = (k, l) => `<button type="button" class="tab ${voterTab === k ? "active" : ""}" data-vtab="${k}" aria-pressed="${voterTab === k}">${l}</button>`;
   const tabs = `<nav class="tabs ed-seg" aria-label="Vote or results">${tabBtn("vote", "Vote")}${tabBtn("results", "Results")}</nav>`;
-  const conn = (boardFromCache || boardSlow) && board !== undefined
-    ? `<p class="notice" role="status">${icon("alert", 20)}<span>No connection. Voting will work again when it reconnects. This screen may be out of date.</span></p>` : "";
+  const off = (boardFromCache || boardSlow) && board !== undefined;
+  sayConnection(off);
+  const conn = off
+    ? `<p class="notice">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects. This screen may be out of date."}</span></p>` : "";
   const body = voterTab === "vote" ? `<div class="card stack">${voteBody()}</div>` : resultsBody();
+  const html = shell(conn + tabs + body);
+  if (html === lastHtml) return;
   // A redraw keeps keyboard focus on the same control (a vote tile, an
-  // option, a tab or any button with an id), so voting by keyboard works.
+  // option, a tab or any button with an id), so voting by keyboard works,
+  // without scrolling to it (Android scrolled back to the tapped tile). If that
+  // control is gone (a name just chosen, the tab switched at close, the check
+  // answered), focus lands on the heading of what is shown, or the check's
+  // answer, never on the page body. Focus outside #app is never moved.
   const f = document.activeElement;
-  const key = f && app.contains(f) ? ["data-c", "data-pick", "data-vtab", "data-check", "data-ci", "id"].find((a) => f.hasAttribute(a)) : null;
+  const inApp = !!f && f !== app && app.contains(f);
+  const key = inApp ? ["data-c", "data-pick", "data-draft-abstain", "data-vtab", "data-check", "data-ci", "data-fold", "id"].find((a) => f.hasAttribute(a)) : null;
   const val = key ? f.getAttribute(key) : null;
-  app.innerHTML = shell(conn + tabs + body);
+  app.innerHTML = html;
+  lastHtml = html;
   wireVoter();
-  if (key) {
-    const again = app.querySelector(`[${key}="${CSS.escape(val)}"]`);
-    if (again) again.focus();
-  }
+  let again = key ? app.querySelector(`[${key}="${CSS.escape(val)}"]`) : null;
+  if (!again && key === "data-check") again = app.querySelector(`[data-checknote="${CSS.escape(val)}"]`);
+  // A control that is there but off (Submit vote while sending, the tiles
+  // held for a new motion) cannot take focus: the heading takes it instead.
+  if (again && again.disabled) again = null;
+  if (!again && inApp) again = app.querySelector("[data-land]") || app.querySelector(".page-title");
+  if (again) again.focus({ preventScroll: true });
 }
 
 function shell(inner) {
-  const m = board && board.meeting;
   return `<header class="topbar"><span class="ed-badge" aria-hidden="true">ED</span><span class="brand">MGH Emergency Department</span></header>
-    <h1 class="ed-title page-title">Motion Voting</h1>
-    <p class="lede">${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}. ` : ""}Tap to cast your vote. Results update live.</p>${inner}`;
+    <h1 class="ed-title page-title" tabindex="-1">Motion Voting</h1>
+    <p class="lede">${ledeHTML()}</p>${updateHTML()}${inner}`;
+}
+function ledeHTML() {
+  const m = board && board.meeting;
+  return `${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}. ` : ""}Tap to cast your vote. Results update live.`;
+}
+function updateHTML() {
+  return newer ? `<p class="notice update-note">${icon("alert", 20)}<span>A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button></span></p>` : "";
 }
 function niceDate(d) {
   if (!d) return "";
@@ -165,7 +513,9 @@ function gateHTML() {
   return `<div class="gate-screen"><div class="card gate">
     <span class="ed-badge" aria-hidden="true">ED</span>
     <h1>Motion Voting</h1>
-    <p class="ed-muted">${askAgain ? "Please enter the ED password again." : "Enter the ED password to vote."}</p>
+    <p class="ed-muted">${!askAgain ? "Enter the ED password to vote."
+      : edRefusals() >= 2 ? "The voting database needs an update. Tell the chair, then enter the ED password again."
+      : "This phone's sign-in was not accepted. Enter the ED password again."}</p>
     <form id="edgate" class="gate-form" autocomplete="on">
       <input class="pw-user" type="text" name="username" autocomplete="username" value="ED password" tabindex="-1" aria-hidden="true" />
       <label class="ed-label" for="edpw">ED password
@@ -200,18 +550,20 @@ function wireGate() {
 
 // ---- name picker -----------------------------------------------------------
 function pickerHTML() {
-  return `<div class="card stack">
+  return `<div class="card stack">${nameNote ? `
+    <p class="notice name-note">${icon("alert", 20)}<span>${escapeHtml(nameNote)}</span></p>` : ""}
     <p class="notice">${icon("warn", 20)}<span>Choose <strong>your own name only</strong> and vote once. Votes are linked to your name and device and checked for duplicates.</span></p>
     <label class="ed-label" for="search">Find your name
       <input class="ed-field" id="search" type="text" placeholder="Start typing your name" autocomplete="off" />
     </label>
-    <ul id="namelist" class="namelist" role="listbox" aria-label="Physicians"></ul>
+    <div id="name-confirm" class="card-inset stack-sm name-confirm hide" role="group" aria-labelledby="name-ask"></div>
+    <ul id="namelist" class="namelist" aria-label="Physicians"></ul>
     <button id="writein-btn" type="button" class="ed-btn ed-btn-plain linkbtn" aria-expanded="false" aria-controls="writein-box">My name isn't listed</button>
     <div id="writein-box" class="hide stack">
       <label class="ed-label" for="writein">Type your full name
         <input class="ed-field" id="writein" type="text" placeholder="First Last" autocomplete="off" />
       </label>
-      <button id="writein-confirm" type="button" class="ed-btn ed-btn-filled">Continue</button>
+      <button id="writein-confirm" type="button" class="ed-btn ed-btn-filled"${rosterReady ? "" : " disabled"}>Continue</button>
       <p class="ed-hint">New names are added to the record for leadership to review.</p>
     </div>
   </div>`;
@@ -219,24 +571,61 @@ function pickerHTML() {
 function renderNames(filter = "") {
   const el = document.getElementById("namelist");
   if (!el) return;
+  if (!rosterReady) {
+    el.innerHTML = `<li class="none">${rosterSlow
+      ? "The list has not loaded yet. Check your connection." : "Loading the list of names..."}</li>`;
+    return;
+  }
   const f = filter.trim().toLowerCase();
   const list = currentRoster().filter((p) => p.name.toLowerCase().includes(f));
   el.innerHTML = list.length
-    ? list.map((p) => `<li data-slug="${escapeHtml(p.slug)}" tabindex="0" role="option" aria-selected="false">${escapeHtml(p.name)}</li>`).join("")
-    : `<li class="none" role="option" aria-disabled="true" aria-selected="false">No match. Use “My name isn't listed” below.</li>`;
+    ? list.map((p) => `<li data-slug="${escapeHtml(p.slug)}"><button type="button" class="name">${escapeHtml(p.name)}</button></li>`).join("")
+    : `<li class="none">No match. Use “My name isn't listed” below.</li>`;
+}
+// Said when typing pauses: how many names match the search box.
+let matchT = null;
+function sayMatches() {
+  const search = document.getElementById("search");
+  if (!search || !rosterReady || !search.value.trim()) return;
+  const n = document.querySelectorAll("#namelist li[data-slug]").length;
+  announce(n === 0 ? "No match. Use My name isn't listed." : n === 1 ? "1 name matches." : `${n} names match.`);
+}
+// The picker is up and the board or the roster changed: only the meeting line,
+// the newer-version notice and the list change. The search box, the write-in
+// box and what is typed in them, and the keyboard, stay as they are.
+function pickerChanged() {
+  const lede = app.querySelector(".lede");
+  if (lede) lede.innerHTML = ledeHTML();
+  if (newer && lede && !app.querySelector(".update-note")) lede.insertAdjacentHTML("afterend", updateHTML());
+  namesChanged();
+}
+// The list (or the roster's arrival) changed while the picker is up.
+// Keyboard or screen-reader focus on a name stays on that name (or goes to
+// the search box if the name left the list), never down to the page.
+function namesChanged() {
+  const search = document.getElementById("search");
+  const was = document.activeElement && document.activeElement.closest ? document.activeElement.closest("#namelist li") : null;
+  const slug = was ? was.dataset.slug || "" : null;
+  renderNames(search ? search.value : "");
+  if (was) {
+    const b = slug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(slug)}"] button`) : null;
+    (b || search || document.getElementById("namelist")).focus();
+  }
+  const go = document.getElementById("writein-confirm");
+  if (go) go.disabled = !rosterReady;
 }
 function wirePicker() {
   renderNames();
   const search = document.getElementById("search");
-  search.addEventListener("input", () => renderNames(search.value));
-  // Enter / Space on a focused name does what a tap does (keyboard users)
-  document.getElementById("namelist").addEventListener("keydown", (e) => {
-    if ((e.key === "Enter" || e.key === " ") && e.target.closest("li[data-slug]")) { e.preventDefault(); e.target.click(); }
+  search.addEventListener("input", () => {
+    renderNames(search.value);
+    clearTimeout(matchT); matchT = setTimeout(sayMatches, 600);
   });
+  // Each name is a button: a tap, Enter or Space, or a screen reader, all click it.
   document.getElementById("namelist").addEventListener("click", (e) => {
     const li = e.target.closest("li[data-slug]"); if (!li) return;
     const p = rosterPerson(li.dataset.slug); if (!p) return;
-    setVoter({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false });
+    askName({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false }, li.dataset.slug);
   });
   document.getElementById("writein-btn").addEventListener("click", (e) => {
     const open = !document.getElementById("writein-box").classList.toggle("hide");
@@ -244,61 +633,188 @@ function wirePicker() {
     if (open) document.getElementById("writein").focus();
   });
   document.getElementById("writein-confirm").addEventListener("click", () => {
+    if (!rosterReady) return;
     const name = document.getElementById("writein").value.trim();
-    if (name.length < 3) { toast("Please type your full name."); return; }
+    if (name.length < 3) { notify("Please type your full name."); return; }
     const slug = slugify(name);
     const p = rosterPerson(slug);
-    if (p) {
-      setVoter({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false });
-    } else {
-      setVoter({ name, slug, group: "writein", weight: 0, isWriteIn: true });
-    }
+    if (p) askName({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false }, null);
+    else askName({ name, slug, group: "writein", weight: 0, isWriteIn: true }, null);
   });
 }
+// A tap on a name asks first, in large type: the name next to yours is one
+// slip away, and a vote under it counts for that person (voting-21). Only
+// "Yes, that's me" sets the name; "Pick again" goes back to the list.
+const YES_WAIT_MS = 500;
+let askedAt = 0;   // when the "Vote as" question last appeared (0: not showing)
+// The card pushes the list down about two rows, so the second tap of a double
+// tap lands on "Yes, that's me" or on a name above the one tapped (or, from
+// the write-in Continue, on a listed name). For half a second after the
+// question appears those taps are ignored: the question keeps the name tapped
+// first (fix round 4).
+function justAsked() { return askedAt > 0 && Date.now() - askedAt < YES_WAIT_MS; }
+function askName(v, fromSlug) {
+  const box = document.getElementById("name-confirm");
+  if (!box) return;
+  if (!box.classList.contains("hide") && justAsked()) return;
+  box.innerHTML = `<p class="ask" id="name-ask">Vote as <strong>${escapeHtml(v.name)}</strong>?</p>
+    <div class="row"><button type="button" id="name-yes" class="ed-btn ed-btn-filled" data-wait="1">Yes, that's me</button>
+      <button type="button" id="name-back" class="ed-btn ed-btn-plain">Pick again</button></div>`;
+  box.classList.remove("hide");
+  askedAt = Date.now();
+  // Yes ignores a tap in that half second by the clock alone: no
+  // aria-disabled, so a screen reader landing on it never hears "dimmed" or
+  // "disabled" (data-wait only tells the tests when the wait is over).
+  const yes = document.getElementById("name-yes");
+  setTimeout(() => yes.removeAttribute("data-wait"), YES_WAIT_MS);
+  yes.addEventListener("click", () => { if (!justAsked()) setVoter(v); });
+  document.getElementById("name-back").addEventListener("click", () => {
+    askedAt = 0;
+    box.classList.add("hide"); box.innerHTML = "";
+    const li = fromSlug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(fromSlug)}"] button`) : null;
+    (li || document.getElementById(fromSlug ? "search" : "writein")).focus();
+  });
+  yes.focus();
+}
 function setVoter(v) {
-  if (deviceBound() && deviceBound() !== v.slug) { toast("This device has already voted."); return; }
-  me = v; ls.set("ed_voter", JSON.stringify(v)); render();
+  if (deviceBound() && deviceBound() !== v.slug) { notify("This device has already voted."); return; }
+  me = v; ls.set("ed_voter", JSON.stringify(v));
+  nameChanged();
+  // Back to a name this phone voted under on the open motion: its vote is
+  // shown again and the phone is locked to it, as before Switch voter.
+  const open = openMotion();
+  if (!deviceBound() && open && receiptFor(open.id, v.slug)) ls.set("ed_bound", v.slug);
+  // The ballot is drawn where "Yes, that's me" was: a quick second tap must
+  // not land on a vote tile. The tiles wait a moment (voting-21).
+  if (open) holdTiles(700, false);
+  render();
+}
+// A new name on this phone: messages about the last name's vote or check-in
+// are not this person's.
+function nameChanged() {
+  voteMsg = null; checkInMsg = ""; checkInAgain = false; checks.clear();
+  voterTab = "vote"; clearDraft(); nameNote = "";
 }
 function deviceBound() { return ls.get("ed_bound"); }
 
+// ---- the saved name against the list (voting-21) --------------------------------
+// A phone keeps its name for months. Once the list has come from the server:
+// a listed name that is no longer listed (Admin removed it, or re-spelled it)
+// is cleared and the picker asks again. Its lock goes too: a removed name has no
+// vote, so the lock protects nothing. ed_session_id stays, so Admin still sees
+// one phone used for two names. A write-in Admin has since added under the same
+// spelling becomes the listed name. A write-in is never cleared (a real
+// non-physician would only type it again): voteBody says where it stands.
+// Not while a vote is on its way: its lock and receipt follow it.
+function checkMe() {
+  if (!me || !me.slug || !rosterReady || sending || sendingTap) return;
+  const p = rosterPerson(me.slug);
+  if (p && me.isWriteIn) {
+    me = { name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false };
+    ls.set("ed_voter", JSON.stringify(me));
+  } else if (!p && !me.isWriteIn) {
+    dropName("Your name was changed on the list. Please find your name again.");
+  }
+}
+// Back to the picker: the name goes, and the lock if it is this name's.
+function dropName(note) {
+  if (deviceBound() === me.slug) ls.del("ed_bound");
+  ls.del("ed_voter"); me = null;
+  nameChanged(); nameNote = note;
+  announce(note);
+}
+// Under "Voting as", for a write-in: marked "Not a physician" (with a way back
+// to the list), or still new. Points are never mentioned to voters.
+function writeinNote() {
+  if (!rosterReady || !me.isWriteIn || rosterPerson(me.slug)) return "";
+  const wi = rosterWriteins();
+  if (own1(wi, me.slug) && wi[me.slug] && wi[me.slug].status === "dismissed") {
+    sayOnce("writein", "Your name is not on the physicians list. If you are on it under another spelling, tap Find my name.");
+    return `<div class="notice writein-note">${icon("alert", 20)}<span>Your name is not on the physicians list. If you are on it under another spelling, tap Find my name.
+      <button type="button" id="find-name" class="ed-btn ed-btn-tinted btn-sm">Find my name</button></span></div>`;
+  }
+  sayOnce("writein", "");
+  return `<p class="ed-hint writein-note">Your name is new to the list. ED leadership will review it.</p>`;
+}
+
+// ---- every tab on the phone follows the phone's name (voting-21) ----------------
+// Each QR scan can open a new tab. A name changed in one tab (Not you?, Switch
+// voter) is the phone's name in every tab: another tab hears it (a storage
+// event) or reads it on coming back (pageshow, visible again). Before sending,
+// a tab checks the name once more; if it moved, nothing is sent.
+const nameSlug = (v) => (v && v.slug) || null;
+function syncVoter() {
+  const now = storedVoter();
+  if (nameSlug(now) === nameSlug(me)) {
+    if (now) { me = now; render(); }   // the same name: receipts or check-ins may have changed
+    return false;                      // no name on either side: the picker stays as typed
+  }
+  me = now; nameChanged(); render();
+  return true;
+}
+// The phone's name moved since this tab last drew: switch to it, send nothing.
+function nameMoved(what = "vote") {
+  if (nameSlug(storedVoter()) === nameSlug(me)) return false;
+  syncVoter();
+  notify(me ? `This phone is now voting as ${me.name}. Check the name, then ${what} again.`
+    : `The name on this phone was changed. Choose your name, then ${what} again.`);
+  return true;
+}
+const PHONE_KEYS = new Set(["ed_voter", "ed_bound", "ed_receipts", "ed_checkin"]);
+window.addEventListener("storage", (e) => { if (e.key === null || PHONE_KEYS.has(e.key)) syncVoter(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) syncVoter(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncVoter(); });
+
 // ---- vote tab --------------------------------------------------------------
 const CHOICES = [["favour", "In favour", "check"], ["against", "Against", "x"], ["abstain", "Abstain", "minus"]];
+const amendOpen = new Set();   // motions whose "Amendment to motion N" fold is open: a redraw keeps it open
 function voteBody() {
   // Every voter (courtesy and write-ins included) sees the same ballot. The
   // weighting (0 for courtesy) is applied behind the scenes; leadership sees it
   // in the Voters table, but it is never surfaced to the voter.
-  // Once any vote is cast on this device it is locked to that person, so you
-  // can't switch names and vote again. (Correcting a mis-tap is only possible
-  // before your first vote.)
+  // Once a vote is cast on this device it is locked to that name: "Not you?"
+  // becomes "Switch voter", which says the vote already cast stays counted and
+  // to tell the chair if it was not yours (only Admin can remove it). A name is
+  // confirmed before it is used ("Vote as <Name>?"), so a mis-tap is caught
+  // before the first vote. The console marks a phone used for more than one name.
   const bound = deviceBound();
   const head = `<div class="voter-line"><span class="ed-muted">Voting as <strong>${escapeHtml(me.name)}</strong></span>
     ${bound ? `<button type="button" id="switch-voter" class="ed-btn ed-btn-plain linkbtn">Switch voter</button>`
-            : `<button type="button" id="change-name" class="ed-btn ed-btn-plain linkbtn">Not you?</button>`}</div>`;
+            : `<button type="button" id="change-name" class="ed-btn ed-btn-plain linkbtn">Not you?</button>`}</div>${writeinNote()}`;
   if (board === undefined && !boardSlow) return head + `<p class="ed-hint">Connecting...</p>`;
   const ci = checkInHTML();
-  if (board === undefined) return head + `<p class="notice">${icon("alert", 20)}<span>No connection. Voting will work again when it reconnects.</span></p>`;
+  if (board === undefined) return head + `<p class="notice">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects."}</span></p>`;
   const open = openMotion();
   if (open) {
-    // Only reveal a choice if THIS device sent it for this name: you can't
-    // peek at how another person voted.
-    const r = receipts()[open.id];
-    const mine = deviceBound() === me.slug && r && r.slug === me.slug ? r : null;
-    if (open.kind === "choice") return head + ci + choiceBallot(open, mine) + receiptLine(open, mine);
-    const tile = ([c, l, ic]) => `<button type="button" class="vote" data-c="${c}" aria-pressed="${!!(mine && mine.choice === c)}">${icon(ic, 26)}${l}</button>`;
+    // Only reveal a choice THIS device sent under this name (its receipt):
+    // you can't peek at how another person voted.
+    const sent = receiptFor(open.id, me.slug);
+    // What the server holds under this name, once known: gone or changed
+    // elsewhere, the phone no longer shows its vote as recorded.
+    const state = ownState(open, sent);
+    const mine = state === "missing" || state === "changed" ? null : sent;
+    const note = ownNote(open, state);
+    // Several picks: the tiles this phone sent are unticked once, too.
+    if (!mine && sent && draft.pollId === open.id && draft.slug === me.slug && !draft.cleared) draft = { ...freshDraft(open.id, me.slug, null), cleared: true };
+    // The check-in card goes under the ballot while a motion is open, so
+    // nothing it does (a tap, Skip, a message) can move the vote tiles.
+    if (open.kind === "choice") return head + choiceBallot(open, mine, note) + receiptLine(open, mine) + ci;
+    const busy = busyTap(open);
+    const tile = ([c, l, ic]) => `<button type="button" class="vote${busy && busy.choice === c ? " sending" : ""}" data-c="${c}" aria-pressed="${!!(mine && mine.choice === c)}"${busy && busy.choice === c ? ` aria-busy="true"` : ""}${holding() ? " disabled" : ""}>${icon(ic, 26)}${l}</button>`;
     const revote = open.revoteOf ? `<p class="ed-hint"><span class="ed-pill ed-pill-info">Re-vote</span> Reason: ${escapeHtml(open.revoteReason || "")}</p>` : "";
-    return head + ci + `
-      <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>
+    return head + `
+      <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
       ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
-      <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}
-      ${open.amendsNumber ? `<details class="about amend-fold"><summary>Amendment to motion ${escapeHtml(open.amendsNumber)}</summary><p class="ed-hint">${escapeHtml(open.amendsText || "")}</p></details>` : ""}
+      <h2 class="motion-text" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
+      ${open.amendsNumber ? `<details class="about amend-fold" data-amend="${escapeHtml(open.id)}"${amendOpen.has(open.id) ? " open" : ""}><summary data-fold="${escapeHtml(open.id)}">Amendment to motion ${escapeHtml(open.amendsNumber)}</summary><p class="ed-hint">${escapeHtml(open.amendsText || "")}</p></details>` : ""}
       ${(open.threshold || (open.rule && open.rule.threshold)) === "twoThirds" ? `<p class="ed-hint">Needs two-thirds of the points cast to pass.</p>` : ""}
       <div class="votes" role="group" aria-label="Your vote">${CHOICES.map(tile).join("")}</div>
-      ${voteMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(voteMsg)}</span></p>` : ""}
+      ${sendingLine(busy)}${voteMsgHTML(open)}${note}
       <p class="ed-hint">${mine ? `You voted <strong>${escapeHtml(labelOf(mine.choice))}</strong>. You can change it until voting closes.`
-        : "You can change your vote until leadership closes the motion."}</p>${receiptLine(open, mine)}`;
+        : "You have not voted on this yet."}</p>${receiptLine(open, mine)}${ci}`;
   }
-  return head + ci + `<div class="ed-empty">${icon("clock", 40)}
-    <strong>No motion open right now</strong>
+  return head + voteMsgHTML(null) + ci + `<div class="ed-empty">${icon("clock", 40)}
+    <strong data-land tabindex="-1">No motion open right now</strong>
     <span>${board === null ? "Voting starts once the Admin console has been opened." : "Closed motions appear under Results."}</span></div>`;
 }
 
@@ -307,94 +823,224 @@ function voteBody() {
 function receiptLine(open, mine) {
   if (!mine || !mine.code) return "";
   const what = mine.choice === "pick" ? "your picks" : labelOf(mine.choice);
-  return `<p class="ed-hint receipt-line">Recorded: ${escapeHtml(what)}. Receipt <span class="receipt-code">${escapeHtml(mine.code)}</span>. ${escapeHtml(clockTime(mine.at))}.</p>
-    ${checks.has(open.id) ? checkNote(checks.get(open.id))
+  return `<p class="ed-hint receipt-line">Recorded${open.number ? ` for Motion ${escapeHtml(open.number)}` : ""}: ${escapeHtml(what)}. Receipt <span class="receipt-code">${escapeHtml(mine.code)}</span>. ${escapeHtml(clockTime(mine.at))}.</p>
+    ${checks.has(open.id) ? checkNote(open.id, checks.get(open.id))
       : `<div><button type="button" class="ed-btn ed-btn-tinted btn-sm" data-check="${escapeHtml(open.id)}">Check my recorded vote</button></div>`}`;
 }
-function checkNote(c) {
-  return `<p class="${c.ok ? "ed-hint" : "notice"}" role="status">${c.ok ? "" : icon("alert", 18)}<span>${escapeHtml(c.text)}</span></p>`;
+// The newest tap, while it is on its way to this motion.
+function busyTap(open) { return sendingTap && sendingTap.pollId === open.id ? sendingTap : null; }
+function sendingLine(busy) {
+  return busy ? `<p class="ed-hint sending-line">Sending your vote... keep this page open.</p>` : "";
+}
+function newMotionPill() {
+  return holding() && holdNew ? ` <span class="ed-pill ed-pill-warn new-motion">New motion</span>` : "";
+}
+// What a casting problem says where it is shown. Under its own motion's ballot,
+// its text. Anywhere else it names its motion (the phone may have moved on to
+// the next one before the answer came), and says what is open now.
+function msgText(m, open) {
+  if (open && m.pollId === open.id) return m.text;
+  if ((!open && !m.number) || m.kind === "limit") return m.text;
+  const subject = m.number ? `Motion ${m.number}` : open ? "The last motion" : "Voting";
+  let t = m.kind === "late" ? `${subject} closed before your vote reached it. It was not counted.${/earlier vote stands/.test(m.text) ? " Your earlier vote stands." : ""}`
+    : m.kind === "unknown" || m.kind === "notyet" ? `${subject} closed before this phone heard back. Your vote may have been counted. Ask ED leadership to check under your name.`
+    : `${subject} closed. Your vote on it was not recorded.`;
+  if (open) t += ` ${open.number ? `Motion ${open.number}` : "A new motion"} is open now: vote below.`;
+  return t;
+}
+function voteMsgHTML(open) {
+  return voteMsg ? `<p class="ed-error err">${icon("alert", 18)}<span>${escapeHtml(msgText(voteMsg, open))}</span></p>` : "";
+}
+function checkNote(id, c) {
+  return `<p class="${c.ok ? "ed-hint" : "notice"}" data-checknote="${escapeHtml(id)}" tabindex="-1">${c.ok ? "" : icon("alert", 18)}<span>${escapeHtml(c.text)}</span></p>`;
 }
 
 // ---- check-in (only while the meeting is open and check-in is on) -----------
-// One tap, never needed to vote. Kept on the phone: meetingId -> { slug, mode }.
-let checkInMsg = "", checkInAgain = false;
+// One tap, never needed to vote. Kept on the phone: meetingId -> { slug, mode,
+// bySlug } (since voting-21 one per name, like the receipts; the top level is
+// the newest, for a tab of the previous release). Read through checkInOf.
+// checkInFor: the meeting the message and the Change view belong to.
+let checkInMsg = "", checkInAgain = false, checkInFor = null, checkInSeq = 0;
 function checkIns() { try { return JSON.parse(ls.get("ed_checkin") || "{}") || {}; } catch (e) { return {}; } }
 function keepCheckIn(mid, rec) {
-  const c = checkIns(); c[mid] = rec;
+  const c = checkIns();
+  const e = own1(c, mid) ? c[mid] : null;
+  const by = e && e.bySlug && typeof e.bySlug === "object" ? { ...e.bySlug } : {};
+  if (e && e.slug && !own1(by, e.slug)) by[e.slug] = { slug: e.slug, mode: e.mode };
+  c[mid] = { ...rec, bySlug: { ...by, [rec.slug]: rec } };
   ls.set("ed_checkin", JSON.stringify(c));
+}
+// What this phone recorded for this name at this meeting, or null.
+function checkInOf(mid, slug) {
+  const c = checkIns();
+  const e = own1(c, mid) ? c[mid] : null;
+  if (!e || !slug) return null;
+  if (e.slug === slug) return { slug, mode: e.mode };   // the newest (also what an older tab wrote)
+  return own1(e.bySlug, slug) ? e.bySlug[slug] : null;
 }
 function checkInHTML() {
   const m = board && board.meeting;
   if (!m || m.status !== "open" || !m.checkIn) return "";
-  const rec = checkIns()[m.id];
-  if (rec && rec.slug === me.slug && !checkInAgain) {
-    if (rec.mode === "skip") return "";
+  // A new meeting starts clean: nothing left over from the last one.
+  if (m.id !== checkInFor) { checkInFor = m.id; checkInMsg = ""; checkInAgain = false; }
+  const rec = checkInOf(m.id, me.slug);
+  if (rec && !checkInAgain) {
+    if (rec.mode === "skip") return `<p class="ed-hint checked-in">Not checked in. <button type="button" id="ci-again" class="ed-btn ed-btn-plain linkbtn">Check in</button></p>`;
     return `<p class="ed-hint checked-in">Checked in: ${rec.mode === "remote" ? "remote" : "in the room"}. <button type="button" id="ci-change" class="ed-btn ed-btn-plain linkbtn">Change</button></p>`;
   }
+  // Change (a check-in is on the server): only Admin can take a name off
+  // attendance, so the phone offers no Skip that would look like it did.
+  const changing = rec && rec.mode !== "skip";
   return `<div class="card-inset stack-sm checkin-card" role="group" aria-labelledby="ci-title">
     <p id="ci-title"><strong>Checking in to ${escapeHtml(m.title)}.</strong> Where are you joining from?</p>
-    <div class="row"><button type="button" class="ed-btn ed-btn-filled btn-sm" data-ci="room">In the room</button>
+    <div class="row"><button type="button" class="ed-btn ed-btn-tinted btn-sm" data-ci="room">In the room</button>
       <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-ci="remote">Remote</button>
-      <button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="skip">Skip</button></div>
-    ${checkInMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(checkInMsg)}</span></p>` : ""}
+      ${changing ? `<button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="keep">Keep as is</button>`
+        : `<button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="skip">Skip</button>`}</div>
+    ${changing ? `<p class="ed-hint">To take your name off attendance, ask the chair.</p>` : ""}
+    ${checkInMsg ? `<p class="ed-error err">${icon("alert", 18)}<span>${escapeHtml(checkInMsg)}</span></p>` : ""}
   </div>`;
 }
 async function doCheckIn(mode) {
   const m = board && board.meeting;
-  if (!m) return;
+  if (!m || !me) return;
+  if (nameMoved("check in")) return;
   checkInMsg = "";
-  if (mode === "skip") { keepCheckIn(m.id, { slug: me.slug, mode: "skip" }); checkInAgain = false; render(); return; }
-  try {
-    await withTimeout(checkIn(m.id, me, mode, sessionId), 10000);
-    keepCheckIn(m.id, { slug: me.slug, mode });
+  if (mode === "keep") { checkInAgain = false; render(); focusId("ci-change"); return; }
+  if (mode === "skip") { keepCheckIn(m.id, { slug: me.slug, mode: "skip" }); checkInAgain = false; render(); focusId("ci-again"); return; }
+  const who = me, seq = ++checkInSeq;
+  // Still this meeting, still open, and no newer tap since this one.
+  const current = () => seq === checkInSeq && board && board.meeting && board.meeting.id === m.id && board.meeting.status === "open";
+  const sent = checkIn(m.id, who, mode, sessionId);
+  checkInsOut++;
+  const out = () => { checkInsOut--; };
+  sent.then(out, out);
+  const done = () => {
+    keepCheckIn(m.id, { slug: who.slug, mode });
+    if (!me || me.slug !== who.slug) return;
+    checkInMsg = "";
     checkInAgain = false;
-    toast(mode === "remote" ? "Checked in: remote." : "Checked in: in the room.");
-  } catch (e) {
+    notify(mode === "remote" ? "Checked in: remote." : "Checked in: in the room.");
+  };
+  // Refused: this phone's board may be out of date (the meeting may have
+  // ended), so read it once before choosing the words.
+  const failed = async (e) => {
     console.warn(e);
-    if (classify(e) === "refused") checkInMsg = board && board.meeting && board.meeting.status === "open" ? "Check-in is not available yet." : "Check-in is closed.";
-    else checkInMsg = "Not sent: no connection. Try again.";
+    if (classify(e) !== "refused") { checkInMsg = "Not sent: no connection. Try again."; announce(checkInMsg); return; }
+    await recheckBoard(true);
+    const now = board && board.meeting;
+    if (now && now.id === m.id && now.status === "open") { checkInMsg = "Check-in is not available yet."; announce(checkInMsg); return; }
+    checkInMsg = "Check-in is closed for this meeting.";
+    notify(checkInMsg);   // the card itself has gone with the meeting
+  };
+  try {
+    await withTimeout(sent, 10000);
+    done();
+  } catch (e) {
+    if (e && e.code === "timeout") {
+      // Nothing is queued: the answer may still come. If it does, it counts.
+      checkInMsg = "No answer yet. Tap again, or wait.";
+      announce(checkInMsg);
+      sent.then(() => { if (current()) { done(); render(); } },
+        async (err) => { if (current()) { await failed(err); render(); } });
+    } else if (current()) await failed(e);
+    else console.warn(e);
   }
   render();
 }
+// Keyboard focus stays on the check-in line or card after it is redrawn.
+function focusId(id) { const el = document.getElementById(id); if (el) el.focus({ preventScroll: true }); }
+function focusCard() { const el = document.querySelector('button[data-ci="room"]'); if (el) el.focus({ preventScroll: true }); }
 
 // A question or election: one tile per option, plus Abstain. Picking 1: a tap
-// is the vote. Picking more: tiles toggle, then "Submit vote".
-let picking = { pollId: null, picks: new Set() };
-function choiceBallot(open, mine) {
+// is the vote. Picking more (voting-21): the tiles and Abstain only choose, and
+// "Submit vote" sends. What is ticked is a draft that belongs to one motion and
+// one name (a new name on a shared phone starts empty), and the screen always
+// says whether it has been sent. While it is on its way the ballot is locked.
+let draft = { pollId: null, slug: null, picks: new Set(), abstain: false };
+function freshDraft(pollId, slug, mine) {
+  return { pollId, slug, picks: new Set(mine && mine.choice === "pick" ? mine.picks || [] : []), abstain: !!(mine && mine.choice === "abstain") };
+}
+function clearDraft() { draft = freshDraft(null, null, null); }
+// The draft as a ballot: Abstain, or the picks in the question's option order
+// (so the same picks are never a new submission).
+function draftBallot(open) {
+  return draft.abstain ? ["abstain", []] : ["pick", (open.optionIds || []).filter((id) => draft.picks.has(id))];
+}
+function choiceBallot(open, mine, note) {
   const seats = open.seats || 1;
   const multi = seats > 1;
-  if (picking.pollId !== open.id) picking = { pollId: open.id, picks: new Set(mine && mine.choice === "pick" ? mine.picks || [] : []) };
-  const chosen = (id) => (multi ? picking.picks.has(id) : !!(mine && mine.choice === "pick" && (mine.picks || []).includes(id)));
-  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}">${escapeHtml(o.label)}</button>`).join("");
+  if (multi && (draft.pollId !== open.id || draft.slug !== me.slug)) draft = freshDraft(open.id, me.slug, mine);
+  // What this phone recorded under this name, and whether the ticks differ from it.
+  const sentPicks = mine && mine.choice === "pick" ? mine.picks || [] : [];
+  const sentAbstain = !!(mine && mine.choice === "abstain");
+  const dirty = multi && (draft.abstain !== sentAbstain || draft.picks.size !== sentPicks.length || sentPicks.some((id) => !draft.picks.has(id)));
+  const valid = draft.abstain || draft.picks.size > 0;
+  const chosen = (id) => (multi ? draft.picks.has(id) : !!(mine && mine.choice === "pick" && (mine.picks || []).includes(id)));
+  const unsent = (id) => multi && draft.picks.has(id) && !sentPicks.includes(id);
+  // On its way: the tapped tile (one pick), Abstain, or Submit (several picks).
+  const busy = busyTap(open);
+  const off = holding() ? " disabled" : "";
+  const lock = multi && busy ? " disabled" : off;   // several picks: nothing changes under a send
+  const sendingAttrs = (on) => (on ? ` aria-busy="true"` : "");
+  const unsentAttrs = (on) => (on ? ` data-unsent="true"` : "");
+  const unsentTag = (on) => (on ? `<span class="unsent-tag" aria-hidden="true">Not sent</span><span class="sr">, not sent yet</span>` : "");
+  const pickBusy = (id) => !!busy && !multi && busy.choice === "pick" && (busy.picks || []).includes(id);
+  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option${pickBusy(o.id) ? " sending" : ""}" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}"${sendingAttrs(pickBusy(o.id))}${unsentAttrs(unsent(o.id))}${lock}><span class="opt-label">${escapeHtml(o.label)}</span>${unsentTag(unsent(o.id))}</button>`).join("");
+  const abstainBusy = !!busy && !multi && busy.choice === "abstain";
+  const abstainUnsent = multi && draft.abstain && !sentAbstain;
+  // Several picks: Abstain is drafted like a name (data-draft-abstain), not sent.
+  const abstain = multi
+    ? `<button type="button" class="vote option abstain-tile" data-draft-abstain="1" aria-pressed="${draft.abstain}"${unsentAttrs(abstainUnsent)}${lock}>${icon("minus", 22)}<span class="opt-label">Abstain</span>${unsentTag(abstainUnsent)}</button>`
+    : `<button type="button" class="vote option abstain-tile${abstainBusy ? " sending" : ""}" data-c="abstain" aria-pressed="${!!(mine && mine.choice === "abstain")}"${sendingAttrs(abstainBusy)}${off}>${icon("minus", 22)}Abstain</button>`;
   const revote = open.revoteOf ? `<p class="ed-hint"><span class="ed-pill ed-pill-info">${/^run-off/i.test(open.revoteReason || "") ? "Run-off" : "Re-vote"}</span> Reason: ${escapeHtml(open.revoteReason || "")}</p>` : "";
   const labels = Object.fromEntries((open.options || []).map((o) => [o.id, o.label]));
   const said = mine ? (mine.choice === "abstain" ? "You abstained." : `You voted for ${escapeHtml((mine.picks || []).map((id) => labels[id] || id).join(" and "))}.`) : "";
   return `
-    <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>
+    <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
     ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
-    <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}
-    <p class="ed-hint">${multi ? `Pick up to ${seats}.` : open.style === "election" ? "Pick 1 candidate." : "Pick 1."}${seats === 1 && open.threshold === "majority" ? " The winner needs more than half of the points." : ""}</p>
+    <h2 class="motion-text" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
+    <p class="ed-hint">${multi ? `Pick up to ${seats}, or Abstain, then tap Submit vote.` : open.style === "election" ? "Pick 1 candidate." : "Pick 1."}${seats === 1 && open.threshold === "majority" ? " The winner needs more than half of the points." : ""}</p>
     <div class="votes options" role="group" aria-label="Your vote">${tiles}
-      <button type="button" class="vote option abstain-tile" data-c="abstain" aria-pressed="${!!(mine && mine.choice === "abstain")}">${icon("minus", 22)}Abstain</button></div>
-    ${multi ? `<p class="ed-hint" aria-live="polite" id="pick-count">Pick up to ${seats}. You picked ${picking.picks.size}.</p>
-      <div><button type="button" id="submit-picks" class="ed-btn ed-btn-filled" ${picking.picks.size ? "" : "disabled"}>Submit vote</button></div>` : ""}
-    ${voteMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(voteMsg)}</span></p>` : ""}
-    <p class="ed-hint">${said ? `${said} You can change it until voting closes.` : "You can change your vote until leadership closes the vote."}</p>`;
+      ${abstain}</div>
+    ${multi ? pickBar(open, { busy, off, dirty, valid, mine, recordedNow: mine ? choiceWords(open, mine) : "" }) : sendingLine(busy)}
+    ${voteMsgHTML(open)}${note || ""}
+    <p class="ed-hint">${said ? `${said} You can change it until voting closes.` : "You have not voted on this yet."}</p>`;
+}
+// Several picks: one line that says whether the ticks have been sent, and
+// Submit vote, in a bar that stays at the bottom of the screen.
+function pickBar(open, { busy, off, dirty, valid, mine, recordedNow }) {
+  const seats = open.seats || 1;
+  const now = recordedNow ? ` Recorded now: ${escapeHtml(recordedNow)}.` : "";
+  let line;
+  if (busy) line = `<p class="ed-hint sending-line" id="pick-count">Sending your vote... keep this page open.</p>`;
+  else if (dirty && valid) line = `<p class="notice" id="pick-count">${icon("alert", 20)}<span>Not sent yet. Tap Submit vote to ${draft.abstain ? "abstain" : "record your picks"}.${now}</span></p>`;
+  else if (dirty) line = `<p class="ed-hint" id="pick-count">Pick up to ${seats}, or Abstain.${now}</p>`;
+  else if (mine) line = `<p class="ed-hint" id="pick-count">${mine.choice === "abstain" ? "Your vote is recorded." : "Your picks are recorded."}</p>`;
+  else line = `<p class="ed-hint" id="pick-count">Nothing picked yet.</p>`;
+  const label = busy ? "Sending..." : !dirty && mine ? "Recorded" : "Submit vote";
+  const can = !busy && !off && dirty && valid;
+  return `<div class="pick-bar">${line}<div><button type="button" id="submit-picks" class="ed-btn ed-btn-filled"${busy ? ` aria-busy="true"` : ""}${can ? "" : " disabled"}>${label}</button></div></div>`;
 }
 
 // ---- results tab (from the board; earlier ones on a tap) -------------------
 function resultsBody() {
   const entries = board && board.results ? Object.entries(board.results).sort((a, b) => b[1].pos - a[1].pos) : [];
+  // The motion that closed last comes first (after an amendment, or a re-open,
+  // agenda order would put another motion's verdict on top).
+  const latest = board && board.lastClosedId && board.results && board.results[board.lastClosedId] ? board.lastClosedId : null;
+  if (latest) entries.sort((a, b) => (b[0] === latest) - (a[0] === latest));
   const title = board && board.meeting ? "This meeting" : "Latest results";
-  const cards = entries.map(([id, e]) => resultCard(id, e)).join("");
-  let html = entries.length ? `<h2 class="section-title">${title}</h2>${cards}`
-    : `<div class="card"><div class="ed-empty"><strong>No results yet</strong><span>Closed motions will appear here.</span></div></div>`;
+  const cards = entries.map(([id, e]) => resultCard(id, e, { latest: id === latest, onBoard: true })).join("");
+  let html = entries.length ? `<h2 class="section-title" data-land tabindex="-1">${title}</h2>${cards}`
+    : `<div class="card"><div class="ed-empty"><strong data-land tabindex="-1">No results yet</strong><span>Closed motions will appear here.</span></div></div>`;
   html += earlierHTML();
   return html;
 }
 function resultWords(r) { return verdictHTML(outcomeKind(r), escapeHtml(outcomeWords(r, "voter"))); }
-function resultCard(id, e) {
+function resultCard(id, e, opts = {}) {
   const pills = [];
+  if (opts.latest) pills.push(`<span class="ed-pill ed-pill-info">Latest result</span>`);
   if (e.supersededBy) pills.push(`<span class="ed-pill ed-pill-quiet">Replaced by a re-vote</span>`);
   else if (e.revoteOf) pills.push(`<span class="ed-pill ed-pill-info">Re-vote</span>`);
   else pills.push(`<span class="ed-pill ed-pill-quiet">Closed</span>`);
@@ -416,14 +1062,27 @@ function resultCard(id, e) {
   const extra = [];
   if (e.revoteOf) extra.push(`<p class="ed-hint">Reason for the re-vote: ${escapeHtml(e.revoteReason || "")}</p>`);
   if (e.supersededBy) extra.push(`<p class="ed-hint">${board && board.results && board.results[e.supersededBy] ? `<a href="#r-${escapeHtml(e.supersededBy)}">See the re-vote result.</a>` : "See the re-vote result when it closes."}</p>`);
-  const rc = me && receipts()[id];
-  if (rc && rc.code && rc.slug === me.slug) {
+  const rc = me && receiptFor(id, me.slug);
+  const at = me && attempts()[id];
+  const tried = at && at.slug === me.slug ? ATTEMPT_WORDS[at.state] : "";
+  if (rc && rc.code) {
     const what = rc.choice === "pick" ? "your picks" : labelOf(rc.choice);
     // Closed: the ballots are Admin only, so the check is Admin's (the console
     // shows the same code from the stored ballot).
     extra.push(`<div class="stack-sm receipt-box"><p class="ed-hint">Your receipt: <span class="receipt-code">${escapeHtml(rc.code)}</span> (${escapeHtml(what)})</p>
-      ${checks.has(id) ? checkNote(checks.get(id)) : ""}
+      ${checks.has(id) ? checkNote(id, checks.get(id)) : ""}
       <p class="ed-hint">To check what was recorded under your name, show this code to ED leadership (the Admin console shows the same code). It does not prove who tapped.</p></div>`);
+  } else if (tried) {
+    // A vote that came too late, or that this phone could not confirm: it
+    // stays said here after the toast has gone.
+    extra.push(`<p class="notice attempt-note">${icon("alert", 18)}<span>${escapeHtml(tried)}</span></p>`);
+  } else if (opts.onBoard && me) {
+    // A vote missed behind another app: say so plainly on this meeting's results.
+    // On a shared phone (or a name re-spelled since), another name's vote from
+    // this phone is not "no vote": say it went under another name (fix round 6).
+    const other = Object.keys(bySlugOf(receipts()[id])).some((k) => k !== me.slug);
+    extra.push(`<p class="ed-hint no-vote">${other ? "This phone sent no vote under your name on this motion. It sent one under another name."
+      : "This phone sent no vote on this motion."}</p>`);
   }
   if (e.reopenCount && e.priorOutcome) extra.push(`<p class="ed-hint">Re-opened ${e.reopenCount === 1 ? "once" : e.reopenCount + " times"}. Earlier count: ${escapeHtml(outcomeWords(e.priorOutcome, "voter"))} (${fmt(e.priorOutcome.weight.favour)} to ${fmt(e.priorOutcome.weight.against)} points).</p>`);
   return `<div class="card stack" id="r-${escapeHtml(id)}">${top}${body}${note}${extra.join("")}</div>`;
@@ -432,19 +1091,32 @@ function resultCard(id, e) {
 // phone's receipt.
 const checks = new Map();   // motion id -> { ok, text }
 async function checkMyVote(id) {
-  const rc = receipts()[id];
+  const rc = receiptFor(id, me.slug);
+  if (!rc) return;
   try {
-    const v = await withTimeout(getOwnBallot(id, me.slug), 10000);
+    const v = await withTimeout(getOwnBallot(id, rc.slug), 10000);
     if (!v) checks.set(id, { ok: false, text: "No vote is recorded under your name. Please tell leadership." });
     else if (ballotReceipt(id, v) === rc.code) {
       const what = v.choice === "pick" ? "your picks" : labelOf(v.choice);
       checks.set(id, { ok: true, text: `Recorded under your name: ${what}. It matches this phone's receipt.` });
     } else checks.set(id, { ok: false, text: "It does not match this phone's receipt. Please tell leadership." });
   } catch (e) {
-    checks.set(id, { ok: false, text: classify(e) === "refused" ? "Could not check right now. Please tell leadership." : "No connection. Try again." });
-    setTimeout(() => { checks.delete(id); render(); }, 4000);
+    // Refused: normal once the motion has closed (its ballots are Admin only),
+    // which may reach the server before this phone hears of it.
+    const closed = classify(e) === "refused" && await closedNow(id);
+    if (closed) checks.set(id, { ok: false, text: "Voting on this motion has closed. To check what was recorded, show your receipt code to ED leadership." });
+    else {
+      checks.set(id, { ok: false, text: classify(e) === "refused" ? "Could not check right now. Please tell leadership." : "No connection. Try again." });
+      setTimeout(() => { checks.delete(id); render(); }, 4000);
+    }
   }
+  announce(checks.get(id).text);
   render();
+}
+
+// Has this motion closed on the server (one read; false if it cannot tell)?
+async function closedNow(id) {
+  try { const st = await withTimeout(pollStatusNow(id), 5000); return !!st && st !== "open"; } catch (e) { return false; }
 }
 
 // A board entry still without a result 30 seconds after THIS phone received it
@@ -504,22 +1176,39 @@ async function loadEarlier() {
 
 // ---- wiring ----------------------------------------------------------------
 function wireVoter() {
+  document.querySelectorAll("details[data-amend]").forEach((d) => d.addEventListener("toggle", () => {
+    if (d.open) amendOpen.add(d.dataset.amend); else amendOpen.delete(d.dataset.amend);
+  }));
   document.querySelectorAll("[data-vtab]").forEach((t) =>
     t.addEventListener("click", () => { voterTab = t.dataset.vtab; render(); }));
   const cn = document.getElementById("change-name");
   if (cn) cn.addEventListener("click", (e) => {
     e.preventDefault();
-    if (deviceBound()) { toast("This device is locked after voting."); return; }
-    ls.del("ed_voter"); me = null; voterTab = "vote"; render();
+    if (stillSending()) return;
+    if (deviceBound()) { notify("This device is locked after voting."); return; }
+    // A check-in under this name stays on the meeting's attendance (only
+    // Admin can take it off): say so before the name goes.
+    const m = board && board.meeting;
+    const ci = m && m.status === "open" ? checkInOf(m.id, me.slug) : null;
+    if (ci && (ci.mode === "room" || ci.mode === "remote")
+      && !confirm(`You checked in as ${me.name}. That check-in stays. Tell the chair so Admin can remove it.\n\nPick another name?`)) return;
+    ls.del("ed_voter"); me = null; nameChanged(); render();
+  });
+  const fn = document.getElementById("find-name");
+  if (fn) fn.addEventListener("click", () => {
+    if (stillSending()) return;
+    dropName(""); render();
   });
   const sv = document.getElementById("switch-voter");
   if (sv) sv.addEventListener("click", (e) => {
     e.preventDefault();
-    if (!confirm("Switch to a different voter on this device?\n\nYour previous vote stays recorded until a new one is cast. Using one device for more than one name is flagged for leadership review.")) return;
-    // clear the lock + identity, but KEEP the device id so multi-name use is still flagged
+    if (stillSending()) return;
+    if (!confirm(`Switch to another name on this phone?\n\nThe vote already cast under ${me.name} stays counted. If that is not your name, tell the chair now, before voting closes, so Admin can remove it.\n\nAdmin sees when one phone is used for more than one name.`)) return;
+    // Clear the lock and the name, but KEEP the device id (ed_session_id), so
+    // the console still sees one phone used for more than one name.
     ls.del("ed_voter");
     ls.del("ed_bound");
-    me = null; voterTab = "vote"; render();
+    me = null; nameChanged(); render();
   });
   document.querySelectorAll("button[data-c]").forEach((b) =>
     b.addEventListener("click", () => submit(b.dataset.c, b.dataset.c === "abstain" && openMotion() && openMotion().kind === "choice" ? [] : undefined)));
@@ -528,68 +1217,168 @@ function wireVoter() {
     if (!open) return;
     const id = b.dataset.pick;
     if ((open.seats || 1) === 1) { submit("pick", [id]); return; }
-    if (picking.picks.has(id)) picking.picks.delete(id);
-    else if (picking.picks.size < open.seats) picking.picks.add(id);
-    else { toast(`Pick up to ${open.seats}. Untick one first.`); return; }
+    if (busyTap(open) || draft.pollId !== open.id || draft.slug !== me.slug) return;   // locked while sending
+    if (draft.picks.has(id)) draft.picks.delete(id);
+    else if (draft.picks.size < open.seats) { draft.picks.add(id); draft.abstain = false; }
+    else { notify(`Pick up to ${open.seats}. Untick one first.`); return; }
+    announce(`You picked ${draft.picks.size}.`);
     render();
     const again = document.querySelector(`button[data-pick="${CSS.escape(id)}"]`); if (again) again.focus();
   }));
+  const da = document.querySelector("button[data-draft-abstain]");
+  if (da) da.addEventListener("click", () => {
+    const open = openMotion();
+    if (!open || busyTap(open) || draft.pollId !== open.id || draft.slug !== me.slug) return;
+    draft.abstain = !draft.abstain;
+    if (draft.abstain) draft.picks.clear();
+    render();
+    const again = document.querySelector("button[data-draft-abstain]"); if (again) again.focus();
+  });
   const sp = document.getElementById("submit-picks");
   if (sp) sp.addEventListener("click", () => {
     const open = openMotion();
-    // in the question's option order, so the same picks are never a new submission
-    submit("pick", (open.optionIds || []).filter((id) => picking.picks.has(id)));
+    if (!open || busyTap(open) || draft.pollId !== open.id || draft.slug !== me.slug) return;
+    submit(...draftBallot(open));
   });
   const el = document.getElementById("earlier-load");
   if (el) el.addEventListener("click", loadEarlier);
   document.querySelectorAll("button[data-ci]").forEach((b) => b.addEventListener("click", () => doCheckIn(b.dataset.ci)));
-  const cc = document.getElementById("ci-change"); if (cc) cc.addEventListener("click", () => { checkInAgain = true; render(); });
+  const cc = document.getElementById("ci-change"); if (cc) cc.addEventListener("click", () => { checkInAgain = true; render(); focusCard(); });
+  const ca = document.getElementById("ci-again"); if (ca) ca.addEventListener("click", () => { checkInAgain = true; render(); focusCard(); });
   document.querySelectorAll("button[data-check]").forEach((b) => b.addEventListener("click", () => { b.disabled = true; checkMyVote(b.dataset.check); }));
 }
-async function submit(choice, picks) {
+// ---- sending a vote (voting-21) ----------------------------------------------
+// Every tap is numbered. The newest tap on a motion is the one that counts:
+// castVote's isLatest makes an older send still on its way give up without
+// writing, so a quick correction can never be overwritten by the first tap.
+// The tiles stay live while a vote is on its way, and the tapped one says so
+// at once. Only the newest tap shows a message or a toast; the receipt
+// follows the newest tap the server confirmed.
+let tapSeq = 0;                 // every vote tap on this phone
+const latestTap = new Map();    // motion id -> its newest tap
+const okTap = new Map();        // motion id -> the newest tap the server confirmed
+let sendingTap = null;          // the newest tap, while on its way: { pollId, number, seq, choice, picks, who }
+// While a vote is on its way the name stays: a change now would leave the vote
+// under one name and the phone's lock and receipt under another.
+function stillSending() {
+  if (!sending && !sendingTap) return false;
+  notify("Wait a moment: your vote is still sending.");
+  return true;
+}
+function submit(choice, picks) {
   const open = openMotion();
-  if (!open) return;
-  voteMsg = "";
+  if (!open || !me || holding()) return;
+  if (nameMoved()) return;
+  const tap = { pollId: open.id, number: open.number || "", seq: ++tapSeq, choice, picks, who: me };
+  latestTap.set(open.id, tap.seq);
+  sendingTap = tap;
+  voteMsg = null;   // a new tap: earlier messages are done with
+  render();         // "Sending" before any answer
+  send(tap);
+}
+async function send(tap) {
+  const isLatest = () => latestTap.get(tap.pollId) === tap.seq;
+  let sent;
   try {
     // resolve the voter's CURRENT category/weight at submit time (reflects any
     // leadership edits); write-ins keep their 0-weight snapshot.
-    const rp = me.isWriteIn ? { group: me.group, weight: me.weight } : resolvedPerson(me.slug);
-    const count = await withTimeout(castVote({ pollId: open.id, name: me.name, slug: me.slug, group: rp.group,
-      weight: rp.weight, isWriteIn: me.isWriteIn, choice, sessionId, picks }), 15000);
-    ls.set("ed_bound", me.slug);   // lock this device to this person
-    keepReceipt(open.id, me.slug, choice, picks, count);
-    if (picks) picking = { pollId: open.id, picks: new Set(picks) };
-    toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));
+    const v = tap.who;
+    const rp = v.isWriteIn ? { group: v.group, weight: v.weight } : resolvedPerson(v.slug);
+    sent = castVote({ pollId: tap.pollId, name: v.name, slug: v.slug, group: rp.group, weight: rp.weight,
+      isWriteIn: v.isWriteIn, choice: tap.choice, sessionId, picks: tap.picks }, { isLatest });
+    sending++;
+    const done = () => { sending--; };
+    sent.then(done, done);
+    recorded(tap, await withTimeout(sent, 15000));
+    // The server answered: if the screen still says "No connection", read the
+    // board again (its listener may say nothing until the board changes).
+    if (boardSlow) recheckBoard(true);
   } catch (e) {
-    console.warn(e);
-    const kind = classify(e);
-    // No answer in 15 seconds: the vote may still have landed. Read this
-    // name's ballot once; if it says what was sent, it counts as recorded.
-    const anyway = e && e.code === "timeout" ? await recordedAnyway(open, choice, picks) : false;
-    if (anyway === true) { render(); return; }
-    if (anyway === "closed") {
-      voteMsg = "Voting closed before this phone heard back. Your vote may have been counted. Ask leadership to check under your name.";
-    } else if (kind === "refused") {
-      const still = openMotion();
-      voteMsg = !still || still.id !== open.id ? "Voting on this motion has closed." : "Your vote could not be recorded. Please tell leadership.";
-    } else voteMsg = "No connection. Your vote was not sent. Try again.";
-    toast(voteMsg);
+    if (sent && e && e.code === "timeout") await notHeard(tap, sent);
+    else await notRecorded(tap, e);
   }
   render();
+}
+// "Motion 2: In favour recorded." (no number: "Vote recorded: In favour").
+function recordedWords(tap) {
+  if (!tap.number) return tap.choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(tap.choice);
+  return `Motion ${tap.number}: ${tap.choice === "pick" ? "Vote" : labelOf(tap.choice)} recorded.`;
+}
+function recorded(tap, count) {
+  if (sendingTap === tap) sendingTap = null;
+  if (tap.seq > (okTap.get(tap.pollId) || 0)) {
+    okTap.set(tap.pollId, tap.seq);
+    ls.set("ed_bound", tap.who.slug);   // lock this device to this person
+    keepReceipt(tap.pollId, tap.who.slug, tap.choice, tap.picks, count);
+    // The draft is left as it is: it was locked while this was on its way, and
+    // ticks changed after a slow answer stay marked "Not sent".
+  }
+  // What the own-ballot listener held is older than this vote, and what it
+  // heard while the vote was on its way was not used. The next snapshot says
+  // what the server holds now.
+  if (own && own.pollId === tap.pollId) own.ballot = undefined;
+  if (tap.seq !== tapSeq) return;   // a newer tap speaks for itself
+  if (voteMsg && voteMsg.pollId === tap.pollId) voteMsg = null;
+  notify(recordedWords(tap));
+}
+function say(tap, kind, text) {
+  if (tap.seq !== tapSeq) return;   // only the newest tap speaks
+  voteMsg = { pollId: tap.pollId, number: tap.number, kind, text, at: Date.now() };
+  notify(msgText(voteMsg, openMotion()));
+}
+// The send failed (it wrote nothing).
+async function notRecorded(tap, e) {
+  if (e && e.code === "superseded") return;   // a newer tap replaced it
+  console.warn(e);
+  if (sendingTap === tap) sendingTap = null;
+  if (isLimit(e)) { say(tap, "limit", LIMIT_MSG); return; }
+  // The database gave up under the room's votes (voting-21): not the Wi-Fi.
+  if (isBusy(e)) { say(tap, "busy", "Not sent: many people are voting at once. Wait a few seconds and tap again."); return; }
+  if (classify(e) !== "refused") { say(tap, "offline", "No connection. Your vote was not sent. Try again."); return; }
+  const earlier = !!receiptFor(tap.pollId, tap.who.slug);
+  const late = () => { if (!earlier && latestTap.get(tap.pollId) === tap.seq) keepAttempt(tap.pollId, tap.who.slug, "late"); };
+  const still = openMotion();
+  if (!still || still.id !== tap.pollId) { late(); say(tap, "late", "Voting on this motion has closed."); return; }
+  // The close may have reached the server before this phone's board: ask once.
+  // A refused vote writes nothing, so a vote sent earlier still stands.
+  if (await closedNow(tap.pollId)) {
+    late();
+    say(tap, "late", "Voting closed before your vote arrived. It was not counted." + (earlier ? " Your earlier vote stands." : ""));
+  } else say(tap, "refused", "Your vote could not be recorded. Please tell leadership.");
+}
+// No answer in 15 seconds. The vote may still have landed: read this name's
+// ballot once; if it says what was sent, it counts as recorded. Otherwise the
+// send keeps trying (Firebase does), so the phone never says "not sent" here:
+// if it lands later, it counts like any vote.
+async function notHeard(tap, sent) {
+  const latest = () => latestTap.get(tap.pollId) === tap.seq;
+  if (!latest()) { sent.then((count) => { recorded(tap, count); render(); }, (e) => { notRecorded(tap, e).then(render); }); return; }
+  const anyway = await recordedAnyway(tap);
+  if (anyway === true) { sent.then(() => {}, () => {}); return; }
+  if (sendingTap === tap) sendingTap = null;
+  if (anyway === "closed") {
+    // Voting closed before the phone could check, and only Admin can read a
+    // closed motion's ballots: a ballot may be stored under the name.
+    keepAttempt(tap.pollId, tap.who.slug, "unknown");
+    ls.set("ed_bound", tap.who.slug);
+    say(tap, "unknown", "Voting closed before this phone heard back. Your vote may have been counted. Ask leadership to check under your name.");
+    // A refusal now proves nothing (the vote may have landed first); only a success adds.
+    sent.then((count) => { recorded(tap, count); render(); }, (e) => { console.warn(e); });
+    return;
+  }
+  say(tap, "notyet", "Not confirmed yet: this phone has not heard back. It keeps trying while this page is open. If this stays, tap your choice again.");
+  sent.then((count) => { recorded(tap, count); render(); }, (e) => { notRecorded(tap, e).then(render); });
 }
 // true: recorded. "closed": the read was refused, which for a ballot means the
 // motion closed meanwhile (closed ballots are Admin only), so nobody here can
 // tell whether the vote landed first. false: not recorded, or no answer.
-async function recordedAnyway(open, choice, picks) {
+async function recordedAnyway(tap) {
   try {
-    const v = await withTimeout(getOwnBallot(open.id, me.slug), 10000);
-    const same = v && v.choice === choice && JSON.stringify(v.picks || []) === JSON.stringify(picks || [])
+    const v = await withTimeout(getOwnBallot(tap.pollId, tap.who.slug), 10000);
+    const same = v && v.choice === tap.choice && JSON.stringify(v.picks || []) === JSON.stringify(tap.picks || [])
       && (v.sessionIds || []).includes(sessionId);
     if (!same) return false;
-    ls.set("ed_bound", me.slug);
-    keepReceipt(open.id, me.slug, choice, picks, v.submissionCount);
-    if (picks) picking = { pollId: open.id, picks: new Set(picks) };
-    toast(choice === "pick" ? "Vote recorded." : "Vote recorded: " + labelOf(choice));
+    recorded(tap, v.submissionCount);
     return true;
   } catch (err) { console.warn(err); return classify(err) === "refused" ? "closed" : false; }
 }

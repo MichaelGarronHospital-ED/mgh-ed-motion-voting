@@ -2,6 +2,7 @@
 //  Shared UI helpers, used by both the voter (vote.js) and the Admin console (admin.js)
 //  pages. Each page loads this as its own module instance.
 // ============================================================================
+import { VERSION } from "./version.js?v=voting-21";
 
 // Line icons (the shared ED look uses inline SVG drawn in currentColor, never
 // emoji). Decorative: hidden from screen readers, so the words beside them carry
@@ -75,15 +76,20 @@ export function csv(s) {
   return `"${String(s).replace(/"/g, '""')}"`;
 }
 
-// Brief toast notification (expects a #toast element on the page).
+// Brief toast notification (expects a #toast element on the page). It stays
+// up as long as it takes to read (fix round 7): about 2 seconds for a short
+// one, up to 12 for a long refusal that says what to do instead.
 let toastT;
+export function toastMs(msg) {
+  return Math.min(12000, Math.max(2200, 1000 + String(msg).length * 55));
+}
 export function toast(msg) {
   const el = document.getElementById("toast");
   if (!el) return;
   el.textContent = msg;
   el.classList.remove("hide");
   clearTimeout(toastT);
-  toastT = setTimeout(() => el.classList.add("hide"), 2200);
+  toastT = setTimeout(() => el.classList.add("hide"), toastMs(msg));
 }
 
 // Ranked bars for a question or election result (options sorted by points):
@@ -108,4 +114,63 @@ export function voteWords(v, poll) {
     return (v.picks || []).map((id) => labels[id] || id).join(", ");
   }
   return labelOf(v.choice);
+}
+
+// Does the site itself answer (voting-21)? One no-cache fetch of version.txt,
+// which costs no database read: "No connection" while this is true means the
+// internet works and only the voting database is silent (its daily limit, say).
+export async function siteAnswers() {
+  try { const r = await fetch("version.txt", { cache: "no-store" }); return r.ok; } catch (e) { return false; }
+}
+
+// ---- versions (voting-21) ------------------------------------------------------
+// GitHub Pages ignores ?v=, and a browser keeps each file up to 10 minutes, so
+// for a while after an update a page can run files of two releases. Two checks:
+
+// 1. version.txt (no cache, no database read) against this page's code: once,
+// onOther() when the site has another version. A higher number at once; a lower
+// one (an update was undone) only once the page has been open more than 10
+// minutes, so a page loaded just after an update never says it because of a
+// briefly out-of-date copy of version.txt. Checked at load, every 5 minutes (a
+// projector may never get focus), and when the tab comes back into view or
+// gets focus. Replaces version.js watchVersion, which pages of voting-20 still
+// import.
+const versionNum = (v) => { const m = /^voting-(\d+)$/.exec(String(v || "").trim()); return m ? Number(m[1]) : null; };
+const pageOpened = Date.now();
+export function watchRelease(onOther) {
+  let shown = false;
+  const mine = versionNum(VERSION);
+  const check = async () => {
+    if (shown || document.visibilityState === "hidden") return;
+    try {
+      const r = await fetch("version.txt", { cache: "no-store" });
+      if (!r.ok) return;
+      const v = versionNum(await r.text());
+      if (v === null || mine === null || v === mine || shown) return;
+      if (v < mine && Date.now() - pageOpened <= 10 * 60 * 1000) return;
+      shown = true;
+      onOther(v);
+    } catch (e) { /* offline: try again next time */ }
+  };
+  document.addEventListener("visibilitychange", check);
+  window.addEventListener("focus", check);
+  setInterval(check, 5 * 60 * 1000);
+  check();
+  return check;
+}
+
+// 2. The page (HTML) says which release it is (<meta name="mv-version">, written
+// by set_version.py). A cached page of another release running this code (or
+// none at all, from before voting-21) gets a lasting line at the top. The page
+// carries on loading: a mix that works keeps working.
+export function sayIfMixedPage() {
+  const meta = document.querySelector('meta[name="mv-version"]');
+  if (meta && meta.getAttribute("content") === VERSION) return false;
+  const p = document.createElement("p");
+  p.className = "notice mix-note";
+  p.setAttribute("role", "status");
+  p.innerHTML = `${icon("alert", 20)}<span>This page is a mix of two versions. <button type="button" class="ed-btn ed-btn-tinted btn-sm">Reload</button></span>`;
+  p.querySelector("button").addEventListener("click", () => location.reload());
+  document.body.prepend(p);
+  return true;
 }

@@ -2,15 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="mv-version" content="voting-21" />
   <!-- Only this site's own files and Firebase may run or connect. Blocks any
        script that gets injected into the page. Keep in step with js/db.js. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://ed-motion-voting-99b96.firebaseapp.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- The address is public; this only asks search engines not to list the page. -->
+  <meta name="robots" content="noindex" />
   <meta name="color-scheme" content="light dark" />
   <title>Motion Voting · Admin</title>
   <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/ed-ui.css?v=voting-20" />
-  <link rel="stylesheet" href="css/styles.css?v=voting-20" />
+  <link rel="stylesheet" href="css/ed-ui.css?v=voting-21" />
+  <link rel="stylesheet" href="css/styles.css?v=voting-21" />
 </head>
 <body>
   <main>
@@ -147,7 +150,7 @@
         </form>
         <div id="paste-box" class="card-inset stack-sm hide">
           <div class="card-head"><label class="field-label" for="paste-text">Paste the list</label>
-            <span data-info="Paste two columns from Excel (name, category), or one line per person: &quot;Name, category&quot;. &quot;Reynolds, Megan&quot; is read as Megan Reynolds. Categories: Full, Half, or No vote (also 1, 2, 0, Group 1, Group 2, Courtesy). Up to 300 lines. Nothing changes until you choose Apply." data-about="pasting a list"></span></div>
+            <span data-info="Paste two columns from Excel (name, category), or one line per person: &quot;Name, category&quot;. &quot;Example, Pat&quot; is read as Pat Example. Categories: Full, Half, or No vote (also 1, 2, 0, Group 1, Group 2, Courtesy). Up to 300 lines. Nothing changes until you choose Apply." data-about="pasting a list"></span></div>
           <textarea class="ed-field" id="paste-text" rows="6"></textarea>
           <div class="row"><button type="button" id="paste-preview" class="ed-btn ed-btn-tinted btn-sm">Preview</button>
             <button type="button" id="paste-cancel" class="ed-btn ed-btn-plain btn-sm">Cancel</button></div>
@@ -189,6 +192,7 @@
             <option value="twoThirds">At least two-thirds of the points cast</option>
           </select>
         </label>
+        <p class="ed-hint" id="add-motion-target"></p>
         <div class="row"><button id="add-motion" type="button" class="ed-btn ed-btn-filled">Add motion</button>
           <button id="add-motion-cancel" type="button" class="ed-btn ed-btn-plain btn-sm">Cancel</button></div>
         <details class="about hide" id="agenda-fold">
@@ -213,7 +217,7 @@
       <div class="card stack hide" id="voters-card">
         <div class="spread">
           <div class="card-head"><h2>Who voted</h2>
-            <span data-info="Needs review: the same name voted from two or more devices. Shared device: one device voted under more than one name. Submissions is how many times a flagged person changed their vote; it is still one ballot in the tally. Remote: they checked in to this meeting as remote. Hover or tap a vote to see the receipt code a phone showed: if the person shows you a different one, the vote under their name was changed after." data-about="who voted"></span></div>
+            <span data-info="Needs review: the same name voted from two or more devices. Same phone as: one phone was used for more than one name in this meeting (a vote on any of its motions, or a check-in); it names the other name and where. Submissions is how many times a flagged person changed their vote; it is still one ballot in the tally. Remote: they checked in to this meeting as remote. Hover or tap a vote to see the receipt code a phone showed: if the person shows you a different one, the vote under their name was changed after." data-about="who voted"></span></div>
           <button id="export" type="button" class="ed-btn ed-btn-plain icon-btn" aria-label="Export this motion (CSV)" title="Export this motion (CSV)" data-icon="download"></button>
         </div>
         <p class="ed-hint" id="voters-note"></p>
@@ -311,6 +315,6 @@
   </div>
 
   <div id="toast" class="toast ed-toast hide" role="status" aria-live="polite"></div>
-  <script type="module" src="js/admin.js?v=voting-20"></script>
+  <script type="module" src="js/admin.js?v=voting-21"></script>
 </body>
 </html>

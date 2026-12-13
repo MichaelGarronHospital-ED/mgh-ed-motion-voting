@@ -3,25 +3,27 @@
 //  gate, the banners, and the close / save / open / re-open flows.
 //  Each tab lives in its own module; they share state through admin-state.js.
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-20";
+import { ORG_NAME } from "./config.js?v=voting-21";
 import {
   onPolls, onVotesFor, onRosterOverrides, onSettings, watchAuth, leaderSignIn, leaderSignOut, isLeader,
   gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-} from "./db.js?v=voting-20";
-import { toast, icon, escapeHtml } from "./util.js?v=voting-20";
-import { $, S, R, infoButton, wireInfo, wireMenus } from "./admin-state.js?v=voting-20";
-import { watchVersion } from "./version.js?v=voting-20";
-import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-20";
-import { wireMotions } from "./admin-motions.js?v=voting-20";
-import { wireResults } from "./admin-results.js?v=voting-20";
-import { wireRoster } from "./admin-roster.js?v=voting-20";
-import { wireRecords } from "./records.js?v=voting-20";
-import { wireSettings } from "./admin-settings.js?v=voting-20";
-import { wireMeeting } from "./admin-meeting.js?v=voting-20";
+  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
+  trashPoll, saveMissingNumbers, numbersToSave,
+} from "./db.js?v=voting-21";
+import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
+import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-21";
+import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-21";
+import { wireMotions } from "./admin-motions.js?v=voting-21";
+import { wireResults } from "./admin-results.js?v=voting-21";
+import { wireRoster } from "./admin-roster.js?v=voting-21";
+import { wireRecords } from "./records.js?v=voting-21";
+import { wireSettings } from "./admin-settings.js?v=voting-21";
+import { wireMeeting } from "./admin-meeting.js?v=voting-21";
 
+sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 document.title = ORG_NAME + " · Admin";
 // The code loaded: the "Starting..." line (there in case a browser mixes old
 // and new files after an update) goes.
@@ -142,15 +144,27 @@ window.addEventListener("resize", updateTabHint);
 // ----------------------------------------------------------------- banners
 // One line per problem, at the top of the console, until it clears.
 const banners = new Map();
+let connT = null, connSilent = false;   // see connWatch
 function setBanner(key, html, kind = "warn") {
+  if (key === "conn") { connWatch(!!html); if (html && connSilent) html = escapeHtml(DB_SILENT_MSG); }
   if (html) banners.set(key, { html, kind }); else banners.delete(key);
   const el = $("banners");
   el.innerHTML = [...banners.entries()].map(([k, b]) =>
     `<div class="banner ${b.kind}" data-banner="${k}">${icon(b.kind === "warn" ? "alert" : "check", 20)}<div>${b.html}</div></div>`).join("");
 }
 R.setBanner = setBanner;
-// A newer version on the site (an update reached it while this tab was open).
-watchVersion(() => setBanner("version", `A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button> If this keeps showing, wait 10 minutes and reload.`));
+// "No connection" for a minute while the site itself answers: the internet works
+// and only the database is silent (its daily limit, say). Asked once per outage.
+function connWatch(on) {
+  if (!on) { clearTimeout(connT); connT = null; connSilent = false; return; }
+  if (connT) return;
+  connT = setTimeout(async () => {
+    if (await siteAnswers() && connT && banners.has("conn")) { connSilent = true; setBanner("conn", DB_SILENT_MSG); }
+  }, 60000);
+}
+// Another version on the site (an update, or an update undone, reached it while
+// this tab was open). util.js watchRelease.
+watchRelease(() => setBanner("version", `A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button> If this keeps showing, wait 10 minutes and reload.`));
 $("banners").addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
 const NO_CONN = "No connection to the voting database. Open and Close will work again when it reconnects.";
 const DB_UPDATE_CONSOLE = "This page needs a database update that has not been published yet. Open and Close are off until it is.";
@@ -202,7 +216,7 @@ function boot() {
     if (changed) {
       if (votesUnsub) { votesUnsub(); votesUnsub = null; }
       S.activeVotes = []; S.activeLoaded = false;
-      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); });
+      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); if (R.attendanceCard) R.attendanceCard(); });
     }
     R.motions();
     R.results();
@@ -329,6 +343,7 @@ function healResults() {
   if (!S.ready || S.dbUpdate) return;
   const old = S.polls.filter((p) => p.status === "closed" && !p.result && (p.closedAt === undefined || p.closedAt === null) && !p._pending);
   if (old.length && !catchUpRunning && !catchUpBlocked) runCatchUp();
+  else if (!catchUpRunning) healNumbers();
   const now = Date.now();
   S.polls.filter((p) => p.status === "closed" && !p.result && tsMillis(p.closedAt) !== null && !S.saving.has(p.id)).forEach((p) => {
     if (!retryAt.has(p.id)) {
@@ -365,7 +380,30 @@ async function runCatchUp() {
       S.catchup = { kind: "offline", text: `${n} earlier result${n === 1 ? " is" : "s are"} not saved yet: no connection. They save on the next sign-in.` };
       catchUpBlocked = true;
     }
-  } finally { catchUpRunning = false; R.results(); }
+  } finally { catchUpRunning = false; R.results(); healNumbers(); }
+}
+// Right after the results catch-up, behind the same gate: opened motions whose
+// agenda number was never saved (or was saved twice by older data) get the
+// number they show saved (db.js saveMissingNumbers, voting-21). Never while
+// this laptop has writes pending. Each motion and number is tried once per
+// page; a failure is said once and not tried again until the next sign-in.
+let numbersRunning = false, numbersBlocked = false;
+const numbersTried = new Set();
+async function healNumbers() {
+  if (!S.ready || S.dbUpdate || S.pending || S.offline || numbersRunning || numbersBlocked) return;
+  const todo = numbersToSave(S.polls).filter((r) => !numbersTried.has(`${r.id}:${r.number}`));
+  if (!todo.length) return;
+  todo.forEach((r) => numbersTried.add(`${r.id}:${r.number}`));
+  numbersRunning = true;
+  try {
+    const n = await saveMissingNumbers();
+    if (n) toast(n === 1 ? "Saved the agenda number of 1 earlier motion. Nothing it shows has changed."
+      : `Saved the agenda numbers of ${n} earlier motions. Nothing they show has changed.`);
+  } catch (e) {
+    numbersBlocked = true;
+    console.warn("number catch-up failed", e);
+    await actionFailed(e, "Agenda numbers of earlier motions were not saved: the database refused it.");
+  } finally { numbersRunning = false; }
 }
 R.retryCatchUp = () => { catchUpBlocked = false; S.catchup = null; healResults(); R.results(); };
 async function backgroundSave(id) {
@@ -407,15 +445,22 @@ async function closeFlow(id) {
   const seen = { openedAt: p.openedAt === undefined ? null : p.openedAt,
     votes: S.activePoll && S.activePoll.id === id ? S.activeVotes : [] };
   S.busy += 1;
+  let released = false;   // this Close no longer holds the page (it ended, or the chair reloads)
+  const unbusy = () => { if (!released) { released = true; S.busy -= 1; } };
   const waiting = "Closing... waiting for the connection. Voting is still open until this finishes.";
   sheet.open("Closing the vote", S.offline ? waiting : "Closing... Voting is still open until this finishes.", IOS_HINT);
-  let stuckT;
+  let stuckT, turns = 0;
   const slowT = setTimeout(() => sheet.status(waiting), 3000);
+  // From the second "Still waiting" on, a reload is offered too: a Close is
+  // all or nothing, and the console reads what the server holds when it loads.
   const stuck = () => {
     stuckT = setTimeout(() => {
+      turns += 1;
       sheet.status("Still waiting for the connection.");
-      sheet.hint("If it does not come back, close the vote from another device.");
-      sheet.actions([["Keep waiting", () => { sheet.status(waiting); sheet.hint(IOS_HINT); sheet.actions([]); stuck(); }]]);
+      sheet.hint(turns > 1 ? "If it does not come back, reload this page and close it again, or close the vote from another device."
+        : "If it does not come back, close the vote from another device.");
+      const keep = ["Keep waiting", () => { sheet.status(waiting); sheet.hint(IOS_HINT); sheet.actions([]); stuck(); }];
+      sheet.actions(turns > 1 ? [keep, ["Reload this page", () => { unbusy(); location.reload(); }]] : [keep]);
     }, 20000);
   };
   stuck();
@@ -423,7 +468,12 @@ async function closeFlow(id) {
     await closeMotion(id, seen);
   } catch (e) {
     clearTimeout(slowT); clearTimeout(stuckT);
-    S.busy -= 1;
+    unbusy();
+    if (isLimit(e)) {
+      sheet.status(LIMIT_MSG);
+      sheet.hint(""); sheet.actions([["OK", () => sheet.close()]]);
+      return false;
+    }
     if (e && e.why === "closed") {
       sheet.status("Could not close: it is already closed.");
       sheet.hint(""); sheet.actions([["OK", () => sheet.close()]]);
@@ -443,7 +493,7 @@ async function closeFlow(id) {
     return false;
   }
   clearTimeout(slowT); clearTimeout(stuckT);
-  S.busy -= 1;
+  unbusy();
   await saveFlow(id);
   return true;
 }
@@ -476,7 +526,9 @@ async function saveFlow(id) {
   } catch (e) {
     console.warn("save failed", e);
     const kind = classify(e);
-    if (kind === "refused") {
+    if (isLimit(e)) {
+      sheet.status(LIMIT_MSG);
+    } else if (kind === "refused") {
       const why = (await rulesNeedUpdate()) ? DB_UPDATE_MSG : "the database refused it.";
       sheet.status(`Result not saved: ${why}`);
     } else {
@@ -495,11 +547,29 @@ R.saveFlow = saveFlow;
 // A refused or failed action, in plain words.
 async function actionFailed(e, refusedText) {
   console.warn(e);
+  if (isLimit(e)) { toast(LIMIT_MSG); return; }
+  // The database gave up under the room's votes (voting-21): not the Wi-Fi.
+  if (isBusy(e)) { toast("Not saved: the database is busy with the room's votes. Try again in a few seconds."); return; }
   const kind = classify(e);
   if (kind === "refused") toast((await rulesNeedUpdate()) ? DB_UPDATE_MSG : refusedText);
   else toast("Not saved: no connection. Try again.");
 }
 R.actionFailed = actionFailed;
+
+// A motion an older console left open in the Trash with no vote yet goes back
+// to a draft (trashPoll) before Open, Re-open or End meeting closes the open
+// motion: nothing hidden is closed with a result nobody voted, and nobody is
+// asked about an open motion they cannot see (fix round 10). Returns the ids
+// done, or null if one failed (said on screen).
+async function draftTrashedOpen() {
+  const done = new Set();
+  for (const p of S.polls.filter((x) => x.status === "open" && x.deleted && !((x.voteCount || 0) > 0) && !x.result)) {
+    try { await trashPoll(p.id); done.add(p.id); }
+    catch (e) { if (!(e && e.why === "voted")) { await actionFailed(e, "Not allowed: the database refused the change."); return null; } }
+  }
+  return done;
+}
+R.draftTrashedOpen = draftTrashedOpen;
 
 // Open a draft motion (closing any other open motion first, with its result).
 async function openFlow(id) {
@@ -510,15 +580,45 @@ async function openFlow(id) {
   if (draftKids.length && !confirm(`Amendment ${n(draftKids[0].id)} hasn't been voted yet. Open the main motion anyway?`)) return;
   const main = p.amends ? S.polls.find((x) => x.id === p.amends) : null;
   if (main && main.status === "closed" && !confirm("The main motion has already been voted. Open this amendment anyway?")) return;
+  let m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
+  // Its meeting was left open from an earlier day: end it, and open this
+  // motion (with its amendments) in today's meeting instead. A group with a
+  // motion opened or voted there stays with that day's records (count.js
+  // draftsToMove: whole group or nothing): it opens there, asked first.
+  let top = p;
+  while (top.amends) top = S.polls.find((x) => x.id === top.amends) || { id: top.id };
+  const stale = m && m.status === "open" && R.staleOpenMeeting() && R.staleOpenMeeting().id === m.id;
+  if (stale && !draftsToMove(S.polls, top.id).includes(id)) {
+    if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and a motion in this group was opened or voted in it. This motion opens there, so its results stay together. Open it there?`)) return;
+  } else if (stale) {
+    if (!confirm(`${R.staleAsk(m)} This motion moves to today's meeting.`)) return;
+    if (!(await R.endFlow(m.id))) return;
+    let today;
+    try {
+      today = await R.todaysMeeting();
+      await moveToMeeting(top.id, today, { draftsOnly: true });
+      historyChanged();
+    } catch (e) { await actionFailed(e, "Not allowed: the database refused the change."); return; }
+    m = currentMeetings().find((x) => x.id === today && !x.deleted);
+    // Not seen here yet: never open it in the meeting that just ended.
+    if (!m || (S.polls.find((x) => x.id === id) || {}).meetingId !== today) { toast("Moved to today's meeting. Press Open again."); return; }
+  } else if (m && m.status === "closed") {
+    // Its meeting has ended (as Re-open asks).
+    if (!R.confirmMeetingDate(m, "Open this motion in it")) return;
+  }
   // Its meeting has not started and another one is open: end that one first
   // (which closes its open motion with its result), as Start meeting does.
-  const m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
   const otherM = m && m.status === "planned" ? currentMeetings().find((x) => x.status === "open" && !x.deleted && x.id !== m.id) : null;
   if (otherM) {
-    if (!confirm(`${otherM.title || "Another meeting"} is still open. End the other meeting first?`)) return;
+    const vote = S.polls.find((x) => x.status === "open" && x.meetingId === otherM.id && !x.deleted);
+    const item = vote && n(vote.id) ? `item ${n(vote.id)}` : "a motion";
+    const notToday = m.date !== todayLocal() ? `, which is dated ${niceDate(m.date)}, not today` : "";
+    if (!confirm(`${meetingLabel(otherM)} is still open${vote ? ` and its vote on ${item} is open` : ""}. Opening this ends that meeting${vote ? ", closes that vote and saves its result," : ""} and starts ${meetingLabel(m)}${notToday}. Continue?`)) return;
     if (!(await R.endFlow(otherM.id))) return;
-  }
-  const others = S.polls.filter((p) => p.status === "open" && p.id !== id);
+  } else if (m && m.status === "planned" && !R.confirmMeetingDate(m, "Open this motion and start the meeting today")) return;
+  const drafted = await draftTrashedOpen();
+  if (!drafted) return;
+  const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
   if (others.length && !confirm("This will close the currently open motion. Continue?")) return;
   for (const o of others) { if (!(await closeFlow(o.id))) return; }
   try {
@@ -536,7 +636,9 @@ async function reopenFlow(id, reason) {
   const p = S.polls.find((x) => x.id === id) || {};
   const m = currentMeetings().find((x) => x.id === p.meetingId);
   if (m && m.status === "closed" && !confirm("This meeting has ended. Re-open anyway?")) return false;
-  const others = S.polls.filter((p) => p.status === "open" && p.id !== id);
+  const drafted = await draftTrashedOpen();
+  if (!drafted) return false;
+  const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
   if (others.length && !confirm("This will close the currently open motion. Continue?")) return false;
   for (const o of others) { if (!(await closeFlow(o.id))) return false; }
   S.busy += 1;
@@ -556,14 +658,15 @@ R.reopenFlow = reopenFlow;
 async function revoteFlow(id, reason) {
   S.busy += 1;
   try {
-    // Same meeting, unless it has ended: then the open meeting, or the one on screen.
+    // Same meeting, unless it has ended: then the open meeting, else a planned
+    // one dated today, else still its own (never a meeting planned for later).
     const p = S.polls.find((x) => x.id === id) || {};
     const m = currentMeetings().find((x) => x.id === p.meetingId);
     let target = p.meetingId;
     if (m && m.status === "closed") {
       const openM = currentMeetings().find((x) => x.status === "open" && !x.deleted);
-      const sel = R.selectedMeeting();
-      target = (openM && openM.id) || (sel && sel.id !== m.id ? sel.id : p.meetingId);
+      const todays = currentMeetings().find((x) => x.status === "planned" && !x.deleted && x.date === todayLocal());
+      target = (openM && openM.id) || (todays && todays.id) || p.meetingId;
     }
     const newId = await revoteMotion(id, reason, target);
     historyChanged();

@@ -3,9 +3,10 @@
 A free, mobile-friendly weighted-voting site for live meeting motions.
 Static frontend on **GitHub Pages** + **Firebase Firestore** for real-time vote storage.
 
-- **Voters:** `index.html`: pick your name, tap *In favour / Against / Abstain*.
+- **Voters:** `index.html`: pick your name (the phone asks "Vote as <Name>?"), tap *In favour / Against / Abstain*.
 - **Admin console:** `admin-9f4k2x7q.html`: manage motions, see live weighted tally,
-  quorum meter, per-person table + CSV export. Admin-password-protected + unguessable URL.
+  quorum meter, per-person table + CSV export. Protected by the Admin password
+  (the address itself is public; the pages ask search engines not to list them).
 
 The starting rules: **Group 1 = 1 pt**, **Group 2 = ½ pt**, **Courtesy = 0**; a motion
 passes when weighted *In favour* > weighted *Against*; abstentions count toward quorum
@@ -23,7 +24,8 @@ their saved results).
 | Owner | Alvin Yang |
 | Firebase project | `ed-motion-voting-99b96` (config in [`js/config.js`](js/config.js), public by design) |
 
-- **Deploys:** GitHub Pages, from `main`, root folder, no build step. A push to
+- **Deploys:** GitHub Pages, from `main`, root folder, no build step (the empty
+  `.nojekyll` file tells Pages to copy the files as they are; keep it). A push to
   `main` is live about a minute later.
 - **Passwords (since Oct 14 2026):** the ED tools' shared **ED password** (voters, once per
   device) and **Admin password** (the Admin console). Nothing about either is in
@@ -70,29 +72,45 @@ About a minute later:
    - Admin console: `.../mgh-ed-motion-voting/admin-9f4k2x7q.html`
 
 [`voter-qr.png`](voter-qr.png) encodes that voter URL. QR codes printed before
-the move point at the old address, which redirects here. Renaming this repo
-changes the URL and breaks the QR code, so don't, unless you leave a redirect.
+the move point at the old address, which redirects here. Never rename the repo, the org
+or DrAlvinYang (until its redirect repo is retired on 2027-06-30): the name is part of the
+address in every QR code, link and saved password, GitHub Pages does not redirect, and a
+renamed org or account frees its old name for anyone to claim. If a rename is ever
+forced, register the old name again at once as an empty placeholder org or account.
 
 ### 4. Test (30 seconds)
 **This uses the live database that real meetings use.** For most checks, run the
 local tests instead (`tests/README.md`): they need no Firebase at all. To try the
 real site, never during a meeting:
 
-Open `admin-9f4k2x7q.html`, enter the Admin password → **Motions** → add a motion
-named clearly, e.g. "TEST, please ignore" → **Open**. Open `index.html` in another
-tab/phone, enter the ED password, pick a name, vote. Confirm the tally and quorum
-meter update live in the admin **Live results** tab. Then **Close** the test motion,
-**Delete** it, and **Delete permanently** from the Trash, so no test ballot is left in
-the record.
+Open `admin-9f4k2x7q.html`, enter the Admin password → **Meeting** → add a meeting
+named clearly, e.g. "TEST, please ignore" → **Motions** → add a motion → **Open**. Open
+`index.html` in another tab/phone, enter the ED password, pick a name, vote. Confirm the
+tally and quorum meter update live in the admin **Live results** tab. Then **Close** the
+test motion, end the test meeting, move it to the Trash (Meeting tab) and **Delete meeting
+permanently**, so no test ballot is left in the record. A voted motion moved to the
+Trash on its own keeps its number reserved there until it is deleted permanently.
 
 ---
 
 ## Running the meeting
 1. **Before the meeting:** Meeting tab → **New meeting** (title and date), or just add a
-   motion and today's meeting is made for you. On the Motions tab, add the motions, or
+   motion and today's meeting is made for you (when there is none for today, and last
+   meeting has ended). The Add form says which meeting a motion goes into. On the
+   Motions tab, add the motions, or
    **Paste an agenda** (one per line; lines starting "Amendment" become amendments).
+   To prepare a later meeting, pick it in the Meeting tab's list first; a pick lasts
+   until the end of the day. The console asks before it adds to, opens in or starts a
+   meeting that has ended or is dated another day, and before it adds attendance to a
+   meeting that has not started. A motion filed under the wrong meeting: its **More**
+   menu → **Move to a meeting** (not once it or one of its amendments was opened or voted
+   in its meeting: its results belong there; re-vote it in the other meeting instead).
    Use **Up** and **Down** to reorder; **Add amendment** on a motion; **Details** for the
    mover, seconder and notes (editable any time, even after the vote).
+   **Numbers are kept:** once a motion opens, its number never changes, wherever it
+   moves on the agenda, in the Trash, or archived. A motion not yet opened takes the next
+   free number, so the agenda may skip a number or read out of order (1, 3, 2). An
+   archived motion that was never opened has no number.
 2. **At the start:** Meeting tab → **Start meeting**. On the computer connected to the
    projector, open **Open the projector screen** (Meeting tab): it shows the QR code,
    then turnout and quorum while a vote is open, and the result after. Under
@@ -100,7 +118,10 @@ the record.
    a 1, 2 or 5 minute timer (it never closes the vote). Voters see the meeting's name
    and its results. If the console itself is projected, tick **Hide the live count on
    this screen** (Results tab).
-3. For each motion: **Open** → let people vote → watch the quorum meter fill → **Close**.
+3. For each motion: **Open** → say "voting is open" aloud, in the room and on the call →
+   let people vote → watch the quorum meter fill and turnout settle → **Close**. A phone
+   with the voting page behind another app (Zoom, say) cannot be alerted; a laptop tab in
+   the background shows "Vote open" in its title.
    Closing shows "Saving the result..." for a moment: keep the page open until it says
    **Result saved** (on an iPad or iPhone especially).
 4. The result appears to everyone the moment you close the motion; voters can also review all past results under their **Results** tab.
@@ -113,20 +134,42 @@ the record.
    has the change history and your name for it.
 6. If the console says "The voters' screen is out of date", tap **Fix it**.
    If the console shows a yellow line at the top, read it: "No connection" fixes itself
-   when the connection is back; "needs a database update" means the matching rules have
-   not been published yet (see below), and Open and Close stay off until they are.
+   when the connection is back; "needs a database update" means the live rules are older
+   than the page (not published yet, or rolled back; see below): some phones may not be
+   able to vote, and Open and Close stay off until the right rules are published.
    **Check-in:** when a meeting is open, phones ask "In the room or Remote?" (one tap,
-   optional, never needed to vote; turn it off in Settings or for one meeting). The
+   optional, never needed to vote; turn it off in Settings or for one meeting). While a
+   motion is open the question sits under the vote buttons. A phone can change its answer,
+   or check in after Skip, but only Admin can take a name off. The
    Meeting tab's **Attendance** card lists who checked in; **Add someone** for a person
-   without a phone, **Remove** for a mistake. After each vote a phone shows a short
+   without a phone, **Remove** for a mistake or when someone asks to come off. After each vote a phone shows a short
    **receipt** code; Results → **Who voted** shows the same code (hover over the vote), and
    a voter can tap **Check my recorded vote** while the motion is open. Once it closes,
    only Admin can read the ballots (names and choices; everyone sees the saved result), so
    a voter who wants a check then shows Admin the code. A receipt shows what was recorded
-   under a name, not who tapped.
+   under a name, not who tapped. While a motion is open, a phone that voted also says by
+   itself if its vote was removed, changed from another device, or if the name was also
+   used from another device or browser (the same person in two browsers looks the same). **Removing a vote** (Who voted, the x on a row) names the person in its confirm,
+   is kept in the change history ("Vote removed"), and that person's phone asks them to
+   vote again. A phone says "Sending your vote..." until the vote is saved; the last tap
+   is the one that counts, so a quick correction is safe. If the whole room taps at the
+   same moment and the database cannot keep up, a phone says "Not sent: many people are
+   voting at once. Wait a few seconds and tap again." (it is not the Wi-Fi). If a vote reached the server
+   after Close, or the phone could not confirm it before Close, that motion's result on the
+   phone says so: the voter can ask you to check under their name (Who voted). When the
+   next motion opens right after another, its buttons wait 1.5 seconds under "New motion",
+   so a tap meant for the last one does not land on it; after "Yes, that's me" they wait a
+   moment too, so a double tap does not vote, and "Yes, that's me" itself waits half a
+   second, so a double tap on a name does not answer the question.
 7. **At the end:** Meeting tab → **End meeting** (it closes any open motion first), then
    **Download this meeting (Excel)** for the record, or **Print this meeting** (minutes,
-   without names).
+   without names). The ended meeting stays on screen for the rest of the day. If End was
+   forgotten, the Meeting tab says "Still open from" that day; adding a motion then asks
+   to end it and start a meeting for today (saying first if a vote in it is open: ending
+   closes that vote and saves its result), and opening a motion moves it there with its
+   amendments (a motion of which anything was opened or voted that day stays and opens in
+   that meeting, asked first, so its results stay together). This goes by when the meeting started:
+   one started today, whatever its date, or one running past midnight, is not asked about.
 8. A test meeting: move it to the Trash (Meeting tab), then **Delete meeting permanently**
    from the Trash. A few lines stay in the change history, which is intended.
 
@@ -137,7 +180,9 @@ the record.
   and how long the change history is kept (7 years at least). A change applies only to
   motions opened afterwards; closed motions keep their results.
 - **Physicians** tab → **Write-ins to review**: people who typed their own name. Add them
-  with a category, or mark "Not a physician" (their votes stay at 0 points).
+  with a category, or mark "Not a physician" (their votes stay at 0 points). That phone
+  then says the name is not on the list, with a **Find my name** button. A phone whose
+  name you remove asks its owner to find their name again.
 - **Physicians** tab → **Update the list by pasting**: paste the voting sheet from Excel
   (name and category columns), check the preview, then **Apply changes**. Nobody is removed
   unless you tick the box.
@@ -146,19 +191,27 @@ the record.
   how many seats). The winner is the option with the most points; for a one-pick
   question you can require more than half, and if nobody gets it, the Results tab offers
   **Run-off with the top two**. Ties are reported, never broken by the app.
+  On a phone, a one-pick question is voted with one tap. When people can pick more
+  than one, they tick their choices (or Abstain) and then tap **Submit vote**; until
+  they do, the ticks are marked "Not sent".
 - There are no proxy votes.
 
 ## Notes
 - **Duplicate detection:** one row per name. If the same name votes from two
-  different devices it's **flagged for review** (highlighted in the Voters tab):
-  votes are not silently blocked, so a genuine vote change still works.
+  different devices it's **flagged for review** (highlighted in Who voted):
+  votes are not silently blocked, so a genuine vote change still works. One phone
+  used for more than one name anywhere in the meeting (a vote on any motion, or a
+  check-in) shows "Same phone as" in Who voted, on the Attendance card and in the
+  meeting's Excel file. A flag is a reason to ask, not proof.
 - **Write-ins:** new/unlisted members can add their name; they're recorded with
   **0 weight** and a *NEW* tag until a weight is assigned in the Admin console's Voters tab.
 - Identity is trust-based (anyone with the link can pick a name). Appropriate for
   a known group; the structure supports adding per-person PINs later if wanted.
-- **Device lock:** once someone votes on a device, it's locked to that name (can't
-  switch names and vote again). Voters **can still change their own choice** until
-  the motion closes.
+- **Device lock:** once someone votes on a device, it's locked to that name. "Switch
+  voter" lets a colleague borrow the phone; it says the vote already cast stays counted,
+  and to tell the chair if it was not theirs (only Admin can remove a vote). Each name
+  keeps its own receipt and check-in on the phone. Voters **can still change their own
+  choice** until the motion closes.
 
 ## Sign-in (Firebase Auth): the ED and Admin passwords
 
@@ -192,8 +245,31 @@ Firestore only answers two shared accounts (see `firestore.rules`):
 Firebase console → Firestore Database → **Rules** lists every published version, so
 pick the one before and publish it again. Or `git revert` the change here and deploy
 again (below). Never open the database to everyone as a fix: the ballots carry names.
+Never go below the rules the live page needs: if you do, the console says "needs a
+database update" when it loads. Every publish is tagged `rules-voting-<release>-<date>`
+(the newest tag is what is live); the old `rules-voting-R1` to `R9` tags are the October
+upgrade steps only and must never be published now.
 **Close any open motion before rolling the page back**, then roll back one step at a time:
-the page first (`git revert -m 1 <merge>`), then its rules.
+the page first, then its rules. **A page rollback goes forward** (since voting-21): on a
+branch, `python3 tests/set_version.py --snapshot`, then `git revert -m 1 <merge>`, then
+`python3 tests/set_version.py voting-N+1` (the next number after the live one; it refuses a
+lower one). Run the tests: if `test_versions` says a name the live release imports is
+missing, keep it (a harmless stub is fine) until it passes. Merge by pull request, then
+reload open consoles and projectors (they also say "A newer version is available" by
+themselves). A bare `git revert` of a release fails CI: the number would go down, and open
+pages would never be told, and a browser could mix the two releases' files.
+`git revert -m 1` goes through cleanly only for the newest release (every release rewrites
+every `?v=` line and the version files). For an older one use
+`git revert -m 1 --no-commit <merge>`, take either side of each `?v=` line and version file,
+resolve real code by hand, then run the two `set_version.py` steps above.
+**Never undo a release by shrinking the ED account list**: phones signed in on a dropped
+account would be asked for the ED password again, and the password tools would stop
+changing that account's password. The account lists only grow.
+**Never put back rules older than a release that added ED accounts (voting-17, voting-20)
+while that release's page is live**: the older rules do not know the newer accounts, so
+phones saved on them are refused. Roll the page back first. (Since voting-21 a refused
+phone moves to ed@, which every rules version lists, and says "The voting database is
+needs an update. Tell the chair" if it is refused again.)
 
 ### Publishing the rules from the command line
 
@@ -201,9 +277,14 @@ the page first (`git revert -m 1 <merge>`), then its rules.
 (`ed-motion-voting-99b96`) and at `firestore.rules`, so the console paste can be replaced by:
 
 ```bash
-npx firebase-tools login                    # once, as the department Google account
-npx firebase-tools deploy --only firestore:rules
+cd tests/rules && npm install && cd ../..   # the Firebase tool the lockfile pins
+./tests/rules/node_modules/.bin/firebase login     # once, as the department Google account
+./tests/rules/node_modules/.bin/firebase deploy --only firestore:rules
 ```
+
+Run them from the repo root (where `firebase.json` is). Use this pinned copy, never
+`npx`: `npx` runs whatever version npm has newest that day with the department login,
+while the lockfile's version has passed Dependabot's 14-day wait and the tests.
 
 `--only firestore:rules` publishes the rules and nothing else. Never publish during a
 live meeting. Run `cd tests/rules && npm install && npm test` first (Firestore emulator).
@@ -214,10 +295,14 @@ the new rules, so nothing breaks in between.
 ### After an update
 
 - Close and reopen every console and projector tab after an update reaches the site.
-  An open console also says "A newer version is available. Reload."
+  An open console, projector or voting page also says "A newer version is available.
+  Reload." (since voting-21 the voting page too; it reloads by itself when someone comes
+  back to the tab with no motion open and no vote being sent).
 - After the account email change, every phone and the console ask for the password
   once: the ED password for voters, the Admin password for the console. Then it is
   back to normal.
 - Browsers keep the site's files for up to 10 minutes, so for a short time a page can
-  mix old and new files and stay on "Starting...": reload it. To check a new
-  version straight away, use a private window, or wait 10 minutes.
+  mix old and new files and stay on "Starting...": reload it. Since voting-21 a page
+  whose code is of another release says "This page is a mix of two versions. Reload."
+  and keeps working. To check a new version straight away, use a private window, or
+  wait 10 minutes.

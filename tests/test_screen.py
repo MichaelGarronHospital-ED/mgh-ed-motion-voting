@@ -64,6 +64,31 @@ class Screen(Base):
         pg.wait_for_selector(".screen-tally")
         self.assertIn("10 pts", pg.inner_text("#screen"))
 
+    def test_reload_mid_vote_waits_for_ballots(self):
+        """A projector (re)opened mid-vote says 'Counting votes...' until the
+        ballots arrive: never '0 of 48 eligible voters have voted', and no
+        for and against bars, even with the live count ticked."""
+        pg = self.screen()
+        pg.evaluate("window.__store.stall('polls/p1/votes')")
+        h.seed(pg, "config/screen", {"showQr": True, "showTally": True, "timer": None})
+        seed_open(pg, ballots=h.GROUP1[:10])
+        build_board(pg)
+        pg.wait_for_selector(".screen-motion")
+        pg.wait_for_timeout(300)
+        text = pg.inner_text("#screen")
+        self.assertIn("Counting votes...", text)
+        self.assertNotIn("0 of", text)
+        self.assertNotIn("eligible voters have voted", text)
+        self.assertEqual(pg.locator(".screen-count").count(), 0)
+        self.assertEqual(pg.locator(".screen-tally").count(), 0)
+        self.assertEqual(pg.locator(".screen-quorum").count(), 0)
+        pg.evaluate("window.__store.release('polls/p1/votes')")
+        pg.wait_for_selector(".screen-tally")
+        text = pg.inner_text("#screen")
+        self.assertIn(f"of {h.ELIGIBLE} eligible voters have voted", text)
+        self.assertIn("10 pts", text)
+        self.assertNotIn("Counting votes...", text)
+
     def test_screen_shows_turnout_and_quorum_progress(self):
         pg = self.screen()
         seed_open(pg, ballots=h.GROUP1[:17] + h.COURTESY[:3])
@@ -152,6 +177,39 @@ class Screen(Base):
         pg = self.screen()
         pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
         pg.wait_for_selector("text=This screen is logged out. Ask ED leadership, or enter the ED password.")
+
+    def test_projector_database_silent_but_site_up_mentions_limit(self):
+        pg = self.screen(clock=True)
+        seed_closed_saved(pg, "c1", NOW - 60000)
+        build_board(pg)
+        pg.wait_for_selector(".screen-verdict")
+        pg.evaluate("window.__store.offline(true)")
+        pg.wait_for_selector("text=No connection. May be out of date.")
+        pg.clock.run_for(61000)
+        pg.wait_for_selector("text=The internet works but the voting database is not answering.")
+        self.assertNotIn("No connection", pg.inner_text("#screen"))
+
+    def test_refused_screen_moves_to_another_account(self):
+        """Rules that do not list this screen's ED account: it moves to ed@ before
+        asking again, so the password does not lead back to the refused account."""
+        pg = self.screen(None)
+        pg.wait_for_selector("#edpw")
+        pg.evaluate("localStorage.setItem('mv_ed_slot', '25')")
+        pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_selector("text=This screen is logged out. Ask ED leadership, or enter the ED password.")
+        self.assertEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
+        # the password again: it reloads, and is refused again (on ed@ too)
+        pg.evaluate("window.__reloaded = 1")
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_function("() => window.__reloaded === undefined && !!document.querySelector('#edpw')")
+        pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_selector("text=The voting database needs an update. Tell the chair, then enter the ED password again.")
+        self.assertNotEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
 
     def test_ed_screen_waits_for_the_saved_result_without_reading_ballots(self):
         """Closed ballots are Admin only (voting-14): signed in with the ED password,

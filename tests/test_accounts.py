@@ -8,6 +8,7 @@ pages sign in with.
 """
 import json
 import re
+import subprocess
 import unittest
 
 import harness as h
@@ -16,17 +17,31 @@ from base import Base
 ROOT = h.REPO
 
 
-def config_value(name):
-    m = re.search(r'export const %s = "([^"]+)";' % name, (ROOT / "js/config.js").read_text())
+def config_value(name, src=None):
+    m = re.search(r'export const %s = "([^"]+)";' % name, src or (ROOT / "js/config.js").read_text())
     return m.group(1) if m else None
 
 
-def ed_accounts_uids():
-    """The uids of config.js ED_ACCOUNTS, in order (ED_UID resolved)."""
-    src = (ROOT / "js/config.js").read_text()
-    block = re.search(r"export const ED_ACCOUNTS = \[(.*?)\n\];", src, re.S).group(1)
-    return [config_value("ED_UID") if u == "ED_UID" else u.strip('"')
-            for u in re.findall(r"uid: (ED_UID|\"[^\"]+\")", block)]
+def ed_accounts_uids(src=None):
+    """The uids of config.js ED_ACCOUNTS, in order (ED_UID resolved); None if
+    this copy of config.js has no ED_ACCOUNTS (before voting-17)."""
+    src = src or (ROOT / "js/config.js").read_text()
+    m = re.search(r"export const ED_ACCOUNTS = \[(.*?)\n\];", src, re.S)
+    if not m:
+        return None
+    return [config_value("ED_UID", src) if u == "ED_UID" else u.strip('"')
+            for u in re.findall(r"uid: (ED_UID|\"[^\"]+\")", m.group(1))]
+
+
+def git(*a):
+    return subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True, check=True).stdout
+
+
+def history_is_shallow():
+    try:
+        return git("rev-parse", "--is-shallow-repository").strip() != "false"
+    except (subprocess.CalledProcessError, OSError):
+        return True
 
 
 class TestUidsAgree(unittest.TestCase):
@@ -44,6 +59,28 @@ class TestUidsAgree(unittest.TestCase):
         self.assertEqual(len(set(ed_accounts_uids())), 40)
         # the rules never decide a role by email
         self.assertNotIn("token.email", rules)
+
+    def test_ed_pool_never_shrinks(self):
+        """The ED account list only grows (voting-21). A device signed in on an
+        account the page no longer lists is asked for the ED password again (on
+        the day, half the room), and the password tools stop changing that
+        account's password while the published rules may still let it in. So
+        every uid any earlier js/config.js listed is still listed. To undo a
+        release, undo its behaviour, never the list. Reads git history; skips in
+        a shallow clone (CI fetches the whole history)."""
+        if history_is_shallow():
+            self.skipTest("shallow clone: no history to compare with")
+        now = set(ed_accounts_uids())
+        seen = 0
+        for sha in git("log", "--format=%H", "HEAD", "--", "js/config.js").split():
+            uids = ed_accounts_uids(git("show", f"{sha}:js/config.js"))
+            if uids is None:
+                continue        # before voting-17: one ED account, ED_UID (checked below)
+            seen += 1
+            gone = [u for u in uids if u not in now]
+            self.assertEqual(gone, [], f"js/config.js at {sha[:7]} listed these ED accounts and today's does not; "
+                                       "the list only grows (undo the behaviour, never the list)")
+        self.assertGreaterEqual(seen, 2)      # voting-17 (twenty) and voting-20 (forty) at least
 
     def test_test_copies_of_the_uids_agree(self):
         lu, eu = config_value("LEADER_UID"), config_value("ED_UID")

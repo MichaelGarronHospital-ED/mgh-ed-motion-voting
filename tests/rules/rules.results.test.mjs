@@ -18,11 +18,15 @@ import {
   doc, collection, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp,
   deleteField, Timestamp, query, limit,
 } from "firebase/firestore";
-import { setUp, tearDown, testEnv, ed, leader, seed, readRaw, past, ballotFor, app, as } from "./helpers.mjs";
+import { setUp, tearDown, testEnv, ed, leader, seed, readRaw, past, ballotFor, app, as,
+  closeAndSave as saveAfterClose, resultObj, reopenWrites, rosterPerson } from "./helpers.mjs";
 
 before(setUp);
 after(tearDown);
 
+// Two people from the shipped roster (js/roster.js), so the real page code
+// counts them as a full vote and a half vote; their names are never typed here.
+const FULL = rosterPerson("GROUP1", 0), FULL2 = rosterPerson("GROUP1", 1), HALF = rosterPerson("GROUP2", 0);
 const OPENED = past(120000);
 beforeEach(async () => {
   await testEnv.clearFirestore();
@@ -30,28 +34,16 @@ beforeEach(async () => {
   // open motion opened by the new page (has openedAt and a rule)
   await seed("polls/m1", { text: "Motion one", order: 0, status: "open", voteCount: 2, archived: false, deleted: false,
     openedAt: OPENED, rule: { v: 1, weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 50, threshold: "majority", tieRule: "tie" } });
-  await seed("polls/m1/votes/alvin-yang", ballotFor("alvin-yang", "favour"));
-  await seed("polls/m1/votes/david-ng", ballotFor("david-ng", "against", { group: "2", weight: 0.5 }));
+  await seed(`polls/m1/votes/${FULL.slug}`, ballotFor(FULL.slug, "favour"));
+  await seed(`polls/m1/votes/${HALF.slug}`, ballotFor(HALF.slug, "against", { group: "2", weight: 0.5 }));
   // an old closed motion: no result, no closedAt, no lockedGroups
   await seed("polls/old", { text: "Old motion", order: 1, status: "closed", voteCount: 1, archived: false, deleted: false });
-  await seed("polls/old/votes/alvin-yang", ballotFor("alvin-yang", "favour"));
+  await seed(`polls/old/votes/${FULL.slug}`, ballotFor(FULL.slug, "favour"));
   // a draft
   await seed("polls/d1", { text: "Draft", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false });
 });
 
-async function closeAndSave(id = "m1") {
-  const a = await app();
-  as(leader());
-  const votes = await a.getVotesFromServer(id);
-  await a.closeMotion(id, { openedAt: OPENED, votes });
-  return a.saveResult(id);
-}
-const resultObj = (extra = {}) => ({
-  v: 1, kind: "motion", outcome: "pass", weight: { favour: 1, against: 0.5, abstain: 0 },
-  count: { favour: 1, against: 1, abstain: 0 }, totalVotes: 2, quorumCount: 2, quorumNeeded: 24, eligible: 48,
-  rule: { v: 1, weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 50, threshold: "majority", tieRule: "tie" },
-  closedAt: null, savedAt: serverTimestamp(), savedBy: "close", ...extra,
-});
+const closeAndSave = (id = "m1") => saveAfterClose(id, OPENED);
 
 describe("closing and saving (the real closeMotion and saveResult)", () => {
   it("closes, saves once, and the saved result is what the ballots say", async () => {
@@ -62,9 +54,33 @@ describe("closing and saving (the real closeMotion and saveResult)", () => {
     assert.ok(p.result.savedAt instanceof Timestamp);
     assert.equal(p.result.outcome, "noq");             // 2 voters of 48 eligible
     assert.deepEqual(p.result.weight, { favour: 1, against: 0.5, abstain: 0 });
-    assert.equal(p.lockedGroups["alvin-yang"], "1");
+    assert.equal(p.lockedGroups[FULL.slug], "1");
     const a = await app();
     assert.equal(await a.saveResult("m1"), "skipped");   // never twice
+  });
+  it("an abstention is saved as its own points, never for or against", async () => {
+    // A made-up full-vote physician abstains: the page learns the category from
+    // config/roster, as the console does, and the listener is put back after.
+    const a = await app();
+    as(leader());
+    const SLUG = "pat-example";
+    const listen = (want) => new Promise((res) => {
+      const off = a.onRosterOverrides((g) => { if ((g[SLUG] || null) === want) { off(); res(); } });
+    });
+    await seed("config/roster", { groups: { [SLUG]: "1" } });
+    await listen("1");
+    await seed(`polls/m1/votes/${SLUG}`, ballotFor(SLUG, "abstain"));
+    await seed("polls/m1", { ...(await readRaw("polls/m1")), voteCount: 3 });
+    try {
+      assert.equal(await closeAndSave(), "saved");
+      const r = (await readRaw("polls/m1")).result;
+      assert.deepEqual(r.weight, { favour: 1, against: 0.5, abstain: 1 });
+      assert.deepEqual(r.count, { favour: 1, against: 1, abstain: 1 });
+      assert.equal(r.totalVotes, 3);
+    } finally {
+      await seed("config/roster", { groups: {} });
+      await listen(null);
+    }
   });
   it("a saved result cannot change or be removed", async () => {
     await closeAndSave();
@@ -81,7 +97,7 @@ describe("closing and saving (the real closeMotion and saveResult)", () => {
     await assertSucceeds(updateDoc(doc(L, "polls/m1"), { archived: true }));
     await assertSucceeds(updateDoc(doc(L, "polls/m1"), { deleted: true }));
     await assertSucceeds(updateDoc(doc(L, "polls/m1"), { deleted: false, archived: false, order: 5, meetingId: "mtg",
-      mover: "Kyle Vojdani", seconder: "Meg Reynolds", notes: "Friendly amendment.", number: "2a" }));
+      mover: "Pat Example", seconder: "Sam Sample", notes: "Friendly amendment.", number: "2a" }));
   });
   it("a result in the same write as the close is refused", async () => {
     await assertFails(updateDoc(doc(leader(), "polls/m1"), { status: "closed", closedAt: serverTimestamp(),
@@ -146,7 +162,7 @@ describe("re-opening", () => {
     const log = await readRaw(`log/${p.lastLog}`);
     assert.equal(log.action, "reopen");
     assert.equal(log.reason, "Closed early by mistake.");
-    assert.equal(log.before.lockedGroups["alvin-yang"], "1");
+    assert.equal(log.before.lockedGroups[FULL.slug], "1");
     // and it can be closed and saved again, with its new opening time
     const votes = await a.getVotesFromServer("m1");
     await a.closeMotion("m1", { openedAt: p.openedAt, votes });
@@ -160,15 +176,6 @@ describe("re-opening", () => {
     const p = await readRaw("polls/old");
     assert.equal(p.priorResults[0].savedBy, "close");
   });
-  async function reopenWrites(L, logData, priorOverride) {
-    const cur = await readRaw("polls/m1");
-    const b = writeBatch(L);
-    const logRef = doc(collection(L, "log"));
-    if (logData) b.set(logRef, { at: serverTimestamp(), ...logData });
-    b.update(doc(L, "polls/m1"), { status: "open", openedAt: serverTimestamp(), result: deleteField(), lockedGroups: deleteField(),
-      priorResults: priorOverride || [...(cur.priorResults || []), cur.result], reopenCount: 1, lastLog: logRef.id });
-    return b.commit();
-  }
   it("with no log, a log for another motion, or a wrong priorResults: refused", async () => {
     await closeAndSave();
     const L = leader();
@@ -209,22 +216,41 @@ describe("ballots and deleting", () => {
     await assertFails(a.castVote({ pollId: "m1", name: "Zed", slug: "zed", group: "1", weight: 1, isWriteIn: false, choice: "favour", sessionId: "dev-z" }));
     for (const who of [leader(), ed()]) {
       await assertFails(setDoc(doc(who, "polls/m1/votes/zed"), ballotFor("zed", "favour")));
-      await assertFails(updateDoc(doc(who, "polls/m1/votes/alvin-yang"), { choice: "against" }));
-      await assertFails(deleteDoc(doc(who, "polls/m1/votes/alvin-yang")));
+      await assertFails(updateDoc(doc(who, `polls/m1/votes/${FULL.slug}`), { choice: "against" }));
+      await assertFails(deleteDoc(doc(who, `polls/m1/votes/${FULL.slug}`)));
     }
+  });
+  it("Admin removes an open motion's ballot with a 'remove-vote' log entry (the real clearVote, voting-21)", async () => {
+    const a = await app();
+    as(leader());
+    await assertSucceeds(a.clearVote("m1", FULL.slug, FULL.slug));
+    assert.equal(await readRaw(`polls/m1/votes/${FULL.slug}`), null);
+    assert.equal((await readRaw("polls/m1")).voteCount, 1);
+    const logs = await getDocs(query(collection(leader(), "log")));
+    const e = logs.docs.map((d) => d.data()).find((x) => x.action === "remove-vote");
+    assert.equal(e.pollId, "m1");
+    assert.deepEqual(e.before, { name: FULL.slug, choice: "favour" });
+    assert.ok(e.text.includes(FULL.slug));
+  });
+  it("a closed motion's ballot cannot be removed, log entry or not (the real clearVote)", async () => {
+    await closeAndSave();
+    const a = await app();
+    as(leader());
+    await assertFails(a.clearVote("m1", FULL.slug, FULL.slug));
+    assert.notEqual(await readRaw(`polls/m1/votes/${FULL.slug}`), null);
   });
   it("a motion can be deleted only from the Trash, and its ballots only after it (the real purgePoll)", async () => {
     await closeAndSave();
     const L = leader();
     await assertFails(deleteDoc(doc(L, "polls/m1")));
     await assertSucceeds(updateDoc(doc(L, "polls/m1"), { deleted: true }));
-    await assertFails(deleteDoc(doc(L, "polls/m1/votes/alvin-yang")));   // the old page deleted ballots first
+    await assertFails(deleteDoc(doc(L, `polls/m1/votes/${FULL.slug}`)));   // the old page deleted ballots first
     const a = await app();
     as(L);
     a.setKnownPolls([await readRaw("polls/m1")].map((p) => ({ id: "m1", ...p })));
     await assertSucceeds(a.purgePoll("m1"));
     assert.equal(await readRaw("polls/m1"), null);
-    assert.equal(await readRaw("polls/m1/votes/alvin-yang"), null);
+    assert.equal(await readRaw(`polls/m1/votes/${FULL.slug}`), null);
     const logs = await getDocs(query(collection(L, "log")));
     const purge = logs.docs.map((d) => d.data()).find((e) => e.action === "purge");
     assert.equal(purge.before.outcome, "noq");
@@ -242,7 +268,7 @@ describe("catch-up of old motions (the real saveMissingResults)", () => {
     const p = await readRaw("polls/old");
     assert.equal(p.result.savedBy, "catch-up");
     assert.equal(p.result.closedAt, null);
-    assert.ok(p.lockedGroups["alvin-yang"]);
+    assert.ok(p.lockedGroups[FULL.slug]);
     const r2 = await a.saveMissingResults([{ id: "old", ...p }]);
     assert.equal(r2.saved, 0);
     const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data());
@@ -453,13 +479,13 @@ describe("settings and roster changes (the real page code, R3)", () => {
     as(leader());
     a.setKnownPolls([]);
     await assertSucceeds(a.applyRosterChanges({ added: [{ name: "Zed Newdoc", slug: "zed-newdoc", group: "1" }],
-      changed: [{ name: "Meg Reynolds", slug: "meg-reynolds", from: "1", to: "2" }], missing: [{ name: "Alvin Yang", slug: "alvin-yang" }] }, false));
+      changed: [{ name: FULL2.name, slug: FULL2.slug, from: "1", to: "2" }], missing: [{ name: FULL.name, slug: FULL.slug }] }, false));
     await assertSucceeds(a.setPersonGroup("zed-newdoc", "2"));
     await assertSucceeds(a.dismissWritein("someone-else"));
     const r = await readRaw("config/roster");
     assert.equal(r.groups["zed-newdoc"], "2");
-    assert.equal(r.groups["meg-reynolds"], "2");
-    assert.equal(r.removed["alvin-yang"], undefined);      // not removed unless ticked
+    assert.equal(r.groups[FULL2.slug], "2");
+    assert.equal(r.removed[FULL.slug], undefined);      // not removed unless ticked
     assert.equal(r.writeins["someone-else"].status, "dismissed");
     const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data().action).sort();
     assert.deepEqual(logs, ["roster", "roster-bulk", "writein"]);

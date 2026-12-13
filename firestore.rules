@@ -21,12 +21,16 @@ rules_version = '2';
 //   • The voters' board (config/live), past results (config/history) and the
 //     other config documents: everyone signed in reads them; only leadership writes.
 //
-// Publish with:  npx firebase-tools deploy --only firestore:rules
+// Publish with:  ./tests/rules/node_modules/.bin/firebase deploy --only firestore:rules
+//                (from the repo root: the copy pinned by tests/rules' lockfile)
 // Test first:    cd tests/rules && npm install && npm test   (Firestore emulator)
+// Tag each publish rules-voting-<release>-<date> on the commit published.
 // If a publish goes wrong, roll back by republishing the previous version:
 // Firebase console > Firestore > Rules shows the history of published rules,
-// or `git revert` the change here and deploy again. Never open the database to
-// everyone, not even for a minute: the ballots carry names.
+// or `git revert` the change here and deploy again. Never go below the rules
+// the live page needs (rulesVersion, at the end), and never publish the old
+// rules-voting-R1 to R9 tags. Never open the database to everyone, not even
+// for a minute: the ballots carry names.
 service cloud.firestore {
   match /databases/{database}/documents {
     // Signed in with one of the two shared passwords: the ED password (voters)
@@ -246,7 +250,8 @@ service cloud.firestore {
         && d.at == request.time
         && d.action in ['open', 'close', 'catch-up', 'reopen', 'revote', 'runoff', 'archive', 'unarchive',
                         'trash', 'restore', 'purge', 'move', 'settings', 'roster', 'roster-bulk',
-                        'writein', 'meeting', 'attendance', 'history-purge']
+                        'writein', 'meeting', 'attendance', 'history-purge',
+                        'remove-vote']   // voting-21: Admin removed a ballot (clearVote)
         && (!('reason' in d) || (d.reason is string && d.reason.size() <= 1000))
         && (!('by' in d) || (d.by is string && d.by.size() <= 80))
         && (!('text' in d) || (d.text is string && d.text.size() <= 300))
@@ -336,6 +341,17 @@ service cloud.firestore {
       allow read: if isLeader();
       allow create: if signedIn() && signinReportOk(request.resource.data);
     }
+
+    // ---- which page these rules are for (voting-21) ----
+    // Nothing is stored here. A signed-in page may get rulesVersion/N for N up
+    // to these rules' own number; the console asks for its RULES_NEEDED
+    // (js/config.js), so rules older than the page (not yet published, or
+    // rolled back) refuse it and the console says "needs a database update".
+    // Each rules change that a page needs raises this number and RULES_NEEDED,
+    // the rules first.
+    match /rulesVersion/{n} {
+      allow get: if signedIn() && n.matches('^[0-9]{1,6}$') && int(n) <= 21;
+    }
   }
 }
 
@@ -350,9 +366,11 @@ service cloud.firestore {
 //    longer works: every voter has the same uid. Preventing it would need a
 //    per-person secret (a PIN or a personal sign-in). This is the documented
 //    trade-off in CLAUDE.md ("duplicate votes are flagged, not blocked"): the
-//    app flags the same name from 2+ devices and one device under 2+ names for
-//    leadership review. It holds because voting happens in a room of
-//    colleagues, not because the rules prevent it.
+//    app flags for Admin review the same name from 2+ devices on a motion, and
+//    one device under 2+ names anywhere in the meeting, ballots and check-ins
+//    (since voting-21; before, within one motion only). A flag is a prompt to
+//    ask, not proof. It holds because voting happens in a room of colleagues,
+//    not because the rules prevent it.
 //
 //  • What the ballot rules DO stop: a second ballot for one name under another
 //    document id (the id must equal the slug), a choice other than favour /
@@ -391,7 +409,11 @@ service cloud.firestore {
 //    password, like a ballot: it records what someone said, not who they are.
 //
 //  • A vote receipt shows what was recorded under a name; it does not prove
-//    who tapped, and it is not secret.
+//    who tapped, and it is not secret. Since voting-21 a phone that voted
+//    watches its own ballot while the motion is open and says when it was
+//    removed, changed from another device, or also used by another phone. That
+//    tells the name's owner only while their phone is on the page and the
+//    motion is open; it prevents nothing.
 //
 //  • A sign-in problem report is the device's own account of its failed
 //    sign-ins: anyone with the ED password could send a made-up one. A device

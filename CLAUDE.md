@@ -6,10 +6,16 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 ## This repo
 
 - **Lives in the `MichaelGarronHospital-ED` org as `mgh-ed-motion-voting`**, served by GitHub
-  Pages from `main` (root folder, no build step) at
-  `https://michaelgarronhospital-ed.github.io/mgh-ed-motion-voting/`. The repo name is part of
-  every shared link and QR code: renaming it breaks them all, because GitHub
-  does not redirect Pages sites.
+  Pages from `main` (root folder) at
+  `https://michaelgarronhospital-ed.github.io/mgh-ed-motion-voting/`. No build step: the
+  empty `.nojekyll` file (since voting-21) makes Pages copy the files as they are, so no
+  Markdown note becomes a web page and no `{%` in a note can stop a deploy. Keep it.
+- **Never rename the repo, the org or DrAlvinYang.** The org name and the repo name are
+  part of every shared link, QR code and saved password: renaming either breaks them all,
+  because GitHub does not redirect Pages sites, and it frees the old name for anyone, who
+  could then publish a copy of the voting page at the old address. The same holds for the
+  `DrAlvinYang` account until its redirect repo is retired (2027-06-30). If a rename is
+  ever forced, register the old name again at once as an empty placeholder org or account.
 - **Split out of the old `DrAlvinYang/ED-motion-voting` repo in Oct 2026.**
   That repo now holds only redirect pages pointing here. Its history was
   filtered to this tool, so paths in old commits and in `CHANGES.md` may still
@@ -28,7 +34,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   (it talks to the live Firebase project, so don't open or close real motions).
 - **Tests:** `cd tests && python3 -m unittest -v` (needs Playwright; see `tests/README.md`).
   `MV_BASE_URL=<site address>` runs them against another copy of the site (for example
-  the live one after a deploy, `-p "test_smoke.py"`), still with Firebase stubbed.
+  the live one after a deploy or a revert, `-p "test_smoke.py"`), still with Firebase
+  stubbed. Run that from `main` after `git pull`: its first test fails until the site
+  serves exactly this folder's release (pages, scripts, stylesheets, `version.txt`).
   On Alvin's Mac the test tools live outside iCloud in `~/.venvs/mgh-ed-tools`:
   `~/.venvs/mgh-ed-tools/bin/python -m unittest discover -s tests -v`.
 - **Database rules tests:** `cd tests/rules && npm install && npm test` (Firestore emulator;
@@ -36,25 +44,81 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   run one after another. `app-loader.mjs` lets them run the REAL page code (`js/db.js`)
   against the emulator, with Firebase swapped for the npm SDK (never the live project).
   `rules.listeners` checks every source each page reads is readable under these rules.
-  Run after any change to `firestore.rules`.
+  `rules.writes` runs every console write (run-off, Edit details, Up/Down, Trash, Remove
+  ballot, paste agenda, physicians, meeting details, projector, healBoard, ...) through the
+  real `db.js` as Admin; its guard fails when an exported `db.js` function that writes is
+  called in no `tests/rules` file, so a new write needs a test there. The browser tests'
+  stub checks no write rules (it does refuse `undefined` values, as the real SDK does).
+  `rules.frozen` breaks one thing at a time on saved, re-opened and re-voted motions, ballots
+  and results: every refused write there has a twin without the bad part that must pass, so
+  dropping any one check from `firestore.rules` fails a test. Keep that pattern for new
+  refusals. `rules.version` checks the `rulesVersion` answer and runs the real
+  `rulesNeedUpdate()` under older rules read from git (voting-19, voting-20, R9). Run after
+  any change to `firestore.rules`.
 - **GitHub Actions:** `.github/workflows/tests.yml` runs both sets (rules on the emulator,
   browser tests in Chromium) on every push to any branch and every pull request. Free on a
-  public repo. Actions are pinned by commit hash; runner image `ubuntu-24.04`.
+  public repo. Actions are pinned by commit hash; runner image `ubuntu-24.04`. A run on
+  `main` is never cancelled by a later merge (a branch's older run is). Both jobs check
+  out the whole history (`fetch-depth: 0`): `test_accounts` (the ED list never shrinks),
+  `test_versions` (no version below one in history) and `rules.version` read git, and
+  skip in a shallow clone.
+  Required checks: `Database rules (Firestore emulator)` and `Browser tests (Playwright, Firebase stubbed)`.
+  These are the two job names; a branch ruleset on `main` requires both to pass before a
+  pull request merges, so renaming a job blocks every merge (`tests/test_ci.py` checks the
+  names). Org admins (`MGH-ED-Admin`) may bypass it, so an emergency `git revert` pushed
+  straight to `main` during a meeting is never held up by the 4 to 5 minutes the tests take.
+  Pages keeps publishing from the branch (no Actions deploy) for the same reason.
 - **Deploy the site:** push to `main`; GitHub Pages is live about a minute later. Rules
   first, then the page. Every update: `python3 tests/set_version.py --snapshot` before
-  changing `js/` (records what the live release imports), then
-  `python3 tests/set_version.py voting-N` (writes `version.txt`, `js/version.js` and
+  changing `js/` (it fetches `origin/main` itself, then records what the live release
+  imports, every name a live module passes on with `export *` under the file that
+  defines it, and the js/ file each page loads), then
+  `python3 tests/set_version.py voting-N` (refuses a number not higher than the live one;
+  writes `version.txt`, `js/version.js`, `<meta name="mv-version">` in each page and
   `?v=voting-N` on every module import and each page's script and stylesheet tags;
-  `tests/test_versions.py` checks). Open consoles then say "A newer version is available.
-  Reload." Never remove an export in the release that stops using it (a cached module of
-  the live release may still import it). Pages are cached up to 10 minutes: check a
-  deploy in a private window, or wait 10 minutes.
+  `tests/test_versions.py` checks, and loads the live pages with this release's
+  scripts). Open consoles, projectors and voting pages then say "A newer version is
+  available. Reload." (`util.js watchRelease`; `version.js watchVersion` stays for the
+  voting-20 pages that import it). Never remove an export in the release that stops using
+  it (a cached module of the live release may still import it); a name passed on with
+  `export *` stays in its own file for one release too. GitHub Pages ignores `?v=`, so a
+  cached page of the live release can run this release's scripts for up to 10 minutes:
+  page code must not assume a new element is in the page (check for null), and a page
+  whose `mv-version` differs from its code says "This page is a mix of two versions.
+  Reload." Pages are cached up to 10 minutes: check a deploy in a private window, or wait
+  10 minutes.
+- **Tag every rules publish** `rules-voting-<release>-<date>` (for example
+  `rules-voting-21-2026-12-14`) on the commit whose `firestore.rules` was published, and
+  push the tag; then run the workspace's `check-all.sh` (its "Voting: live rules match
+  GitHub" line, once the workspace adds it). The older `rules-voting-R1` to `R9` tags are
+  the upgrade steps 1 to 9 only: never publish them now (they refuse 39 of the 40 ED
+  accounts and let ED read closed ballots again).
+- **Rollback goes forward** (since voting-21): revert the merge on a branch, run
+  `set_version.py --snapshot` and `set_version.py voting-N+1`, keep any export the live
+  release imports (a harmless stub is fine) until `test_versions` passes, merge by PR,
+  then reload open consoles and projectors. The version never goes down: a bare
+  `git revert` fails CI, and open pages would not be told. An emergency revert pushed
+  straight to `main` still publishes; follow it at once with the forward version.
+  `git revert -m 1` goes through cleanly only for the newest release: every release
+  rewrites every `?v=` line and the version files. For an older one, on a branch:
+  `git revert -m 1 --no-commit <merge>`, take either side of any `?v=` line or version
+  file (`set_version.py` rewrites them all), resolve real code by hand, then
+  `set_version.py --snapshot` and `set_version.py voting-<one above live>`, and a PR.
+  `test_versions` refuses a number below any already in history. Never undo by shrinking
+  the ED account list (see the ED password below).
+- **Firebase SDK version** lives in `js/db.js` (three imports) and `tests/base.py`, one
+  x.y.z everywhere (`test_versions` checks); the browser harness, the rules loader and the
+  stress-test loader refuse any other version, and CI asks gstatic that it exists.
 - **Accounts:** repo owned by the `MichaelGarronHospital-ED` org (department login
   `MGH-ED-Admin`). Firebase project `ed-motion-voting-99b96` is owned by the Google
-  account on MGHEmergencyDepartmentAdministration@tehn.ca (second Owner: dralvinyang@gmail.com,
-  until another ED person is added). Free Spark plan. Publish rules with
-  `npx firebase-tools deploy --only firestore:rules` (department login); live rules matched
-  the repo on 2026-10-14. No other services or keys.
+  account on MGHEmergencyDepartmentAdministration@tehn.ca (and a second Owner, named in the
+  private mgh-ed-ops README, until another ED person is added). Free Spark plan. Publish rules with the Firebase tool
+  pinned by `tests/rules/package-lock.json` (`cd tests/rules && npm install` first), from the
+  repo root: `./tests/rules/node_modules/.bin/firebase deploy --only firestore:rules`
+  (department login; `login` the same way). Never through `npx`: that runs whatever
+  version npm has newest that day with the department login, outside the lockfile and
+  Dependabot's 14-day wait. Live rules matched the repo on 2026-10-14. No other services
+  or keys.
 
 ## Files
 
@@ -64,8 +128,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   existing sign-in and never signs in over it (one sign-in per browser for every tab);
   signed out, it asks for the ED password only. Controls are in the console's Meeting
   tab and live in `config/screen`.
-- `admin-9f4k2x7q.html` → the Admin console (loads `js/admin.js`). Admin-password-gated (Firebase sign-in) +
-  unguessable filename; keep the filename obscure if it's ever rotated.
+- `admin-9f4k2x7q.html` → the Admin console (loads `js/admin.js`). Admin-password-gated (Firebase sign-in).
+  Its address is public (the dashboard, README and the repo's file list link it): the
+  Admin password and the uid checks in `firestore.rules` are the only fences. Never
+  rename the file to hide it: that hides nothing and breaks the chair's bookmarks and
+  the dashboard link. All three pages carry `<meta name="robots" content="noindex">`.
   Its header ends with **Log out** (words, the ED tools' standard since voting-15; it was
   a lock icon): "Logging out…", waits for a save, asks first while a meeting is open
   (one sign-in per browser: the projector and voting pages go too), then the gate says
@@ -82,6 +149,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - `js/roster.js` → the starting roster and GROUP1 / GROUP2 / COURTESY weight assignments.
   Changes made in the Admin console live in Firestore `config/roster` (`groups`, `added`, `removed`);
   `currentRoster()` in db.js is the list in use (roster.js + added − removed).
+  The file is public (repo and site): names and lists only, never a reason for a
+  category (shifts, status) or notes copied from a staff sheet. Tests never type a name
+  from it: browser tests use `harness.GROUP1` etc., rules tests `rosterPerson` or made-up
+  names (`tests/test_public_surface.py` checks, with no tracked spreadsheets or documents,
+  no personal mail address, and the noindex tags).
 - `js/db.js` → Firestore + Auth wiring and who is in which category. `js/count.js` → the
   counting itself (pure, no Firebase; re-exported by db.js). `js/board.js` → builds the
   voters' board and past results from the motions, and the field-path patch between two
@@ -101,7 +173,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   focus and tap, Escape closes; one `wireInfo` for the page), `iconBtn` (icon-only buttons
   always get `aria-label` and `title`) and `wireMenus` (`<details class="menu">` drop-downs).
   In the page, `data-icon` and `<span data-info>` are filled in by `admin.js`.
-  `js/util.js` → helpers shared by both pages (and the line icons).
+  `js/util.js` → helpers shared by both pages (and the line icons), and since voting-21
+  the version checks every page runs: `watchRelease` (another version on the site) and
+  `sayIfMixedPage` (the page's `mv-version` differs from its code).
 - `js/signin-guard.js` → every password screen's sign-in (voting-17): holds a device back
   after wrong tries (one shared account: a room's wrong passwords make Google pause
   sign-in for everyone, as on 2026-12-11), and keeps the device's failed sign-ins (time,
@@ -118,7 +192,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   (identical copy in the hiring tool; keep the two the same).
 - `firestore.rules` (locked-down, auth-gated). To roll back a bad publish, republish the
   previous version from Firebase console > Firestore > Rules (history), or `git revert`
-  and deploy again. Never open the database to everyone.
+  and deploy again. Never open the database to everyone. Never go below the rules the
+  live page needs (its `RULES_NEEDED`): the console then says "needs a database update" on
+  load. The last published rules are the newest `rules-voting-<release>-<date>` tag.
 - `tests/` → headless behaviour tests (dev-only, never shipped). See its README.
 - `CHANGES.md` → what changed and why, newest first.
 
@@ -137,6 +213,24 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   or repairs the thirty-nine. Never delete one. Adding more: the accounts must exist (the
   script) before a page that lists them goes live; a missing account reads as a wrong
   password. The rules may go first (a uid nobody can sign in as is harmless).
+  **The account lists only grow** (`config.js`, the rules, `role-accounts.json`,
+  `passwords/config.js`): a device signed in on a dropped account is asked for the ED
+  password again, and a dropped account keeps the old password after the next password
+  change while the rules may still let it in. To undo a release, undo its behaviour
+  (revert or fix forward the code), never the lists; repair one misbehaving account with
+  `add-ed-accounts.py --apply`. `tests/test_accounts.py` refuses a list shorter than any
+  earlier one.
+  Never put back rules older than a release that added accounts (voting-17, voting-20)
+  while its page is live: roll the page back first. Since voting-21 a page whose ED sign-in
+  the database refuses moves the device to ed@ (`leaveRefusedAccount`, listed by every
+  rules version) before asking again, and from the second refusal in a tab says the
+  database needs an update (`mv_ed_refused`, cleared by the first board from the server).
+- **Voter messages for refused or silent writes (voting-21).** A refused vote or "Check my
+  recorded vote" reads the motion once (`pollStatusNow`) and, if it closed, says so instead
+  of "tell leadership". `isLimit` (code resource-exhausted, the free daily limit) is
+  checked before `classify` and says "finish on paper" (`LIMIT_MSG`). "No connection" for
+  60 s while `siteAnswers()` (a no-cache fetch of version.txt, no database read) succeeds
+  becomes `DB_SILENT_MSG` on phones, the projector and the console.
 - **A role is known by uid, never by email.** Rules (`isAccount`) and pages (`isMember`,
   `isLeader` in `js/db.js`) compare `uid` with `LEADER_UID` / `ED_UID`; emails are only for
   `signInWithEmailAndPassword`. `tests/test_accounts.py` keeps config and rules equal and
@@ -158,6 +252,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the Physicians tab's "Write-ins to review" card survives a reload. "Update the list by
   pasting" previews every change (`count.js parseRoster`) and removes nobody unless
   ticked. Every roster change writes a `roster`, `roster-bulk` or `writein` log entry.
+  A phone's saved name is checked against the list from the server (`checkMe` in
+  `vote.js`, voting-21): a write-in Admin has since added becomes the listed name; one
+  marked "Not a physician" is told so, with a "Find my name" button (never cleared: a real
+  non-physician would only type it again); a new one sees "ED leadership will review it".
 - **Results are saved once, at close, and never change** (`polls/{id}.result`). Close
   has two steps: `closeMotion` freezes the motion (the rules then refuse every ballot
   write), then `saveResult` counts the ballots read from the server and saves inside a
@@ -170,30 +268,128 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Sign-in problem reports (`signins/`)**: written only by a signed-in ED or Admin device
   about its own earlier failures (`at`, `acct`, `lines`, `device`; bounded plain text);
   Admin reads; nobody edits or deletes. A claim, like a ballot (HONEST LIMITS).
-- **Change log (`log/`)**: open, close, catch-up, re-open and permanent delete write an
-  entry in the same batch or transaction. Admin only; never edited.
+- **Change log (`log/`)**: open, close, catch-up, re-open, permanent delete and removing
+  a ballot (`remove-vote`, with whose vote and what it said; voting-21) write an entry in
+  the same batch or transaction. Admin only; never edited.
 - **Phones read two small documents, and no ballot but their own while it is open**
   (voting, "Check my recorded vote"). `config/live` (the board: what
   is open and this meeting's results) and `config/roster`; past results are one read of
   `config/history` on a tap. "You voted" comes from the phone's own record
-  (`ed_receipts`). Both documents are built from the motions alone (`board.js`), patched
+  (`ed_receipts`). Since voting-21 a phone also listens to its own ballot, only while that
+  motion is open and the phone holds a receipt for it (`onOwnBallot`, compared by
+  `count.js ownBallotState`): it says when Admin removed the vote, another phone changed
+  it, or another phone also voted under the name. Snapshots from the cache or during its
+  own vote are ignored; a refusal only stops the watch (never a sign-out). Coming back to
+  the page (visible again, back online) reads `config/live` once (`getLiveOnce`, at most
+  every 5 s, 8 s timeout); used only if the listener said nothing meanwhile. An answer
+  that comes after the 8 s still clears "No connection", and so does a vote the server
+  confirms (it reads `config/live` again): after a reconnect the listener says nothing
+  while the board is unchanged (fix round 6).
+  Both documents are built from the motions alone (`board.js`), patched
   by field path inside every action that changes them (`boardPatch`), and written whole
   only by `healBoard` (on console load, "Save result now", and "Fix it"; never while
   writes are pending; at most every 30 s). A console never rewrites the board on its
   own: if it is out of date for 10 s it shows "Fix it". Never put a server time inside an
   array (Firestore refuses it): `results` is a map keyed by motion id. Phones have no
   fallback: until the console first creates `config/live`, nothing is open for them.
+- **Sending a vote (voting-21, `vote.js` submit).** A tap shows at once: the tile gets
+  `sending` and `aria-busy`, with "Sending your vote... keep this page open." The tiles
+  stay live, so a correction works. **Last tap wins**: every tap is numbered and
+  `castVote(..., { isLatest })` makes an older send give up ("superseded") before and after
+  its read and on every retry (the page's part is pinned by
+  `test_a_first_tap_that_lands_late_never_replaces_the_second`). A send the rules refused tries up to twice more from a fresh
+  read, because an older send, or the same name on another device, changed the ballot first
+  (`rules.sending`, `rules.contention`); a closed motion refuses every time. A database that
+  gave up under the room's votes ("aborted", "failed-precondition": `isBusy` in db.js) says
+  "Not sent: many people are voting at once. Wait a few seconds and tap again.", never "No
+  connection"; the console's `actionFailed` says the database is busy. The receipt follows the newest tap the server
+  confirmed; only the newest tap shows a message or toast. No answer in 15 s and no
+  answer to the check: "Not confirmed yet" (never "not sent": the send keeps trying, and if
+  it lands it counts, receipt and lock included). **Messages belong to a motion**
+  (`voteMsg.pollId`): under another motion they name theirs ("Motion 1 closed before your
+  vote reached it..."). `ed_attempts` (pollId -> late or unknown, last 50) keeps the outcome
+  for that motion's result card; a receipt replaces it; "unknown" also sets `ed_bound`. A
+  new motion drawn where another's tiles were (within 5 s) holds its tiles 1.5 s under "New
+  motion"; toasts and the "Recorded" line name the motion. The voter toast sits at the top
+  (`toast-top`) and no toast takes taps (`pointer-events: none`). **The sign-in token is
+  checked before every transaction** (`runTx` in `db.js`, 8 s): Firebase SDK 12.19.0 can
+  hang a transaction for good if the token refresh fails inside it (a device waking with no
+  Wi-Fi yet), so the action fails as "no connection" instead. A Close still waiting after
+  the second "Still waiting" also offers "Reload this page".
 - **Re-vote** is the normal way to contest a saved result: a draft copy linked both
-  ways (`revoteOf`, `supersededBy`), with a reason voters see. Re-open is for "closed by
+  ways (`revoteOf`, `supersededBy`), with a reason voters see. The copy (and a run-off)
+  goes right after the original (`order` + 0.5), into another meeting last at the main
+  level (`agendaEnd`); the copy never carries a `number`. Re-open is for "closed by
   mistake".
+- **Agenda numbers are kept** (voting-21, `count.js agendaOrder`). Once a motion opens,
+  the number saved then (`number`, written by `openPoll`) is its number everywhere, for
+  good: console rows and questions, phones, the projector, voters' earlier results,
+  "Amendment to motion N", Excel and print. A motion that has not opened, but has an
+  opened amendment, keeps that amendment's number cut to its own level (3a gives 3).
+  Every saved number in a meeting, Trash and Archived included, is reserved. Drafts are
+  numbered in agenda order: each takes the next number at its level that no motion holds
+  and no earlier row shows, so a draft may skip a number or show out of sequence (1, 3,
+  2). An archived draft has no number (and is left out of the meeting's records).
+  Older data with one number saved twice keeps it for the first on the agenda; the
+  console's catch-up (`db.js saveMissingNumbers`, `count.js numbersToSave`, after the
+  results catch-up, behind the load gate, never with writes pending) saves the number
+  shown for such a motion and for an opened motion with none, in one batch with a
+  `catch-up` log entry. **Every caller of `agendaOrder` / `agendaNumbers` must pass the
+  meeting's full list, Trash and Archived included**: without them a reserved number
+  would go to a draft. Nothing about numbering is refused: Up/Down, Trash, Restore (always
+  in its old place) and re-votes change no number shown. One rule remains, and it is about
+  where results belong: a group (a motion and its amendments, Trash included) with a
+  motion opened or voted in a meeting never moves to another meeting (`moveToMeeting`
+  refuses, why `voted`; the More menu does not offer it; `count.js groupOpened`). A
+  moved draft leaves any number behind (`deleteField`); a motion voted before meetings
+  (Earlier motions) moved in gets its number saved there. Trash of a voted motion asks
+  first ("Number N stays reserved for it"); a permanent delete frees the number (the
+  purge log keeps it).
 - **Meetings** (`meetings/{id}`: title, date as local text YYYY-MM-DD, planned / open /
   closed, chair, notes). Motions carry `meetingId`; agenda numbers (1, 2, 2a, 2a.1) come
-  from `order` and `amends` (`count.js agendaOrder`) and are saved as `number` when a
-  motion opens. The board shows the open meeting, else the one that ended last (never a
-  trashed or archived one). One meeting open at a time; End meeting closes the open
-  motion with its result first. "Delete meeting permanently" works only from the Trash:
-  motions first, the meeting last, so running it again finishes a half-done delete.
+  from `order` and `amends` (`count.js agendaOrder`, kept as above) and are saved as
+  `number` when a motion opens. The board shows the open meeting, else the one that ended
+  last (never a trashed or archived one). One meeting open at a time; End meeting closes
+  the open motion with its result first. "Delete meeting permanently" works only from the
+  Trash: motions first, the meeting last, so running it again finishes a half-done delete.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
+  **The console's meeting on screen follows the date** (voting-21, `selectedMeeting`):
+  this laptop's pick (`pinMeeting`, kept for that day only), else the open one, else a
+  planned one dated today, else one that ended today, else the next planned one, else the
+  latest. New meeting does not pick itself while another is open; End keeps the ended
+  meeting on screen. Every write into a meeting asks first through `confirmMeetingDate`
+  (ended, planned for another day, or still open from an earlier day); a new motion after
+  an ended earlier meeting goes into today's meeting (made for it). A main motion can be
+  moved to another meeting (More menu) unless its group was opened or voted in its
+  meeting (above). An open motion before its first vote (opened by mistake) goes to the
+  Trash and back to a draft in the same write (`db.js trashPoll`, a transaction, fix
+  round 10): a motion is never left open in the Trash, where the next Open or End meeting
+  would close it with a result nobody voted and Restore would put the vote back on
+  phones. It keeps its `number`, so that number is not handed on. A first vote that lands
+  meanwhile refuses it (why `voted`). One an older console left open in the Trash with no
+  vote comes back from Restore as a draft, and Open, Re-open and End meeting make it a
+  draft first (`admin.js draftTrashedOpen`) instead of closing it. Amendments go to the
+  Trash before their motion, deepest first, so none stands alone as a motion on the way.
+  Archived and Trash rows show the saved number and meeting. Console toasts stay up as
+  long as it takes to read them (`util.js toastMs`: about 2 s for a short one, up to
+  12 s). Up/Down steps over an archived motion (fix round 11: it keeps its place and
+  number); Archive takes the motion's amendments with it in one write, after asking, and
+  refuses while one is open; Unarchive offers to bring them back, and an amendment whose
+  motion is archived is not unarchived alone (one left behind by an older console names
+  its archived motion on its row). The meeting's Excel gives a draft no Opened time, as
+  the console does (a motion put back to a draft keeps its `openedAt`). **"Still open
+  from an earlier day"** goes by when the meeting started, never by its date
+  (`admin-state.js leftOpenFrom`): started before today and more than 8 hours ago. A
+  meeting dated yesterday but started today, or one running past midnight, is the live
+  meeting. Opening a motion in a meeting left open moves its whole group to today's
+  meeting when nothing in it was opened (`moveToMeeting(..., { draftsOnly: true })`,
+  `count.js draftsToMove`: whole group or nothing); a group with a motion opened or voted
+  there opens in the earlier meeting, after one question, so its results stay together.
+  An amendment that moved on without its motion (older data) is a main motion of its new
+  agenda: Add, paste, Move to a meeting and Up/Down put it on the main level, so nothing
+  added later goes before it (`count.js agendaEnd`). Ending a meeting left open says
+  first when a vote in it is open (`STALE_ASK`): ending closes that vote and saves its
+  result.
 - **Questions and elections** (`kind: "choice"`, `style` question or election, `options`
   [{id, label}], `optionIds`, `seats`, `threshold` plurality or majority). A ballot has
   `choice` "pick" (with `picks`, in option order) or "abstain" (empty picks); a motion
@@ -201,14 +397,30 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `seats` with points; a tie only when an option outside the winners equals the last
   winner; 0 points never wins; "more than half" (one pick) can end in a run-off of the
   top two (`runoffMotion`, logged as "runoff"). Options lock once voting starts.
+  On the phone, one pick is one tap. With several picks (voting-21) the tiles and
+  Abstain only choose and Submit vote sends; ticks not yet sent are marked "Not sent"
+  and a bar at the bottom of the screen says so and names what is recorded; the ballot
+  is locked while a send is on its way. The ticks are a draft (`draft` in `vote.js`)
+  that belongs to one motion and one name: Switch voter or Not you? starts the next
+  person with nothing ticked.
 - **Attendance, remote and receipts are claims, not proof** (everyone shares the ED
   password). A check-in (`meetings/{m}/attendance/{slug}`: in the room or remote) is one
   optional tap while the meeting is open (R7) and never needed to vote; the Admin console can
-  add or remove someone. A vote receipt (`count.js receiptCode`: the motion, the name,
+  add or remove someone. Only Admin can take a name off attendance: the phone's Change
+  offers In the room, Remote or Keep as is (no Skip there), and after Skip the phone keeps a
+  "Not checked in. Check in" line. While a motion is open the check-in card sits under the
+  ballot, so it never moves the vote tiles. `checkIn` is a transaction (voting-21): offline
+  it fails at once and is never queued. A vote receipt (`count.js receiptCode`: the motion, the name,
   what was recorded and how many times it changed) shows what was recorded under a
   name, not who tapped; the Admin console shows the same code from the stored ballot, so nothing
-  extra is stored. There are no proxy votes. Say these limits plainly; HONEST LIMITS in
-  `firestore.rules` lists them.
+  extra is stored. Since voting-21 a phone keeps a receipt and a check-in per motion (or
+  meeting) AND per name (`bySlug` in `ed_receipts` and `ed_checkin`; the top level stays the
+  newest, in the old shape, for a tab of the previous release; read through `receiptFor` and
+  `checkInOf`), so on a shared phone the next person's vote never hides the first one's.
+  A result card with no receipt under the name on screen says "This phone sent no vote
+  under your name" when another name on the phone voted (never which name).
+  "Not you?" after a check-in asks first: the check-in stays, tell the chair. There are no
+  proxy votes. Say these limits plainly; HONEST LIMITS in `firestore.rules` lists them.
 - **The projector never shows the for and against split** unless the Admin console ticks "Show
   the live count", and never a verdict before the result is saved (or, with an Admin
   sign-in only, counted once after 30 s; with the ED password it waits). Its timer never
@@ -216,11 +428,18 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **The console waits for its data (the load gate).** Nothing that saves a result, and no
   Open or Close, runs until roster, settings and motions have each arrived from the
   server. Every wait has a plain message for refused, offline and timeout (no bare
-  "Loading"). A page newer than the published rules says it "needs a database update".
+  "Loading"). A page newer than the published rules says it "needs a database update"
+  (`DB_UPDATE_MSG`): on load, and after any refusal, `rulesNeedUpdate()` reads the change
+  log and gets `rulesVersion/<RULES_NEEDED>` (`js/config.js`); the rules answer that only
+  for numbers up to their own, so rules not yet published or rolled back show the banner
+  even when the Admin account can still read everything.
 - **Rules first, then the page.** Each upgrade step's rules are published before its page
   is merged, and are written so the previous page still works with them. One exception,
   voting-14 (closed ballots Admin only): a rule that takes a read away goes the other way,
   page first, because an older projector page treated the refusal as a sign-out.
+  A release whose page needs a rules change raises the number in the rules'
+  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 21 since voting-21),
+  the rules first.
 - **All asset paths are relative**: never hardcode `/mgh-ed-motion-voting/`, so
   the app keeps working wherever it's served.
 - **Firestore rules are the source of truth for access.** If you change data
@@ -228,12 +447,37 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   accept only the exact ballot shape `castVote` writes, so a new ballot field is
   refused until the rules allow it. Roll back by republishing the previous rules
   version (Firebase console history) or `git revert`, never by opening the database.
+- **The voter page redraws `#app` on every board or roster change** (voting-21): a redraw
+  that changes nothing is skipped, the name picker is drawn once and then only its list and
+  meeting line change (what is typed stays), the amendment fold stays open, and focus is
+  restored without scrolling (or lands on the heading, never the page body). Nothing inside
+  `#app` is a live region (`role=alert`, `role=status`, `aria-live`): it would be read again
+  on each redraw. Each message is said once, when it is new, through `announce` /
+  `notify` in `vote.js` (the `#sr-say` line outside `#app`); the voter page's toast is
+  hidden from screen readers so nothing is read twice. Names in the picker are buttons.
 - **Everything stored is shown as text.** Ballot fields are typed by voters, so any
   value put into `innerHTML` goes through `escapeHtml` (js/util.js). Both pages
   also carry a Content-Security-Policy `<meta>`: a new script host or Firebase
   service has to be added there, and inline scripts and `onclick=` handlers are blocked.
 - Duplicate votes are **flagged, not blocked** (a genuine vote change must still
   work); write-ins land at 0 weight with a *NEW* tag until the Admin console assigns one.
+  **One name per phone** (voting-21): a tap on a name asks "Vote as <Name>?" first (only
+  "Yes, that's me" sets it, and the ballot's tiles then wait 0.7 s, so a double tap on
+  Yes never votes; `holdTiles`, without "New motion"). For 0.5 s after the question
+  appears, taps on Yes, on the name list and on the write-in Continue are ignored
+  (`justAsked`, by the clock): the question pushes the list down about two rows, and the
+  second tap of a double tap would otherwise answer it or ask about the name above. No
+  `aria-disabled` (a screen reader would read Yes as dimmed); `data-wait` on Yes only tells
+  the tests when the wait is over. After a vote the phone is locked to that name; "Switch voter"
+  says the vote already cast stays counted and to tell the chair if it was not theirs, and
+  keeps the device id (`ed_session_id`). Neither Not you? nor Switch voter works while a
+  vote is sending, and every tab follows the phone's name (`storage`, `pageshow`,
+  `visibilitychange`; a tab whose name moved sends nothing). Back to a name this phone
+  voted under on the open motion, the vote shows again and the phone is locked to it.
+  The console checks one phone (device id) under 2+ names across the whole meeting, its
+  ballots and check-ins (`count.js sharedDevices`): "Same phone as" in Who voted (counted
+  in "to review"; closed motions' ballots read once and kept), on the Attendance card,
+  and a column in the meeting's Excel (the print says how many).
   The rules *cannot* enforce one-ballot-per-person: every voter signs in as the
   same ED account, so anyone with the ED password can write any name's ballot.
   That is the accepted trade-off; the limits are spelled out under **HONEST
@@ -255,11 +499,17 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `open` but `archived` is invisible to voters; don't reintroduce that state.
 - **`voteCount` is the distinct-voter counter**, not a ballot log: it drives the
   edit lock and the purge confirmation, so anything that removes a ballot must
-  bring it down too (`clearVote` does this transactionally, floored at 0).
+  bring it down too. `clearVote` takes the count down with `increment(-1)`, reading only
+  the ballot, so the room's votes never block a removal (voting-21); the floor at 0 comes
+  from the console's copy of the motion (`knownPolls`), and a motion it has not heard of
+  is read as before. Remove shows "Removing…" with its X off until the answer.
 - **Names are keyed by `slugify(name)`**, so two people whose names slugify
   identically would share one ballot. Checked clean today across all 75 names;
   the console's Add refuses a name whose slug is already listed.
 - **Closed results never move.** Closing freezes every category into the motion
   (`lockedGroups`), including write-ins who were given a category (they count toward
   quorum while it is open), and saves the result. Removing hides a physician (no vote on
-  open or future motions); it never deletes.
+  open or future motions); it never deletes. A phone whose saved name is no longer listed
+  is asked to pick again, and loses its lock if it was that name's (voting-21). The voter's
+  name list waits for `config/roster` from the server (`onRosterOverrides` `meta`): the
+  built-in list alone may hold a removed name and miss an added one.

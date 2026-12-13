@@ -5,7 +5,17 @@ let current = window.__authInitial || null;
 const watchers = [];
 function emit() { watchers.forEach((cb) => cb(current)); }
 
-export function getAuth() { return { __auth: true }; }
+// currentUser.getIdToken(): js/db.js refreshes the sign-in token before every
+// transaction (voting-21). window.__tokenFail = true makes it fail as with no
+// connection (auth/network-request-failed).
+function withToken(u) {
+  if (!u) return null;
+  return { ...u, getIdToken: async () => {
+    if (window.__tokenFail) { const e = new Error("Firebase: Error (auth/network-request-failed)."); e.code = "auth/network-request-failed"; throw e; }
+    return "test-token";
+  } };
+}
+export function getAuth() { return { __auth: true, get currentUser() { return withToken(current); } }; }
 export function onAuthStateChanged(auth, cb) {
   watchers.push(cb);
   // Like the real SDK, the first call comes after the caller's code has run

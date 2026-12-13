@@ -1,13 +1,13 @@
 // Admin console: the Physicians tab (one line of counts, categories, add,
 // remove, restore, write-ins to review, and updating the list by pasting).
-import { ROSTER_BY_SLUG } from "./roster.js?v=voting-20";
+import { ROSTER_BY_SLUG } from "./roster.js?v=voting-21";
 import {
   setPersonGroup, resolvedRoster, effectiveGroup, addPhysician, removePhysician, restorePhysician,
   removedRoster, rosterPerson, isRemoved, rosterWriteins, dismissWritein, applyRosterChanges, currentRule,
   liveEligible, quorumNeededFor, weightIn, parseRoster,
-} from "./db.js?v=voting-20";
-import { escapeHtml, fmt, csv, toast } from "./util.js?v=voting-20";
-import { $, S, R, catLabel, download, infoButtonHtml, iconBtn } from "./admin-state.js?v=voting-20";
+} from "./db.js?v=voting-21";
+import { escapeHtml, fmt, csv, toast } from "./util.js?v=voting-21";
+import { $, S, R, catLabel, download, infoButtonHtml, iconBtn } from "./admin-state.js?v=voting-21";
 
 let rosterFilter = "";
 const knownWriteins = {};   // slug -> name, from ballots seen this session (also kept in config/roster.writeins)
@@ -80,7 +80,7 @@ export function renderRosterTab() {
   $("roster-table").querySelectorAll("button[data-remove]").forEach((b) =>
     b.addEventListener("click", () => {
       const live = S.activePoll ? " If they have voted on the open motion, that vote stops counting." : "";
-      if (!confirm(`Remove ${b.dataset.name} from the list? They can no longer pick their name to vote. Closed motions keep their results.${live} You can restore them below.`)) return;
+      if (!confirm(`Remove ${b.dataset.name} from the list? They can no longer pick their name to vote; a phone using it will ask them to find their name again. Closed motions keep their results.${live} You can restore them below.`)) return;
       removePhysician(b.dataset.remove).then(() => toast(`${b.dataset.name} removed.`), () => toast("Could not save. Check your connection and try again."));
     }));
   renderRemoved();
@@ -127,7 +127,7 @@ function renderWriteins() {
   card.querySelectorAll("[data-wi-restore]").forEach((b) => b.addEventListener("click", () =>
     restorePhysician(b.dataset.wiRestore).then(() => toast(`${nameOf(b.dataset.wiRestore)} restored.`), (e) => R.actionFailed(e, "Not allowed: the database refused this change."))));
   card.querySelectorAll("[data-wi-dismiss]").forEach((b) => b.addEventListener("click", () =>
-    dismissWritein(b.dataset.wiDismiss).then(() => toast("Marked as not a physician. Their votes stay at 0 points."), (e) => R.actionFailed(e, "Not allowed: the database refused this change."))));
+    dismissWritein(b.dataset.wiDismiss).then(() => toast("Marked as not a physician. Their votes stay at 0 points. Their phone will ask them to check their name."), (e) => R.actionFailed(e, "Not allowed: the database refused this change."))));
 }
 
 // ---- update the list by pasting ---------------------------------------------------

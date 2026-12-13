@@ -40,7 +40,7 @@ describe("sign-in problem reports", () => {
   it("refused with the phone's own time, another account name, extra fields, or too much text", async () => {
     await assertFails(setDoc(doc(ed(), "signins/a"), report({ at: Timestamp.now() })));
     await assertFails(setDoc(doc(ed(), "signins/b"), report({ acct: "someone" })));
-    await assertFails(setDoc(doc(ed(), "signins/c"), report({ name: "Alvin Yang" })));
+    await assertFails(setDoc(doc(ed(), "signins/c"), report({ name: "Pat Example" })));
     await assertFails(setDoc(doc(ed(), "signins/d"), report({ lines: "" })));
     await assertFails(setDoc(doc(ed(), "signins/e"), report({ lines: "x".repeat(3001) })));
     await assertFails(setDoc(doc(ed(), "signins/f"), report({ lines: ["a", "b"] })));

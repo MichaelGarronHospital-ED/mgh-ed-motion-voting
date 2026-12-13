@@ -5,10 +5,10 @@
 import {
   getLogPage, setLogName, classify, rulesNeedUpdate, DB_UPDATE_MSG, currentSettings, saveSettings, DEFAULT_RULE,
   keepYears, purgeOldHistory, getSignInReports, tsMillis,
-} from "./db.js?v=voting-20";
-import { escapeHtml, toast } from "./util.js?v=voting-20";
-import { $, R } from "./admin-state.js?v=voting-20";
-import { logLine } from "./admin-results.js?v=voting-20";
+} from "./db.js?v=voting-21";
+import { escapeHtml, toast } from "./util.js?v=voting-21";
+import { $, R } from "./admin-state.js?v=voting-21";
+import { logLine } from "./admin-results.js?v=voting-21";
 
 const NAME_KEY = "mv_log_name", ASKED_KEY = "mv_log_name_asked";
 const store = {
@@ -187,7 +187,7 @@ async function loadSignIns() {
   } catch (e) {
     // Admin may read these once the voting-17 rules are published, so a refusal means they are not.
     const why = classify(e) === "refused"
-      ? "This list needs a database update that has not been published yet. Everything else works."
+      ? "This list needs a database update that has not been published yet."
       : "Could not load the sign-in problems. Check your connection and try again.";
     box.innerHTML = `<li class="ed-muted">${escapeHtml(why)}</li>`;
   }

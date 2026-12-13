@@ -4,7 +4,8 @@
 //  admin-roster.js and records.js; they share state through S and redraw each
 //  other through R, so no module imports another (no import cycles).
 // ============================================================================
-import { escapeHtml, icon } from "./util.js?v=voting-20";
+import { escapeHtml, icon } from "./util.js?v=voting-21";
+import { todayLocal, tsMillis, localDate } from "./count.js?v=voting-21";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -50,6 +51,31 @@ export function niceDate(d, withYear = true) {
   return new Date(y, m - 1, day).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", ...(withYear ? { year: "numeric" } : {}) });
 }
 export function meetingLabel(m) { return m ? `${m.title || "Meeting"}, ${niceDate(m.date)}` : ""; }
+// "today", "past" or "future": a meeting's date against today's (both local text).
+export function dayOf(m) {
+  const t = todayLocal(), d = (m && m.date) || "";
+  return d === t ? "today" : d < t ? "past" : "future";
+}
+// The day an open meeting started, when that was on an earlier day and long
+// enough ago that End meeting was forgotten (voting-21): it started before
+// today and more than 8 hours ago. Judged from when it started, not its date:
+// a meeting dated yesterday and started today, or an evening meeting running
+// past midnight, is still the live meeting. null when it is not left open.
+export const LEFT_OPEN_MS = 8 * 3600000;
+export function leftOpenFrom(m) {
+  if (!m || m.status !== "open") return null;
+  const started = tsMillis(m.startedAt);
+  if (started === null) return null;          // just started on this laptop (the time is on its way)
+  const d = localDate(started);
+  return d < todayLocal() && Date.now() - started > LEFT_OPEN_MS ? d : null;
+}
+// The meeting this laptop picked, kept for the rest of the day only: a tab
+// left open since last month stops pointing at last month's meeting.
+export function pinMeeting(id) {
+  S.meetingId = id || null;
+  S.meetingPinnedOn = id ? todayLocal() : null;
+}
+export function pinnedMeetingId() { return S.meetingPinnedOn === todayLocal() ? S.meetingId : null; }
 
 // ----------------------------------------------------------------- small controls
 // The (i) info button: one per explanation, next to the thing it explains. The

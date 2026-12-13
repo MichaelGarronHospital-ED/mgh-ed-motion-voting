@@ -141,11 +141,11 @@ class TestMoreMenu(Console):
         self.assertTrue(pg.is_visible('#motion-list button[data-act="archive"][data-id="d1"]'))
         pg.keyboard.press("Escape")                                  # Escape closes it
         self.assertTrue(pg.is_hidden('#motion-list button[data-act="archive"][data-id="d1"]'))
-        h.motion_act(pg, "archive", "d1")
-        pg.wait_for_function("() => window.__store.get('polls/d1').archived === true")
         pg.evaluate("window.confirm = () => true")
-        h.motion_act(pg, "del", "c1")
-        pg.wait_for_function("() => window.__store.get('polls/c1').deleted === true")
+        h.motion_act(pg, "del", "d1")
+        pg.wait_for_function("() => window.__store.get('polls/d1').deleted === true")
+        h.motion_act(pg, "archive", "c1")       # a voted motion is archived, never trashed (fix round 8)
+        pg.wait_for_function("() => window.__store.get('polls/c1').archived === true")
 
     def test_reopen_from_the_menu_opens_the_form_on_results(self):
         pg = self.console(self.seed)

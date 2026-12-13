@@ -9,7 +9,7 @@ import { before, after, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { assertSucceeds, assertFails } from "@firebase/rules-unit-testing";
 import { doc, collection, getDoc, getDocs, onSnapshot } from "firebase/firestore";
-import { setUp, tearDown, testEnv, ed, leader, seed, ballotFor } from "./helpers.mjs";
+import { setUp, tearDown, testEnv, ed, leader, seed, ballotFor, app, as } from "./helpers.mjs";
 
 before(setUp);
 after(tearDown);
@@ -71,5 +71,18 @@ describe("the projector's ballot listener across a close", () => {
     assert.deepEqual(seen, [1], "no snapshot after the close");
     console.log(`listener after close: error ${error ? error.code : "none"}`);
     await assertFails(getDocs(collection(ed(), "polls/open/votes")));
+  });
+});
+
+// voting-21: a phone whose vote or "Check my recorded vote" is refused reads the
+// motion once (pollStatusNow) to tell "voting closed" from any other refusal.
+describe("a refused phone can tell that voting closed (the real page code)", () => {
+  it("pollStatusNow reads a closed motion's status as ED while its ballots are refused", async () => {
+    const a = await app();
+    as(ed());
+    await assertFails(getDoc(doc(ed(), "polls/closed/votes/ash")));
+    assert.equal(await a.pollStatusNow("closed"), "closed");
+    assert.equal(await a.pollStatusNow("open"), "open");
+    assert.equal(await a.pollStatusNow("gone"), "missing");
   });
 });

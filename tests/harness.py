@@ -9,6 +9,7 @@ a real http origin; 127.0.0.1 is one.
 """
 import contextlib
 import functools
+import html
 import http.server
 import os
 import pathlib
@@ -83,12 +84,19 @@ def version():
     return re.search(r'export const VERSION = "([^"]+)";', (REPO / "js/version.js").read_text()).group(1)
 
 
+# The one Firebase version the pages may ask for: the one in tests/base.py
+# (test_versions.py checks js/ names the same one everywhere). Read as text, as
+# base.py imports this file.
+SDK = re.search(r"gstatic\.com/firebasejs/([^/]+)/", (HERE / "base.py").read_text()).group(1)
+
+
 def wire(page, errors):
     """Route the Firebase CDN to the stubs; collect console/page errors.
 
-    Anything under gstatic that is NOT stubbed is aborted rather than fetched,
-    so a new Firebase import shows up as a test failure instead of silently
-    reaching the network.
+    Anything under gstatic that is NOT stubbed, or of another Firebase version
+    than SDK, is aborted rather than fetched, so a new Firebase import or a
+    mistyped version shows up as a test failure instead of silently reaching
+    the network (or, live, stopping every page).
     """
     # voting-17: a device picks one of forty ED accounts (twenty before voting-20) at random; tests start on the
     # first (ed@) unless they choose another, so the existing checks stay exact.
@@ -96,7 +104,11 @@ def wire(page, errors):
     def route(r):
         name = r.request.url.rsplit("/", 1)[-1]
         stub = STUBS / name
-        if stub.is_file():
+        got = r.request.url.split("/firebasejs/", 1)[1].split("/", 1)[0]
+        if got != SDK:
+            errors.append(f"firebase version {got} is not the pinned {SDK}: {name}")
+            r.abort()
+        elif stub.is_file():
             r.fulfill(status=200, content_type="application/javascript",
                       body=stub.read_text())
         else:
@@ -282,9 +294,16 @@ def get(page, path):
 
 
 def pick_voter(page, name):
-    """Choose a name in the voter picker."""
+    """Choose a name in the voter picker and confirm it (voting-21: a tap on a
+    name asks "Vote as <Name>?" first; only "Yes, that's me" sets it)."""
     page.fill("#search", name.split()[0])
     page.click(f'#namelist li[data-slug="{slugify(name)}"]')
+    # "Yes, that's me" ignores a tap for half a second (a double tap on the
+    # name must not answer); data-wait goes when it takes one.
+    page.click("#name-yes:not([data-wait])")
+    # The ballot's tiles wait a moment after "Yes, that's me" (a double tap
+    # must not vote); a test that focuses a tile needs them on.
+    page.wait_for_function("() => !document.querySelector('#app .votes button[disabled]')")
 
 
 # Every verdict line either results view can show (voter: past tense; leadership:
@@ -301,3 +320,33 @@ def outcomes(text):
 def fmt(n):
     """Mirror of fmt() in js/util.js: whole numbers bare, else one decimal."""
     return str(int(n)) if float(n).is_integer() else f"{n:.1f}"
+
+
+def sheet_rows(z, n):
+    """The rows of sheet n (1 = the first) of an .xlsx from js/xlsx.js, as lists of cell text
+    (empty cells as "")."""
+    xml = z.read(f"xl/worksheets/sheet{n}.xml").decode()
+    out = []
+    for row in re.findall(r"<row r=\"\d+\">(.*?)</row>", xml):
+        cells = {}
+        for col, v, t in re.findall(r'<c r="([A-Z]+)\d+"[^>]*>(?:<v>(.*?)</v>|<is><t[^>]*>(.*?)</t></is>)</c>', row):
+            cells[col] = html.unescape(t or v)
+        width = max((col_index(c) for c in cells), default=-1) + 1
+        out.append([cells.get(col_name(i), "") for i in range(width)])
+    return [r + [""] * (len(out[0]) - len(r)) for r in out]
+
+
+def col_index(c):
+    n = 0
+    for ch in c:
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def col_name(i):
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s

@@ -95,13 +95,20 @@ select.ed-field { -webkit-appearance:none; appearance:none; padding-right:40px; 
 .notice .i { margin-top:1px; }
 .namelist { list-style:none; margin:-4px 0 0; padding:0; max-height:50vh; overflow-y:auto;
   border-top:1px solid var(--ed-line-soft); border-bottom:1px solid var(--ed-line-soft); }
-.namelist li { min-height:var(--ed-tap); display:flex; align-items:center; padding:10px 8px; cursor:pointer;
-  border-bottom:1px solid var(--ed-line-soft); }
+.namelist li { border-bottom:1px solid var(--ed-line-soft); }
 .namelist li:last-child { border-bottom:none; }
-.namelist li:hover { background:var(--ed-surface-2); }
-.namelist li:focus-visible { box-shadow:inset 0 0 0 3px var(--ed-accent); border-radius:0; background:var(--ed-accent-tint); }
-.namelist li.none { cursor:default; color:var(--ed-ink-2); font-size:var(--ed-text-sm); }
-.namelist li.none:hover { background:none; }
+/* Each name is a real button (voting-21): Enter, Space and screen readers work as for any button. */
+.namelist button { display:flex; align-items:center; width:100%; min-height:var(--ed-tap); padding:10px 8px; margin:0;
+  border:0; background:none; font:inherit; color:inherit; text-align:left; cursor:pointer; }
+.namelist button:hover { background:var(--ed-surface-2); }
+.namelist button:focus-visible { box-shadow:inset 0 0 0 3px var(--ed-accent); border-radius:0; background:var(--ed-accent-tint); }
+.namelist li.none { min-height:var(--ed-tap); display:flex; align-items:center; padding:10px 8px; color:var(--ed-ink-2); font-size:var(--ed-text-sm); }
+/* Where focus lands when the control it was on is redrawn away (a heading, the
+   check answer): focusable from code only, so no ring after a tap. */
+[data-land]:focus, [data-checknote]:focus, .page-title:focus { outline:none; box-shadow:none; }
+/* "Vote as <Name>?" before a picked name is used (voting-21) */
+.ed-pill.same-phone { white-space:normal; }   /* Who voted: the names can be long */
+.name-confirm .ask { font-size:22px; line-height:1.3; margin:0; overflow-wrap:anywhere; }
 
 /* ---- voter: ballot --------------------------------------------------------- */
 .voter-line { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;
@@ -115,6 +122,11 @@ select.ed-field { -webkit-appearance:none; appearance:none; padding-right:40px; 
 .vote:hover { border-color:var(--ed-ink-2); }
 .vote[aria-pressed="true"] { border-color:var(--ed-accent); background:var(--ed-accent-tint); color:var(--ed-accent-ink); }
 .vote:focus-visible { border-radius:var(--ed-r-md); }
+/* on its way (voting-21): the tapped tile, until the server answers */
+.vote.sending { border-style:dashed; border-color:var(--ed-accent); }
+/* a new motion just replaced the last one: its tiles wait 1.5 s */
+.vote:disabled { opacity:.5; cursor:default; }
+.vote:disabled:hover { border-color:var(--ed-line); }
 
 /* ---- results: verdict, bar, legend (both roles) ---------------------------- */
 .verdict { display:flex; align-items:center; gap:10px; font:700 22px/1.2 var(--ed-font-display); }
@@ -308,6 +320,15 @@ input.narrow-date { max-width:200px; }
   font-size:var(--ed-text); }
 .vote.option.abstain-tile { color:var(--ed-ink-2); }
 .vote.option.abstain-tile[aria-pressed="true"] { color:var(--ed-accent-ink); }
+/* several picks (voting-21): ticked but not sent yet looks different from recorded */
+.vote.option .opt-label { flex:1; min-width:0; overflow-wrap:anywhere; }
+.vote[data-unsent="true"] { border-style:dashed; border-width:2px; }
+.unsent-tag { flex:none; font:600 var(--ed-text-xs)/1.3 var(--ed-font); color:var(--ed-amber); background:var(--ed-amber-tint);
+  border-radius:999px; padding:3px 8px; }
+/* the line that says whether the ticks are sent, and Submit vote, stay on screen */
+.pick-bar { position:sticky; bottom:0; z-index:1; display:flex; flex-direction:column; gap:10px;
+  background:var(--ed-surface); border-top:1px solid var(--ed-line-soft); padding:12px 0; }
+.pick-bar .notice { margin:0; }
 .choice-bars { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:12px; font-size:var(--ed-text-sm); }
 .choice-bars .lbl { display:inline-flex; align-items:center; gap:6px; font-weight:600; overflow-wrap:anywhere; }
 .choice-bars li.won .lbl { color:var(--ed-green); }
@@ -360,7 +381,10 @@ td.receipt code, .receipt-code { font:600 var(--ed-text-sm)/1.2 ui-monospace, SF
 .boot-note { color:var(--ed-ink-2); font-size:var(--ed-text-sm); text-align:center; margin:24px 0; }
 
 /* ---- toast ----------------------------------------------------------------- */
-.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:50; width:max-content; max-width:calc(100vw - 32px); }
+.toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); z-index:50; width:max-content; max-width:calc(100vw - 32px);
+  pointer-events:none; }   /* text only: a tap goes to what is under it (a quick correction on a small phone) */
+/* The voter page: at the top, never over the vote tiles. */
+.toast.toast-top { top:calc(env(safe-area-inset-top, 0px) + 12px); bottom:auto; }
 
 /* ---- Printed results (printAll) -------------------------------------------- */
 #printReport { display:none; }
@@ -499,3 +523,6 @@ details.menu > summary { cursor:pointer; }
 .receipt-inline code { font:600 var(--ed-text-sm)/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.06em; color:var(--ed-ink); }
 .tab-badge { display:inline-grid; place-items:center; min-width:20px; height:20px; padding:0 6px; margin-left:6px; border-radius:999px;
   background:var(--ed-accent); color:var(--ed-on-accent); font:700 var(--ed-text-xs)/1 var(--ed-font); vertical-align:1px; }
+
+/* ---- a page of another release (util.js sayIfMixedPage) -------------------- */
+.mix-note { max-width:720px; margin:12px auto; align-items:center; }

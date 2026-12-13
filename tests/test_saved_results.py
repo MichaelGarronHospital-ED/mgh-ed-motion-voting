@@ -84,6 +84,23 @@ class TestClosing(Base):
         self.assertIn("Result saved at", pg.inner_text("#results-body"))
         self.assertIn("A saved result can't be changed", pg.text_content("#results-body .saved-line .info-pop"))   # behind its (i)
 
+    def test_saved_result_is_counted_from_the_server_not_the_cache(self):
+        """The saved result counts the ballots the server holds, never the browser's
+        own copy, which can be behind after a Wi-Fi blip."""
+        pg = self.admin()
+        seed_open(pg, ballots=h.GROUP1[:1])
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.staleCache('polls/p1/votes')")   # the cache stops at 1 ballot
+        h.seed_ballots(pg, "p1", h.GROUP1[1:4], choice="favour")
+        h.seed_ballots(pg, "p1", h.GROUP1[4:6], choice="against")
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "voteCount": 6})
+        pg.wait_for_timeout(300)
+        h.tab(pg, "results")
+        pg.click("#r-close")
+        r = wait_result(pg)["result"]
+        self.assertEqual((r["totalVotes"], r["count"]["favour"], r["count"]["against"]), (6, 4, 2))
+        self.assertEqual((r["weight"]["favour"], r["weight"]["against"]), (4, 2))
+
     def test_saved_result_matches_the_live_count(self):
         """M2: a write-in given a category who did not vote stays eligible after close."""
         pg = self.admin()
@@ -328,6 +345,25 @@ class TestReopen(Base):
         self.assertEqual(log["before"]["lockedGroups"][h.slugify(h.GROUP1[0])], "1")
 
 
+class TestBallotsLoading(Base):
+    def test_who_voted_waits_for_ballots(self):
+        """Until the motion's ballots arrive, Who voted says so: never an
+        empty list that reads as 'nobody voted'."""
+        pg = self.admin()
+        pg.evaluate("window.__store.stall('polls/p1/votes')")
+        seed_open(pg, ballots=h.GROUP1[:3])
+        pg.wait_for_timeout(300)
+        h.tab(pg, "results")
+        pg.wait_for_function("() => document.querySelector('#voters-note').textContent === 'Loading ballots…'")
+        pg.wait_for_timeout(200)
+        self.assertEqual(pg.inner_text("#voters-note"), "Loading ballots…")
+        self.assertEqual(pg.locator("#voters-table td.who").count(), 0)
+        self.assertNotIn("No votes yet", pg.inner_text("#voters-table"))
+        pg.evaluate("window.__store.release('polls/p1/votes')")
+        pg.wait_for_function("() => document.querySelectorAll('#voters-table td.who').length === 3")
+        self.assertNotIn("Loading", pg.inner_text("#voters-card"))
+
+
 class TestFailurePaths(Base):
     allowed_errors = ("permission-denied", "unavailable")
 
@@ -446,6 +482,30 @@ class TestFailurePaths(Base):
         h.motion_act(pg, "archive", "pd")
         pg.wait_for_function("() => document.querySelector('#toast').textContent.startsWith('Not allowed')")
 
+    def test_refused_action_at_daily_limit(self):
+        """The database's free daily limit is used up: say so and point to paper,
+        not "no connection" (voting-21)."""
+        pg = self.admin()
+        h.seed_poll(pg, pid="pd", status="draft", text="Draft")
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.fail('polls/pd', 'resource-exhausted', 'w')")
+        h.tab(pg, "motions")
+        h.motion_act(pg, "archive", "pd")
+        pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('daily limit')")
+        self.assertNotIn("no connection", pg.inner_text("#toast"))
+
+    def test_close_at_daily_limit_points_to_paper(self):
+        pg = self.admin()
+        seed_open(pg, ballots=h.GROUP1[:3])
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.fail('polls/p1', 'resource-exhausted', 'w')")
+        h.tab(pg, "results")
+        pg.click("#r-close")
+        pg.wait_for_function("() => document.querySelector('#sheet-status').textContent.includes('daily limit')")
+        self.assertIn("paper or by show of hands", pg.inner_text("#sheet-status"))
+        self.assertNotIn("no connection", pg.inner_text("#sheet-status"))
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
+
     def test_console_listener_refused_asks_to_sign_in_again(self):
         pg = self.page
         h.load_admin(pg, self.base)
@@ -477,11 +537,41 @@ class TestFailurePaths(Base):
         seed_old_closed(pg, "p1", h.GROUP1[:5], order=1)
         h.unlock_admin(pg)
         pg.wait_for_selector("#banners .banner")
-        self.assertIn("Voting still works; Open and Close do not.", pg.inner_text("#banners"))
+        self.assertIn("Some phones may not be able to vote; Open and Close do not work.", pg.inner_text("#banners"))
         pg.wait_for_timeout(300)
         self.assertNotIn("result", h.get(pg, "polls/p1"))     # catch-up does not run
         h.tab(pg, "motions")
         self.assertTrue(pg.is_disabled('#motion-list button[data-act="open"]'))
+
+    def test_page_on_rules_older_than_the_page_says_database_update(self):
+        """voting-21: the live rules say which page they are for (rulesVersion/N,
+        N up to the rules' own number). Rules older than the page (not yet
+        published, or rolled back) refuse rulesVersion/<RULES_NEEDED>, even
+        though every source the Admin account reads still works, and the
+        console says so on load."""
+        pg = self.page
+        h.load_admin(pg, self.base)
+        pg.evaluate("window.__store.fail('rulesVersion', 'permission-denied', 'r')")
+        h.seed_poll(pg, pid="pd", status="draft")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#banners .banner")
+        self.assertIn("needs a database update", pg.inner_text("#banners"))
+        self.assertIn("Some phones may not be able to vote", pg.inner_text("#banners"))
+        h.tab(pg, "motions")
+        self.assertTrue(pg.is_disabled('#motion-list button[data-act="open"]'))
+
+    def test_page_on_its_own_rules_asks_for_its_rules_version(self):
+        """No banner when the rules answer; the probe asks for the page's RULES_NEEDED."""
+        pg = self.page
+        h.load_admin(pg, self.base)
+        h.seed_poll(pg, pid="pd", status="draft")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        pg.wait_for_timeout(300)
+        self.assertNotIn("database update", pg.inner_text("#banners"))
+        need = re.search(r"export const RULES_NEEDED = (\d+);", (h.REPO / "js/config.js").read_text())
+        self.assertIsNotNone(need, "js/config.js RULES_NEEDED")
+        self.assertIn(f"rulesVersion/{need.group(1)}", pg.evaluate("window.__store.readPaths('rulesVersion')"))
 
     def test_console_offline_at_load_says_no_connection_then_recovers(self):
         pg = self.page
@@ -499,6 +589,23 @@ class TestFailurePaths(Base):
         pg.wait_for_function("() => !document.querySelector('#banners').innerText.includes('No connection')")
         h.tab(pg, "motions")
         pg.wait_for_function("() => !document.querySelector('#motion-list button[data-act=\"open\"]').disabled")
+
+    def test_console_database_silent_but_site_up_mentions_limit(self):
+        pg = self.page
+        pg.clock.install()
+        h.load_admin(pg, self.base)
+        h.seed_poll(pg, pid="pd", status="draft")
+        pg.evaluate("window.__store.offline(true)")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        pg.clock.fast_forward(16000)
+        pg.wait_for_selector("#banners .banner")
+        self.assertIn("No connection to the voting database", pg.inner_text("#banners"))
+        pg.clock.run_for(61000)
+        pg.wait_for_function("() => document.querySelector('#banners').innerText.includes('the voting database is not answering')")
+        self.assertIn("daily limit may be used up", pg.inner_text("#banners"))
+        pg.evaluate("window.__store.offline(false)")
+        pg.wait_for_function("() => !document.querySelector('#banners').innerText.includes('not answering')")
 
     def test_gate_opens_with_the_meetings_listener(self):
         """Steps 1 to 3 had no meetings listener; from step 4 meetings are in the gate."""
