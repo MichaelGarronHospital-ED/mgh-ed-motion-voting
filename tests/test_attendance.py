@@ -36,14 +36,139 @@ def reload_phone(pg, snapshot):
 class TestCheckIn(Base):
     allowed_errors = ("permission-denied",)
 
-    def setup_voter(self, check_in=True, status="open"):
-        pg = self.voter()
+    def setup_voter(self, check_in=True, status="open", text="Test motion", clock=False):
+        pg = self.page
+        if clock:
+            pg.clock.install()
+        h.open_voter(pg, self.base)
         seed_meeting(pg, status=status, startedAt=h.ts(NOW - 60000), checkIn=check_in)
-        seed_open(pg, ballots=[], meetingId="m1")
+        seed_open(pg, ballots=[], meetingId="m1", text=text)
         board(pg)
         h.pick_voter(pg, h.GROUP1[0])
         pg.wait_for_selector('button[data-c="favour"]')
         return pg
+
+    def test_double_tap_skip_never_casts_a_vote(self):
+        """F1: a quick second tap on Skip landed on a vote tile that had just
+        moved up under the finger. The card now sits under the ballot."""
+        self.page.set_viewport_size({"width": 360, "height": 740})
+        pg = self.setup_voter(text="Approve the minutes")
+        slug = h.slugify(h.GROUP1[0])
+        before = pg.eval_on_selector(".votes", "e => e.getBoundingClientRect().top + window.scrollY")
+        pg.locator('button[data-ci="skip"]').scroll_into_view_if_needed()
+        box = pg.locator('button[data-ci="skip"]').bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        pg.mouse.click(x, y)
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(400)
+        self.assertIsNone(h.get(pg, f"polls/p1/votes/{slug}"))
+        after = pg.eval_on_selector(".votes", "e => e.getBoundingClientRect().top + window.scrollY")
+        self.assertEqual(before, after)
+
+    def test_ballot_comes_first_on_a_small_phone(self):
+        """F243: on an iPhone SE view the check-in card pushed the vote tiles
+        below the screen."""
+        self.page.set_viewport_size({"width": 375, "height": 553})
+        pg = self.setup_voter()
+        bottom = pg.eval_on_selector(".votes", "e => e.getBoundingClientRect().bottom")
+        self.assertLessEqual(bottom, 553)
+        follows = pg.evaluate("""() => !!(document.querySelector('.votes').compareDocumentPosition(
+            document.querySelector('.checkin-card')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
+        self.assertTrue(follows)
+
+    def test_card_stays_above_the_empty_state_with_no_motion_open(self):
+        pg = self.voter()
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+        board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector(".checkin-card")
+        above = pg.evaluate("""() => !!(document.querySelector('.checkin-card').compareDocumentPosition(
+            document.querySelector('.ed-empty')) & Node.DOCUMENT_POSITION_FOLLOWING)""")
+        self.assertTrue(above)
+
+    def test_room_and_remote_look_the_same(self):
+        """F284: 'In the room' was the one filled button, so a fast tap listed a
+        remote person as in the room. The vote tiles are the only filled action."""
+        pg = self.setup_voter()
+        for mode in ("room", "remote"):
+            self.assertIn("ed-btn-tinted", pg.get_attribute(f'button[data-ci="{mode}"]', "class"))
+        self.assertIsNone(pg.query_selector(".checkin-card .ed-btn-filled"))
+
+    def test_after_skip_check_in_can_be_reopened(self):
+        """F240: Skip used to hide check-in for the rest of the meeting."""
+        pg = self.setup_voter()
+        slug = h.slugify(h.GROUP1[0])
+        pg.click('button[data-ci="skip"]')
+        pg.wait_for_selector("#ci-again")
+        self.assertIn("Not checked in.", pg.inner_text("#app"))
+        # 'Not you?' and the same name: the line is still there
+        pg.click("#change-name")
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("#ci-again")
+        pg.click("#ci-again")
+        pg.click('button[data-ci="remote"]')
+        pg.wait_for_function(f"() => (window.__store.get('meetings/m1/attendance/{slug}') || {{}}).mode === 'remote'")
+        pg.wait_for_selector("text=Checked in: remote.")
+
+    def test_change_offers_keep_not_skip(self):
+        """F308: Change then Skip looked like taking back a check-in that the
+        server still holds. Only Admin can take a name off attendance."""
+        pg = self.setup_voter()
+        slug = h.slugify(h.GROUP1[0])
+        pg.click('button[data-ci="room"]')
+        pg.wait_for_selector("text=Checked in: in the room.")
+        pg.click("#ci-change")
+        pg.wait_for_selector(".checkin-card")
+        self.assertIsNone(pg.query_selector('button[data-ci="skip"]'))
+        self.assertIn("To take your name off attendance, ask the chair.", pg.inner_text(".checkin-card"))
+        pg.click('button[data-ci="keep"]')
+        pg.wait_for_selector("text=Checked in: in the room.")
+        self.assertIsNone(pg.query_selector(".checkin-card"))
+        self.assertEqual(h.get(pg, f"meetings/m1/attendance/{slug}")["mode"], "room")
+
+    def test_check_in_offline_is_never_queued(self):
+        """F61: offline, the check-in said 'Not sent' but was queued and sent
+        later while the phone still asked the person to check in."""
+        pg = self.setup_voter()
+        slug = h.slugify(h.GROUP1[0])
+        pg.evaluate("window.__store.offline(true)")
+        pg.click('button[data-ci="room"]')
+        pg.wait_for_selector("text=Not sent: no connection. Try again.")
+        self.assertEqual(pg.evaluate("window.__store.pending()"), 0)
+        pg.evaluate("window.__store.offline(false)")
+        pg.wait_for_timeout(400)
+        self.assertIsNone(h.get(pg, f"meetings/m1/attendance/{slug}"))
+
+    def test_check_in_that_answers_late_is_shown(self):
+        """F61: no answer in 10 s says so and keeps waiting; a late answer for
+        the same open meeting is shown as checked in."""
+        pg = self.setup_voter(clock=True)
+        slug = h.slugify(h.GROUP1[0])
+        pg.evaluate("window.__store.stall('meetings/m1/attendance')")
+        pg.click('button[data-ci="room"]')
+        pg.clock.run_for(11000)
+        pg.wait_for_selector("text=No answer yet. Tap again, or wait.")
+        self.assertNotIn("Not sent", pg.inner_text("#app"))
+        pg.evaluate("window.__store.release('meetings/m1/attendance')")
+        pg.clock.run_for(1000)
+        pg.wait_for_selector("text=Checked in: in the room.")
+        self.assertEqual(h.get(pg, f"meetings/m1/attendance/{slug}")["mode"], "room")
+        self.assertIsNone(pg.query_selector(".checkin-card"))
+
+    def test_failed_message_does_not_carry_to_next_meeting(self):
+        """F221: a failed check-in message showed again on the next meeting's card."""
+        pg = self.setup_voter()
+        pg.evaluate("window.__store.fail('meetings/m1/attendance', 'unavailable', 'w')")
+        pg.click('button[data-ci="room"]')
+        pg.wait_for_selector("text=Not sent: no connection. Try again.")
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})
+        h.seed(pg, "meetings/m1", {**h.get(pg, "meetings/m1"), "status": "closed", "endedAt": h.ts(NOW)})
+        seed_meeting(pg, mid="m2", title="Second meeting", date="2026-11-21", status="open", startedAt=h.ts(NOW))
+        board(pg)
+        pg.wait_for_selector("text=Second meeting, Sat, Nov 21.")
+        pg.click('[data-vtab="vote"]')   # a motion closing shows Results
+        pg.wait_for_selector("text=Checking in to Second meeting.")
+        self.assertNotIn("Not sent", pg.inner_text(".checkin-card"))
 
     def test_check_in_is_offered_once_and_never_required(self):
         pg = self.setup_voter()
@@ -67,7 +192,9 @@ class TestCheckIn(Base):
     def test_skip_hides_the_card(self):
         pg = self.setup_voter()
         pg.click('button[data-ci="skip"]')
+        pg.wait_for_selector("#ci-again")
         self.assertNotIn("Checking in to", pg.inner_text("#app"))
+        self.assertIn("Not checked in. Check in", pg.inner_text("#app"))
         self.assertIsNone(h.get(pg, f"meetings/m1/attendance/{h.slugify(h.GROUP1[0])}"))
 
     def test_no_card_when_check_in_is_off(self):

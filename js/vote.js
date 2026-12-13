@@ -283,10 +283,12 @@ function voteBody() {
     // peek at how another person voted.
     const r = receipts()[open.id];
     const mine = deviceBound() === me.slug && r && r.slug === me.slug ? r : null;
-    if (open.kind === "choice") return head + ci + choiceBallot(open, mine) + receiptLine(open, mine);
+    // The check-in card goes under the ballot while a motion is open, so
+    // nothing it does (a tap, Skip, a message) can move the vote tiles.
+    if (open.kind === "choice") return head + choiceBallot(open, mine) + receiptLine(open, mine) + ci;
     const tile = ([c, l, ic]) => `<button type="button" class="vote" data-c="${c}" aria-pressed="${!!(mine && mine.choice === c)}">${icon(ic, 26)}${l}</button>`;
     const revote = open.revoteOf ? `<p class="ed-hint"><span class="ed-pill ed-pill-info">Re-vote</span> Reason: ${escapeHtml(open.revoteReason || "")}</p>` : "";
-    return head + ci + `
+    return head + `
       <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>
       ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
       <h2 class="motion-text">${escapeHtml(open.text)}</h2>${revote}
@@ -295,7 +297,7 @@ function voteBody() {
       <div class="votes" role="group" aria-label="Your vote">${CHOICES.map(tile).join("")}</div>
       ${voteMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(voteMsg)}</span></p>` : ""}
       <p class="ed-hint">${mine ? `You voted <strong>${escapeHtml(labelOf(mine.choice))}</strong>. You can change it until voting closes.`
-        : "You can change your vote until leadership closes the motion."}</p>${receiptLine(open, mine)}`;
+        : "You can change your vote until leadership closes the motion."}</p>${receiptLine(open, mine)}${ci}`;
   }
   return head + ci + `<div class="ed-empty">${icon("clock", 40)}
     <strong>No motion open right now</strong>
@@ -317,7 +319,8 @@ function checkNote(c) {
 
 // ---- check-in (only while the meeting is open and check-in is on) -----------
 // One tap, never needed to vote. Kept on the phone: meetingId -> { slug, mode }.
-let checkInMsg = "", checkInAgain = false;
+// checkInFor: the meeting the message and the Change view belong to.
+let checkInMsg = "", checkInAgain = false, checkInFor = null, checkInSeq = 0;
 function checkIns() { try { return JSON.parse(ls.get("ed_checkin") || "{}") || {}; } catch (e) { return {}; } }
 function keepCheckIn(mid, rec) {
   const c = checkIns(); c[mid] = rec;
@@ -326,36 +329,66 @@ function keepCheckIn(mid, rec) {
 function checkInHTML() {
   const m = board && board.meeting;
   if (!m || m.status !== "open" || !m.checkIn) return "";
-  const rec = checkIns()[m.id];
-  if (rec && rec.slug === me.slug && !checkInAgain) {
-    if (rec.mode === "skip") return "";
+  // A new meeting starts clean: nothing left over from the last one.
+  if (m.id !== checkInFor) { checkInFor = m.id; checkInMsg = ""; checkInAgain = false; }
+  const c = checkIns()[m.id];
+  const rec = c && c.slug === me.slug ? c : null;
+  if (rec && !checkInAgain) {
+    if (rec.mode === "skip") return `<p class="ed-hint checked-in">Not checked in. <button type="button" id="ci-again" class="ed-btn ed-btn-plain linkbtn">Check in</button></p>`;
     return `<p class="ed-hint checked-in">Checked in: ${rec.mode === "remote" ? "remote" : "in the room"}. <button type="button" id="ci-change" class="ed-btn ed-btn-plain linkbtn">Change</button></p>`;
   }
+  // Change (a check-in is on the server): only Admin can take a name off
+  // attendance, so the phone offers no Skip that would look like it did.
+  const changing = rec && rec.mode !== "skip";
   return `<div class="card-inset stack-sm checkin-card" role="group" aria-labelledby="ci-title">
     <p id="ci-title"><strong>Checking in to ${escapeHtml(m.title)}.</strong> Where are you joining from?</p>
-    <div class="row"><button type="button" class="ed-btn ed-btn-filled btn-sm" data-ci="room">In the room</button>
+    <div class="row"><button type="button" class="ed-btn ed-btn-tinted btn-sm" data-ci="room">In the room</button>
       <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-ci="remote">Remote</button>
-      <button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="skip">Skip</button></div>
+      ${changing ? `<button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="keep">Keep as is</button>`
+        : `<button type="button" class="ed-btn ed-btn-plain btn-sm" data-ci="skip">Skip</button>`}</div>
+    ${changing ? `<p class="ed-hint">To take your name off attendance, ask the chair.</p>` : ""}
     ${checkInMsg ? `<p class="ed-error err" role="alert">${icon("alert", 18)}<span>${escapeHtml(checkInMsg)}</span></p>` : ""}
   </div>`;
 }
 async function doCheckIn(mode) {
   const m = board && board.meeting;
-  if (!m) return;
+  if (!m || !me) return;
   checkInMsg = "";
-  if (mode === "skip") { keepCheckIn(m.id, { slug: me.slug, mode: "skip" }); checkInAgain = false; render(); return; }
-  try {
-    await withTimeout(checkIn(m.id, me, mode, sessionId), 10000);
-    keepCheckIn(m.id, { slug: me.slug, mode });
+  if (mode === "keep") { checkInAgain = false; render(); focusId("ci-change"); return; }
+  if (mode === "skip") { keepCheckIn(m.id, { slug: me.slug, mode: "skip" }); checkInAgain = false; render(); focusId("ci-again"); return; }
+  const who = me, seq = ++checkInSeq;
+  // Still this meeting, still open, and no newer tap since this one.
+  const current = () => seq === checkInSeq && board && board.meeting && board.meeting.id === m.id && board.meeting.status === "open";
+  const sent = checkIn(m.id, who, mode, sessionId);
+  const done = () => {
+    keepCheckIn(m.id, { slug: who.slug, mode });
+    if (!me || me.slug !== who.slug) return;
+    checkInMsg = "";
     checkInAgain = false;
     toast(mode === "remote" ? "Checked in: remote." : "Checked in: in the room.");
-  } catch (e) {
+  };
+  const failed = (e) => {
     console.warn(e);
     if (classify(e) === "refused") checkInMsg = board && board.meeting && board.meeting.status === "open" ? "Check-in is not available yet." : "Check-in is closed.";
     else checkInMsg = "Not sent: no connection. Try again.";
+  };
+  try {
+    await withTimeout(sent, 10000);
+    done();
+  } catch (e) {
+    if (e && e.code === "timeout") {
+      // Nothing is queued: the answer may still come. If it does, it counts.
+      checkInMsg = "No answer yet. Tap again, or wait.";
+      sent.then(() => { if (current()) { done(); render(); } },
+        (err) => { if (current()) { failed(err); render(); } });
+    } else if (current()) failed(e);
+    else console.warn(e);
   }
   render();
 }
+// Keyboard focus stays on the check-in line or card after it is redrawn.
+function focusId(id) { const el = document.getElementById(id); if (el) el.focus({ preventScroll: true }); }
+function focusCard() { const el = document.querySelector('button[data-ci="room"]'); if (el) el.focus({ preventScroll: true }); }
 
 // A question or election: one tile per option, plus Abstain. Picking 1: a tap
 // is the vote. Picking more: tiles toggle, then "Submit vote".
@@ -543,7 +576,8 @@ function wireVoter() {
   const el = document.getElementById("earlier-load");
   if (el) el.addEventListener("click", loadEarlier);
   document.querySelectorAll("button[data-ci]").forEach((b) => b.addEventListener("click", () => doCheckIn(b.dataset.ci)));
-  const cc = document.getElementById("ci-change"); if (cc) cc.addEventListener("click", () => { checkInAgain = true; render(); });
+  const cc = document.getElementById("ci-change"); if (cc) cc.addEventListener("click", () => { checkInAgain = true; render(); focusCard(); });
+  const ca = document.getElementById("ci-again"); if (ca) ca.addEventListener("click", () => { checkInAgain = true; render(); focusCard(); });
   document.querySelectorAll("button[data-check]").forEach((b) => b.addEventListener("click", () => { b.disabled = true; checkMyVote(b.dataset.check); }));
 }
 async function submit(choice, picks) {

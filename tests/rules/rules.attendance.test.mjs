@@ -29,6 +29,21 @@ describe("check-in (ED)", () => {
   it("refused when the meeting is not open", async () => {
     await assertFails(setDoc(doc(ed(), "meetings/planned/attendance/alvin-yang"), ci("alvin-yang")));
   });
+  it("the real checkIn (a transaction since voting-21) is refused when the meeting is not open", async () => {
+    const a = await app();
+    as(ed());
+    await assertFails(a.checkIn("planned", { name: "Alvin Yang", slug: "alvin-yang" }, "room", "dev-1"));
+    assert.equal(await readRaw("meetings/planned/attendance/alvin-yang"), null);
+  });
+  it("the real checkIn replaces a record Admin added", async () => {
+    await seed("meetings/open/attendance/alvin-yang", { name: "Alvin Yang", slug: "alvin-yang", mode: "room", by: "leadership", at: Timestamp.now() });
+    const a = await app();
+    as(ed());
+    await assertSucceeds(a.checkIn("open", { name: "Alvin Yang", slug: "alvin-yang" }, "remote", "dev-1"));
+    const r = await readRaw("meetings/open/attendance/alvin-yang");
+    assert.equal(r.mode, "remote");
+    assert.equal(r.by, undefined);
+  });
   it("refused under another name, with a wrong mode, the phone's own time, or extra fields", async () => {
     await assertFails(setDoc(doc(ed(), "meetings/open/attendance/someone-else"), ci("alvin-yang")));
     await assertFails(setDoc(doc(ed(), "meetings/open/attendance/alvin-yang"), ci("alvin-yang", { mode: "here" })));

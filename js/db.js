@@ -741,9 +741,13 @@ export function onAttendance(meetingId, cb, onError) {
     cb(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
   }, (e) => { if (onError) onError(e); else console.error(e); });
 }
+// A transaction, like castVote: with no signal it fails at once and is never
+// queued, so "Not sent" on the phone is true (a plain write would be sent later).
 export async function checkIn(meetingId, person, mode, sessionId) {
-  await setDoc(doc(db, "meetings", meetingId, "attendance", person.slug), {
-    name: String(person.name).slice(0, 200), slug: person.slug, mode, sessionId, at: serverTimestamp(),
+  const ref = doc(db, "meetings", meetingId, "attendance", person.slug);
+  await runTransaction(db, async (tx) => {
+    await tx.get(ref);
+    tx.set(ref, { name: String(person.name).slice(0, 200), slug: person.slug, mode, sessionId, at: serverTimestamp() });
   });
 }
 export async function addAttendance(meetingId, person, mode, note) {
