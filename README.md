@@ -88,8 +88,8 @@ named clearly, e.g. "TEST, please ignore" → **Motions** → add a motion → *
 `index.html` in another tab/phone, enter the ED password, pick a name, vote. Confirm the
 tally and quorum meter update live in the admin **Live results** tab. Then **Close** the
 test motion, end the test meeting, move it to the Trash (Meeting tab) and **Delete meeting
-permanently**, so no test ballot is left in the record. A voted motion cannot go to the
-Trash on its own: its number and result belong to its meeting's records.
+permanently**, so no test ballot is left in the record. A voted motion moved to the
+Trash on its own keeps its number reserved there until it is deleted permanently.
 
 ---
 
@@ -103,10 +103,14 @@ Trash on its own: its number and result belong to its meeting's records.
    until the end of the day. The console asks before it adds to, opens in or starts a
    meeting that has ended or is dated another day, and before it adds attendance to a
    meeting that has not started. A motion filed under the wrong meeting: its **More**
-   menu → **Move to a meeting** (not while a vote on it or one of its amendments is open,
-   nor when a motion voted after it would change number; a saved result never changes).
+   menu → **Move to a meeting** (not once it or one of its amendments was opened or voted
+   in its meeting: its results belong there; re-vote it in the other meeting instead).
    Use **Up** and **Down** to reorder; **Add amendment** on a motion; **Details** for the
    mover, seconder and notes (editable any time, even after the vote).
+   **Numbers are kept:** once a motion opens, its number never changes, wherever it
+   moves on the agenda, in the Trash, or archived. A motion not yet opened takes the next
+   free number, so the agenda may skip a number or read out of order (1, 3, 2). An
+   archived motion that was never opened has no number.
 2. **At the start:** Meeting tab → **Start meeting**. On the computer connected to the
    projector, open **Open the projector screen** (Meeting tab): it shows the QR code,
    then turnout and quorum while a vote is open, and the result after. Under
@@ -162,10 +166,9 @@ Trash on its own: its number and result belong to its meeting's records.
    without names). The ended meeting stays on screen for the rest of the day. If End was
    forgotten, the Meeting tab says "Still open from" that day; adding a motion then asks
    to end it and start a meeting for today (saying first if a vote in it is open: ending
-   closes that vote and saves its result), and opening a motion moves it there (anything
-   already voted stays with that day's records; a motion whose amendment was voted that
-   day, or one placed before a motion voted that day, stays and opens in that meeting,
-   asked first, so that day's numbers do not change). This goes by when the meeting started:
+   closes that vote and saves its result), and opening a motion moves it there with its
+   amendments (a motion of which anything was opened or voted that day stays and opens in
+   that meeting, asked first, so its results stay together). This goes by when the meeting started:
    one started today, whatever its date, or one running past midnight, is not asked about.
 8. A test meeting: move it to the Trash (Meeting tab), then **Delete meeting permanently**
    from the Trash. A few lines stay in the change history, which is intended.

@@ -318,16 +318,40 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the second "Still waiting" also offers "Reload this page".
 - **Re-vote** is the normal way to contest a saved result: a draft copy linked both
   ways (`revoteOf`, `supersededBy`), with a reason voters see. The copy (and a run-off)
-  goes right after the original, unless a motion voted after it would change number; then
-  last at the original's level (`count.js revoteOrder`). Re-open is for "closed by
+  goes right after the original (`order` + 0.5), into another meeting last at the main
+  level (`agendaEnd`); the copy never carries a `number`. Re-open is for "closed by
   mistake".
+- **Agenda numbers are kept** (voting-21, `count.js agendaOrder`). Once a motion opens,
+  the number saved then (`number`, written by `openPoll`) is its number everywhere, for
+  good: console rows and questions, phones, the projector, voters' earlier results,
+  "Amendment to motion N", Excel and print. A motion that has not opened, but has an
+  opened amendment, keeps that amendment's number cut to its own level (3a gives 3).
+  Every saved number in a meeting, Trash and Archived included, is reserved. Drafts are
+  numbered in agenda order: each takes the next number at its level that no motion holds
+  and no earlier row shows, so a draft may skip a number or show out of sequence (1, 3,
+  2). An archived draft has no number (and is left out of the meeting's records).
+  Older data with one number saved twice keeps it for the first on the agenda; the
+  console's catch-up (`db.js saveMissingNumbers`, `count.js numbersToSave`, after the
+  results catch-up, behind the load gate, never with writes pending) saves the number
+  shown for such a motion and for an opened motion with none, in one batch with a
+  `catch-up` log entry. **Every caller of `agendaOrder` / `agendaNumbers` must pass the
+  meeting's full list, Trash and Archived included**: without them a reserved number
+  would go to a draft. Nothing about numbering is refused: Up/Down, Trash, Restore (always
+  in its old place) and re-votes change no number shown. One rule remains, and it is about
+  where results belong: a group (a motion and its amendments, Trash included) with a
+  motion opened or voted in a meeting never moves to another meeting (`moveToMeeting`
+  refuses, why `voted`; the More menu does not offer it; `count.js groupOpened`). A
+  moved draft leaves any number behind (`deleteField`); a motion voted before meetings
+  (Earlier motions) moved in gets its number saved there. Trash of a voted motion asks
+  first ("Number N stays reserved for it"); a permanent delete frees the number (the
+  purge log keeps it).
 - **Meetings** (`meetings/{id}`: title, date as local text YYYY-MM-DD, planned / open /
   closed, chair, notes). Motions carry `meetingId`; agenda numbers (1, 2, 2a, 2a.1) come
-  from `order` and `amends` (`count.js agendaOrder`) and are saved as `number` when a
-  motion opens. The board shows the open meeting, else the one that ended last (never a
-  trashed or archived one). One meeting open at a time; End meeting closes the open
-  motion with its result first. "Delete meeting permanently" works only from the Trash:
-  motions first, the meeting last, so running it again finishes a half-done delete.
+  from `order` and `amends` (`count.js agendaOrder`, kept as above) and are saved as
+  `number` when a motion opens. The board shows the open meeting, else the one that ended
+  last (never a trashed or archived one). One meeting open at a time; End meeting closes
+  the open motion with its result first. "Delete meeting permanently" works only from the
+  Trash: motions first, the meeting last, so running it again finishes a half-done delete.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
   **The console's meeting on screen follows the date** (voting-21, `selectedMeeting`):
   this laptop's pick (`pinMeeting`, kept for that day only), else the open one, else a
@@ -336,58 +360,36 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   meeting on screen. Every write into a meeting asks first through `confirmMeetingDate`
   (ended, planned for another day, or still open from an earlier day); a new motion after
   an ended earlier meeting goes into today's meeting (made for it). A main motion can be
-  moved to another meeting (More menu) unless it or one of its amendments is open
-  (`moveToMeeting` refuses too: a result belongs to the meeting it is voted in), and
-  unless a voted motion after it on the agenda would change number (`count.js
-  renumbers`: records and earlier results number from the agenda, so a voted motion keeps
-  the number the room voted under). Up/Down refuses the same way (`movePoll`, `count.js
-  reorderRenumbers`, fix round 5): no voted motion moves, no draft moves past one, and no
-  draft holding a voted amendment moves. A re-vote or run-off copy goes right after the
-  original unless a motion voted after it would change number, then last (`revoteOrder`);
-  into another meeting, last (`agendaEnd`). Trash refuses the same way
-  (`admin-motions.js`, fix round 6): it would move a voted motion after it a number;
-  Archive keeps the place. Trash never takes a voted motion in a meeting (fix round 8):
-  its number and result are in the records, and a trashed number would go to the next
-  motion; a test motion goes with its test meeting. An open motion before its first vote
-  (opened by mistake) still goes, and goes back to a draft in the same write (`db.js
-  trashPoll`, a transaction, fix round 10): a motion is never left open in the Trash,
-  where the next Open or End meeting would close it with a result nobody voted and
-  Restore would put the vote back on phones. A first vote that lands meanwhile refuses
-  it (why `voted`). One an older console left open in the Trash with no vote comes back
-  from Restore as a draft, and Open, Re-open and End meeting make it a draft first
-  (`admin.js draftTrashedOpen`) instead of closing it. A motion open with no vote yet is
-  still never renumbered, and messages say it "is open for voting", not "already voted".
-  A refusal names an archived motion as archived, and
-  its row under Archived shows its number and meeting. Amendments go to the Trash before
-  their motion, deepest first, so none stands alone as a motion on the way. Restore (`restorePoll`, `count.js restorePlace`, fix round 7)
-  puts a draft back in its old place, or last at its level when that would renumber a
-  voted motion, and says so; it refuses a voted motion that would renumber one (its
-  number is in the records) and a draft whose amendment was voted on its own meanwhile.
-  Console toasts stay up as long as it takes to read them (`util.js toastMs`: about 2 s
-  for a short one, up to 12 s). The console's agenda numbers count archived motions, as phones,
-  the projector, the saved `number` and the records do (fix round 11): Up/Down steps over
-  an archived motion (it keeps its place and number); Archive takes the motion's
-  amendments with it in one write, after asking, and refuses while one is open; Unarchive
-  offers to bring them back, and an amendment whose motion is archived is not unarchived
-  alone (one left behind by an older console names its archived motion on its row). The
-  meeting's Excel gives a draft no Opened time, as the console does (a motion put back to a
-  draft keeps its `openedAt`). **"Still open from an earlier
-  day"** goes by when the meeting started, never by its date (`admin-state.js
-  leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated
-  yesterday but started today, or one running past midnight, is the live meeting. Opening
-  a motion in a meeting left open moves only its group's drafts to today's meeting
-  (`moveToMeeting(..., { draftsOnly: true })`, `count.js draftsToMove`); a motion already
-  voted stays with that day's records, and so does a draft with a voted amendment below
-  it: a voted amendment cut off from its motion would be numbered as a motion of its own,
-  renumbering that day's saved results. A draft placed before a voted motion (or voted
-  amendment) on that day's agenda stays too, so nothing voted moves up a number. Such a
-  motion opens in the earlier meeting, asked first. An amendment that moves on without its
-  motion names that motion's meeting for voters ("Amendment to motion 1 of the meeting on
-  December 12, 2026", `board.js amendsNumber`, also the records' "Amendment of"), and is a
-  main motion of its new agenda: Add, paste, Move to a meeting and Up/Down put it on the
-  main level, so nothing added later goes before it (`count.js agendaEnd`). Ending a
-  meeting left open says first when a vote in it is open (`STALE_ASK`): ending closes that
-  vote and saves its result.
+  moved to another meeting (More menu) unless its group was opened or voted in its
+  meeting (above). An open motion before its first vote (opened by mistake) goes to the
+  Trash and back to a draft in the same write (`db.js trashPoll`, a transaction, fix
+  round 10): a motion is never left open in the Trash, where the next Open or End meeting
+  would close it with a result nobody voted and Restore would put the vote back on
+  phones. It keeps its `number`, so that number is not handed on. A first vote that lands
+  meanwhile refuses it (why `voted`). One an older console left open in the Trash with no
+  vote comes back from Restore as a draft, and Open, Re-open and End meeting make it a
+  draft first (`admin.js draftTrashedOpen`) instead of closing it. Amendments go to the
+  Trash before their motion, deepest first, so none stands alone as a motion on the way.
+  Archived and Trash rows show the saved number and meeting. Console toasts stay up as
+  long as it takes to read them (`util.js toastMs`: about 2 s for a short one, up to
+  12 s). Up/Down steps over an archived motion (fix round 11: it keeps its place and
+  number); Archive takes the motion's amendments with it in one write, after asking, and
+  refuses while one is open; Unarchive offers to bring them back, and an amendment whose
+  motion is archived is not unarchived alone (one left behind by an older console names
+  its archived motion on its row). The meeting's Excel gives a draft no Opened time, as
+  the console does (a motion put back to a draft keeps its `openedAt`). **"Still open
+  from an earlier day"** goes by when the meeting started, never by its date
+  (`admin-state.js leftOpenFrom`): started before today and more than 8 hours ago. A
+  meeting dated yesterday but started today, or one running past midnight, is the live
+  meeting. Opening a motion in a meeting left open moves its whole group to today's
+  meeting when nothing in it was opened (`moveToMeeting(..., { draftsOnly: true })`,
+  `count.js draftsToMove`: whole group or nothing); a group with a motion opened or voted
+  there opens in the earlier meeting, after one question, so its results stay together.
+  An amendment that moved on without its motion (older data) is a main motion of its new
+  agenda: Add, paste, Move to a meeting and Up/Down put it on the main level, so nothing
+  added later goes before it (`count.js agendaEnd`). Ending a meeting left open says
+  first when a vote in it is open (`STALE_ASK`): ending closes that vote and saves its
+  result.
 - **Questions and elections** (`kind: "choice"`, `style` question or election, `options`
   [{id, label}], `optionIds`, `seats`, `threshold` plurality or majority). A ballot has
   `choice` "pick" (with `picks`, in option order) or "abstain" (empty picks); a motion

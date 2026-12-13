@@ -4,6 +4,40 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Agenda numbers are kept (voting-21, Dec 2026)
+
+Page only: rules unchanged (Admin could always write `number`).
+
+- **Once a motion opens, its number is its number for good**: the number saved when it
+  opened shows on the console's rows and questions, phones, the projector, voters'
+  earlier results, "Amendment to motion N", the Excel and the print, whatever happens to
+  the agenda afterwards. A motion not yet opened whose amendment was opened keeps that
+  amendment's number cut to its level (3a gives 3). Every saved number in a meeting,
+  Trash and Archived included, is reserved. Motions not yet opened take the next free
+  number in agenda order, so the agenda may skip a number or read out of order (1, 3, 2).
+- **Nothing about numbering is refused any more.** Earlier rounds of this release
+  refused Up/Down, Trash, Restore and Move when a voted motion would change number, and
+  put a restored draft or a re-vote copy last. Those refusals and their messages are gone:
+  Up/Down always moves, Restore always puts a motion back in its old place, a re-vote copy
+  always goes right after the original.
+- **Trash of a voted motion is allowed.** It asks first: "Its saved result leaves phones
+  and this meeting's records until you restore it. Number N stays reserved for it." The
+  next motion is never given that number. Delete permanently frees it (the change history
+  keeps it).
+- **Move to a meeting is not offered for a motion whose group was opened or voted in its
+  meeting**: its results belong there (re-vote it in the other meeting instead). In a
+  meeting left open from an earlier day, opening a motion moves its whole group to today
+  when nothing in it was opened, else it opens there, after one question.
+- **Archived drafts have no number**, and are left out of the meeting's Excel and print.
+  An archived motion that was opened keeps its number.
+- **Old meetings may show the numbers they were voted under again.** Before this, a
+  change to the agenda after a vote could renumber voted motions in the records and on
+  phones. Now each shows its saved number. Re-download the Excel of any meeting whose
+  agenda was changed after a vote. On first sign-in the console saves the number shown
+  for an opened motion that has none (one closed before meetings and moved in), and for
+  the second of two motions older data saved under the same number, in one write with a
+  "catch-up" entry in the change history. Nothing it shows changes.
+
 ## Forty ED accounts (voting-20, Dec 2026)
 
 Rules and page. Alvin's decision (2026-12-12), from the voting-19 stress test.
