@@ -1,23 +1,5 @@
 // ============================================================================
-//  ROSTER — assignments taken from "MGH ED VOTING SHEET.xlsx" (2026-06-11).
-//
-//    GROUP1   = 1 point per vote   (Active staff, 8+ shifts/month) — 34 voters
-//    GROUP2   = ½ point per vote   (Active <8 shifts / Provisional / secondary) — 14 voters
-//    COURTESY = no vote            (on the team roster but NOT on the voting sheet) — 27
-//
-//  Eligible to vote (Group 1 + Group 2) = 48  →  50% = 24  →  quorum = 24.
-//  (Courtesy list pending confirmation by leadership; some may move to Group 1/2.)
-//
-//  ⚠️ NAME NOTES (voting sheet vs Teams list) — confirm these are the same people
-//  and that the displayed name is what each person will look for:
-//    • "Meg Reynolds"         — sheet "Reynolds, Megan"
-//    • "Kyle Vojdani"         — sheet "Vojdani, Omid Kyle"
-//    • "Indy Sahota"          — sheet "Sahota, Inderjeet"
-//    • "Rob Soegtrop"         — sheet "Soegtrop, Robert"
-//    • "Rey Kishmiri"         — sheet "Keshmiri, Rey"
-//    • "David Smith"          — sheet "Smith, David J"
-//    • "Karen Ho"             — sheet "Ho, Karen Cin Ting"
-//    • "Salvatore Sirna"      — on the voting sheet but was NOT in the Teams list
+//  Starting list. Categories are changed in the Admin console (config/roster).
 // ============================================================================
 
 export const GROUP1 = [

@@ -485,24 +485,24 @@ class TestLeadershipAttendance(Base):
     def test_attendance_card_add_and_remove(self):
         def seed(pg):
             seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
-            h.seed(pg, "meetings/m1/attendance/alvin-yang", {"name": "Alvin Yang", "slug": "alvin-yang", "mode": "room", "sessionId": "d", "at": h.ts(NOW)})
-            h.seed(pg, "meetings/m1/attendance/david-ng", {"name": "David Ng", "slug": "david-ng", "mode": "remote", "sessionId": "e", "at": h.ts(NOW)})
+            h.seed(pg, "meetings/m1/attendance/pat-example", {"name": "Pat Example", "slug": "pat-example", "mode": "room", "sessionId": "d", "at": h.ts(NOW)})
+            h.seed(pg, "meetings/m1/attendance/sam-sample", {"name": "Sam Sample", "slug": "sam-sample", "mode": "remote", "sessionId": "e", "at": h.ts(NOW)})
         pg = self.console(seed)
         self.assertIn("Checked in: 2 (in the room 1, remote 1)", pg.inner_text("#attendance-card"))
         pg.click("#att-add")
-        pg.fill("#att-name", "Kyle Vojdani")
+        pg.fill("#att-name", "Lee Testname")
         pg.fill("#att-note", "Present, did not use a phone")
         pg.click("#att-form button[type=submit]")
-        pg.wait_for_function("() => window.__store.get('meetings/m1/attendance/kyle-vojdani')")
-        a = h.get(pg, "meetings/m1/attendance/kyle-vojdani")
+        pg.wait_for_function("() => window.__store.get('meetings/m1/attendance/lee-testname')")
+        a = h.get(pg, "meetings/m1/attendance/lee-testname")
         self.assertEqual((a["by"], a["note"], a["mode"]), ("leadership", "Present, did not use a phone", "room"))   # stored value stays "leadership"
-        pg.wait_for_selector("#attendance-card :text('Kyle Vojdani')")
+        pg.wait_for_selector("#attendance-card :text('Lee Testname')")
         self.assertIn("in the room, added in the Admin console: Present, did not use a phone", pg.inner_text("#attendance-card"))
         pg.evaluate("window.confirm = () => true")
-        pg.click('#attendance-card [data-att-remove="david-ng"]')
-        pg.wait_for_function("() => window.__store.get('meetings/m1/attendance/david-ng') === null")
+        pg.click('#attendance-card [data-att-remove="sam-sample"]')
+        pg.wait_for_function("() => window.__store.get('meetings/m1/attendance/sam-sample') === null")
         acts = [v["text"] for k, v in h.store(pg).items() if k.startswith("log/") and v["action"] == "attendance"]
-        self.assertEqual(sorted(acts), ["Added to attendance: Kyle Vojdani (in the room)", "Removed from attendance: David Ng"])
+        self.assertEqual(sorted(acts), ["Added to attendance: Lee Testname (in the room)", "Removed from attendance: Sam Sample"])
 
     def test_remote_shows_in_voters_tab(self):
         def seed(pg):

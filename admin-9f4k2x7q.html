@@ -7,6 +7,8 @@
        script that gets injected into the page. Keep in step with js/db.js. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://ed-motion-voting-99b96.firebaseapp.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- The address is public; this only asks search engines not to list the page. -->
+  <meta name="robots" content="noindex" />
   <meta name="color-scheme" content="light dark" />
   <title>Motion Voting · Admin</title>
   <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
@@ -148,7 +150,7 @@
         </form>
         <div id="paste-box" class="card-inset stack-sm hide">
           <div class="card-head"><label class="field-label" for="paste-text">Paste the list</label>
-            <span data-info="Paste two columns from Excel (name, category), or one line per person: &quot;Name, category&quot;. &quot;Reynolds, Megan&quot; is read as Megan Reynolds. Categories: Full, Half, or No vote (also 1, 2, 0, Group 1, Group 2, Courtesy). Up to 300 lines. Nothing changes until you choose Apply." data-about="pasting a list"></span></div>
+            <span data-info="Paste two columns from Excel (name, category), or one line per person: &quot;Name, category&quot;. &quot;Example, Pat&quot; is read as Pat Example. Categories: Full, Half, or No vote (also 1, 2, 0, Group 1, Group 2, Courtesy). Up to 300 lines. Nothing changes until you choose Apply." data-about="pasting a list"></span></div>
           <textarea class="ed-field" id="paste-text" rows="6"></textarea>
           <div class="row"><button type="button" id="paste-preview" class="ed-btn ed-btn-tinted btn-sm">Preview</button>
             <button type="button" id="paste-cancel" class="ed-btn ed-btn-plain btn-sm">Cancel</button></div>

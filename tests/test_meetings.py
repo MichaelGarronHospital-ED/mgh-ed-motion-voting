@@ -119,13 +119,13 @@ class TestMeetings(Console):
         pg = self.console(seed)
         h.tab(pg, "motions")
         pg.click("#motion-list .details-fold summary")
-        pg.fill('#motion-list form[data-details="c1"] input[name=mover]', "Kyle Vojdani")
-        pg.fill('#motion-list form[data-details="c1"] input[name=seconder]', "Meg Reynolds")
+        pg.fill('#motion-list form[data-details="c1"] input[name=mover]', "Pat Example")
+        pg.fill('#motion-list form[data-details="c1"] input[name=seconder]', "Sam Sample")
         pg.fill('#motion-list form[data-details="c1"] textarea[name=notes]', "Friendly amendment accepted.")
         pg.click('#motion-list form[data-details="c1"] button[type=submit]')
-        pg.wait_for_function("() => window.__store.get('polls/c1').mover === 'Kyle Vojdani'")
+        pg.wait_for_function("() => window.__store.get('polls/c1').mover === 'Pat Example'")
         p = h.get(pg, "polls/c1")
-        self.assertEqual((p["seconder"], p["notes"]), ("Meg Reynolds", "Friendly amendment accepted."))
+        self.assertEqual((p["seconder"], p["notes"]), ("Sam Sample", "Friendly amendment accepted."))
 
     def test_old_motions_listed_under_earlier_motions(self):
         def seed(pg):
@@ -195,9 +195,10 @@ class TestMeetings(Console):
 
     def test_meeting_export_has_five_sheets_and_saved_results(self):
         def seed(pg):
-            seed_meeting(pg, chair="Kyle Vojdani", date="2026-11-20")
-            seed_closed_saved(pg, "c1", NOW - 60000, meetingId="m1", ballots=3, text="Approve the schedule", mover="Kyle Vojdani")
-            h.seed(pg, "meetings/m1/attendance/alvin-yang", {"name": "Alvin Yang", "slug": "alvin-yang", "mode": "room", "by": "leadership", "at": h.ts(NOW)})
+            seed_meeting(pg, chair="Pat Example", date="2026-11-20")
+            seed_closed_saved(pg, "c1", NOW - 60000, meetingId="m1", ballots=3, text="Approve the schedule", mover="Pat Example")
+            who = h.GROUP1[1]                                  # one of the three voters
+            h.seed(pg, f"meetings/m1/attendance/{h.slugify(who)}", {"name": who, "slug": h.slugify(who), "mode": "room", "by": "leadership", "at": h.ts(NOW)})
         pg = self.console(seed)
         h.tab(pg, "results")                                   # "Records of this meeting" is on Results
         with pg.expect_download() as dl:
@@ -210,7 +211,7 @@ class TestMeetings(Console):
         everything = "".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xml"))
         self.assertIn("Approve the schedule", everything)
         self.assertIn("Passed", everything)                      # the saved result's words
-        self.assertIn("Kyle Vojdani", everything)
+        self.assertIn("Pat Example", everything)
         self.assertIn("Voted, did not check in", everything)
         self.assertIn("In the room (added in the Admin console)", everything)   # stored as by: "leadership"
         self.assertNotIn("leadership", everything.lower())

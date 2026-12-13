@@ -5,7 +5,8 @@ Static frontend on **GitHub Pages** + **Firebase Firestore** for real-time vote 
 
 - **Voters:** `index.html`: pick your name (the phone asks "Vote as <Name>?"), tap *In favour / Against / Abstain*.
 - **Admin console:** `admin-9f4k2x7q.html`: manage motions, see live weighted tally,
-  quorum meter, per-person table + CSV export. Admin-password-protected + unguessable URL.
+  quorum meter, per-person table + CSV export. Protected by the Admin password
+  (the address itself is public; the pages ask search engines not to list them).
 
 The starting rules: **Group 1 = 1 pt**, **Group 2 = ½ pt**, **Courtesy = 0**; a motion
 passes when weighted *In favour* > weighted *Against*; abstentions count toward quorum
