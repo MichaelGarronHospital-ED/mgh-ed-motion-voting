@@ -32,6 +32,10 @@ jobs:
         working-directory: tests/rules
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The whole history: rules.version tests the page against older rules
+        # read from git (voting-19, voting-20, the R9 tag).
+        with:
+          fetch-depth: 0
 
       # The Firestore emulator is a Java program.
       - name: Set up Java
@@ -71,10 +75,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The whole history: test_accounts (the ED list never shrinks) and
+        # test_versions (no version below one already released) read it.
+        with:
+          fetch-depth: 0
 
-      # test_versions.py compares this release with the live one (main).
+      # test_versions.py compares this release with the live one (main). The
+      # whole of it: a depth limit would make the checkout shallow again.
       - name: Fetch the live release (main)
-        run: git fetch --no-tags --depth=1 origin +main:refs/remotes/origin/main
+        run: git fetch --no-tags origin +main:refs/remotes/origin/main
 
       # The tests stub Firebase whatever its version, so ask gstatic (public,
       # read-only) that each Firebase file js/db.js names really exists.

@@ -1067,7 +1067,9 @@ class TestSignIn(Base):
         pg.click("#open-settings")
         pg.click("#signins-load")
         pg.wait_for_selector("#signins-list li:has-text('database update')")
-        self.assertIn("Everything else works", pg.inner_text("#signins-list"))
+        # Rules this old shut out most ED accounts too (rules-voting-R9 accepts one of
+        # forty), so the card never says the rest is fine.
+        self.assertNotIn("Everything else works", pg.inner_text("#signins-list"))
         pg.close()
 
     # ---- voting-17: twenty ED accounts (forty since voting-20), so one paused account does not lock out the room ----

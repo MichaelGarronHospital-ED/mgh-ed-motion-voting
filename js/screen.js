@@ -245,7 +245,7 @@ function gateHTML() {
     <span class="ed-badge" aria-hidden="true">ED</span>
     <h1>Meeting screen</h1>
     <p class="ed-muted">${!signedOutMsg ? "Enter the ED password to show the meeting screen."
-      : edRefusals() >= 2 ? "The voting database is being updated. Tell the chair, then enter the ED password again."
+      : edRefusals() >= 2 ? "The voting database needs an update. Tell the chair, then enter the ED password again."
       : "This screen is logged out. Ask ED leadership, or enter the ED password."}</p>
     <form id="edgate" class="gate-form" autocomplete="on">
       <input class="pw-user" type="text" name="username" autocomplete="username" value="ED password" tabindex="-1" aria-hidden="true" />

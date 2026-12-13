@@ -187,7 +187,7 @@ async function loadSignIns() {
   } catch (e) {
     // Admin may read these once the voting-17 rules are published, so a refusal means they are not.
     const why = classify(e) === "refused"
-      ? "This list needs a database update that has not been published yet. Everything else works."
+      ? "This list needs a database update that has not been published yet."
       : "Could not load the sign-in problems. Check your connection and try again.";
     box.innerHTML = `<li class="ed-muted">${escapeHtml(why)}</li>`;
   }

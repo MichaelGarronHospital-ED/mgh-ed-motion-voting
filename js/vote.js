@@ -408,7 +408,7 @@ function gateHTML() {
     <span class="ed-badge" aria-hidden="true">ED</span>
     <h1>Motion Voting</h1>
     <p class="ed-muted">${!askAgain ? "Enter the ED password to vote."
-      : edRefusals() >= 2 ? "The voting database is being updated. Tell the chair, then enter the ED password again."
+      : edRefusals() >= 2 ? "The voting database needs an update. Tell the chair, then enter the ED password again."
       : "This phone's sign-in was not accepted. Enter the ED password again."}</p>
     <form id="edgate" class="gate-form" autocomplete="on">
       <input class="pw-user" type="text" name="username" autocomplete="username" value="ED password" tabindex="-1" aria-hidden="true" />

@@ -52,11 +52,16 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `rules.frozen` breaks one thing at a time on saved, re-opened and re-voted motions, ballots
   and results: every refused write there has a twin without the bad part that must pass, so
   dropping any one check from `firestore.rules` fails a test. Keep that pattern for new
-  refusals. Run after any change to `firestore.rules`.
+  refusals. `rules.version` checks the `rulesVersion` answer and runs the real
+  `rulesNeedUpdate()` under older rules read from git (voting-19, voting-20, R9). Run after
+  any change to `firestore.rules`.
 - **GitHub Actions:** `.github/workflows/tests.yml` runs both sets (rules on the emulator,
   browser tests in Chromium) on every push to any branch and every pull request. Free on a
   public repo. Actions are pinned by commit hash; runner image `ubuntu-24.04`. A run on
-  `main` is never cancelled by a later merge (a branch's older run is).
+  `main` is never cancelled by a later merge (a branch's older run is). Both jobs check
+  out the whole history (`fetch-depth: 0`): `test_accounts` (the ED list never shrinks),
+  `test_versions` (no version below one in history) and `rules.version` read git, and
+  skip in a shallow clone.
   Required checks: `Database rules (Firestore emulator)` and `Browser tests (Playwright, Firebase stubbed)`.
   These are the two job names; a branch ruleset on `main` requires both to pass before a
   pull request merges, so renaming a job blocks every merge (`tests/test_ci.py` checks the
@@ -82,12 +87,25 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   whose `mv-version` differs from its code says "This page is a mix of two versions.
   Reload." Pages are cached up to 10 minutes: check a deploy in a private window, or wait
   10 minutes.
+- **Tag every rules publish** `rules-voting-<release>-<date>` (for example
+  `rules-voting-21-2026-12-14`) on the commit whose `firestore.rules` was published, and
+  push the tag; then run the workspace's `check-all.sh` (its "Voting: live rules match
+  GitHub" line, once the workspace adds it). The older `rules-voting-R1` to `R9` tags are
+  the upgrade steps 1 to 9 only: never publish them now (they refuse 39 of the 40 ED
+  accounts and let ED read closed ballots again).
 - **Rollback goes forward** (since voting-21): revert the merge on a branch, run
   `set_version.py --snapshot` and `set_version.py voting-N+1`, keep any export the live
   release imports (a harmless stub is fine) until `test_versions` passes, merge by PR,
   then reload open consoles and projectors. The version never goes down: a bare
   `git revert` fails CI, and open pages would not be told. An emergency revert pushed
   straight to `main` still publishes; follow it at once with the forward version.
+  `git revert -m 1` goes through cleanly only for the newest release: every release
+  rewrites every `?v=` line and the version files. For an older one, on a branch:
+  `git revert -m 1 --no-commit <merge>`, take either side of any `?v=` line or version
+  file (`set_version.py` rewrites them all), resolve real code by hand, then
+  `set_version.py --snapshot` and `set_version.py voting-<one above live>`, and a PR.
+  `test_versions` refuses a number below any already in history. Never undo by shrinking
+  the ED account list (see the ED password below).
 - **Firebase SDK version** lives in `js/db.js` (three imports) and `tests/base.py`, one
   x.y.z everywhere (`test_versions` checks); the browser harness, the rules loader and the
   stress-test loader refuse any other version, and CI asks gstatic that it exists.
@@ -166,7 +184,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   (identical copy in the hiring tool; keep the two the same).
 - `firestore.rules` (locked-down, auth-gated). To roll back a bad publish, republish the
   previous version from Firebase console > Firestore > Rules (history), or `git revert`
-  and deploy again. Never open the database to everyone.
+  and deploy again. Never open the database to everyone. Never go below the rules the
+  live page needs (its `RULES_NEEDED`): the console then says "needs a database update" on
+  load. The last published rules are the newest `rules-voting-<release>-<date>` tag.
 - `tests/` → headless behaviour tests (dev-only, never shipped). See its README.
 - `CHANGES.md` → what changed and why, newest first.
 
@@ -185,11 +205,18 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   or repairs the thirty-nine. Never delete one. Adding more: the accounts must exist (the
   script) before a page that lists them goes live; a missing account reads as a wrong
   password. The rules may go first (a uid nobody can sign in as is harmless).
+  **The account lists only grow** (`config.js`, the rules, `role-accounts.json`,
+  `passwords/config.js`): a device signed in on a dropped account is asked for the ED
+  password again, and a dropped account keeps the old password after the next password
+  change while the rules may still let it in. To undo a release, undo its behaviour
+  (revert or fix forward the code), never the lists; repair one misbehaving account with
+  `add-ed-accounts.py --apply`. `tests/test_accounts.py` refuses a list shorter than any
+  earlier one.
   Never put back rules older than a release that added accounts (voting-17, voting-20)
   while its page is live: roll the page back first. Since voting-21 a page whose ED sign-in
   the database refuses moves the device to ed@ (`leaveRefusedAccount`, listed by every
   rules version) before asking again, and from the second refusal in a tab says the
-  database is being updated (`mv_ed_refused`, cleared by the first board from the server).
+  database needs an update (`mv_ed_refused`, cleared by the first board from the server).
 - **Voter messages for refused or silent writes (voting-21).** A refused vote or "Check my
   recorded vote" reads the motion once (`pollStatusNow`) and, if it closed, says so instead
   of "tell leadership". `isLimit` (code resource-exhausted, the free daily limit) is
@@ -324,11 +351,18 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **The console waits for its data (the load gate).** Nothing that saves a result, and no
   Open or Close, runs until roster, settings and motions have each arrived from the
   server. Every wait has a plain message for refused, offline and timeout (no bare
-  "Loading"). A page newer than the published rules says it "needs a database update".
+  "Loading"). A page newer than the published rules says it "needs a database update"
+  (`DB_UPDATE_MSG`): on load, and after any refusal, `rulesNeedUpdate()` reads the change
+  log and gets `rulesVersion/<RULES_NEEDED>` (`js/config.js`); the rules answer that only
+  for numbers up to their own, so rules not yet published or rolled back show the banner
+  even when the Admin account can still read everything.
 - **Rules first, then the page.** Each upgrade step's rules are published before its page
   is merged, and are written so the previous page still works with them. One exception,
   voting-14 (closed ballots Admin only): a rule that takes a read away goes the other way,
   page first, because an older projector page treated the refusal as a sign-out.
+  A release whose page needs a rules change raises the number in the rules'
+  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 21 since voting-21),
+  the rules first.
 - **All asset paths are relative**: never hardcode `/mgh-ed-motion-voting/`, so
   the app keeps working wherever it's served.
 - **Firestore rules are the source of truth for access.** If you change data

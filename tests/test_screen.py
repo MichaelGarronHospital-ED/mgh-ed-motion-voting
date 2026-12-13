@@ -208,7 +208,7 @@ class Screen(Base):
         pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
         pg.fill("#edpw", "test-ed-password")
         pg.click("#edgo")
-        pg.wait_for_selector("text=The voting database is being updated. Tell the chair, then enter the ED password again.")
+        pg.wait_for_selector("text=The voting database needs an update. Tell the chair, then enter the ED password again.")
         self.assertNotEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
 
     def test_ed_screen_waits_for_the_saved_result_without_reading_ballots(self):

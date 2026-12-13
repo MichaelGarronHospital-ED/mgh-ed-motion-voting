@@ -41,6 +41,10 @@ export const ED_EMAIL_NEW = "ed@mgh-ed-voting.invalid";
 // chosen when they were made (add-ed-accounts.py), so they are known here and in
 // firestore.rules ahead of time; keep both lists identical (a test checks), and keep
 // every account's password the ED password (the passwords page changes all forty).
+// The list only grows: never remove an account, not even to undo a release. A
+// device signed in on a removed account would be asked for the ED password again,
+// and the password tools would stop changing its password while the published
+// rules may still let it in (tests/test_accounts.py refuses a shorter list).
 export const ED_ACCOUNTS = [
   { uid: ED_UID, email: ED_EMAIL_NEW },
   { uid: "ed-pool-1", email: "ed-1@mgh-ed-voting.invalid" },
@@ -84,6 +88,12 @@ export const ED_ACCOUNTS = [
   { uid: "ed-pool-39", email: "ed-39@mgh-ed-voting.invalid" },
 ];
 export const ED_UIDS = ED_ACCOUNTS.map((a) => a.uid);
+
+// The rules this page needs: firestore.rules answers rulesVersion/N for N up to
+// its own number, and the console asks for this one on load (db.js
+// rulesNeedUpdate), so rules older than the page show "needs a database update".
+// A release whose page needs a rules change raises both, the rules first.
+export const RULES_NEEDED = 21;
 
 // ---- 3. Branding ----------------------------------------------------------
 export const ORG_NAME = "MGH ED - Motion Voting";
