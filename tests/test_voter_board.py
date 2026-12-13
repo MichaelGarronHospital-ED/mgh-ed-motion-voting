@@ -552,6 +552,28 @@ class TestOwnBallot(Base):
         self.assertIn("This phone sent no vote on this motion.", pg.inner_text("#r-c2"))
         self.assertNotIn("This phone sent no vote", pg.inner_text("#r-c1"))
 
+    def test_shared_phone_result_card_says_the_vote_went_under_another_name(self):
+        """Fix round 6: the first person votes, taps Switch voter, and the next
+        person picks their name. Their result card never says this phone sent
+        no vote: it sent one, under another name (which it does not show)."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        a, b = h.GROUP1[1], h.GROUP1[2]
+        h.pick_voter(pg, a)
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+        pg.on("dialog", lambda d: d.accept())
+        pg.click("#switch-voter")
+        h.pick_voter(pg, b)
+        h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})
+        build_board(pg)
+        pg.wait_for_selector("#r-p1 .no-vote")
+        card = pg.inner_text("#r-p1")
+        self.assertIn("This phone sent no vote under your name on this motion. It sent one under another name.", card)
+        self.assertNotIn("This phone sent no vote on this motion.", card)
+        self.assertNotIn(a, card)
+
     def test_resume_rechecks_the_board(self):
         pg = self.voter()
         seed_open(pg, ballots=[])
@@ -584,6 +606,46 @@ class TestOwnBallot(Base):
         set_visible(pg, True)
         pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.", timeout=9000)
         self.assertEqual(pg.locator('button[data-c="favour"]').count(), 1)    # never blocks a vote
+
+    def test_slow_board_check_clears_when_its_answer_comes_late(self):
+        """Fix round 6: the board read on coming back took more than 8 s (a slow
+        reconnect). The board has not changed, so its listener says nothing:
+        the late answer clears "No connection" (it never turns into "finish on
+        paper" a minute later)."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("text=Voting open")
+        pg.evaluate("window.__store.mute('config/live')")
+        pg.evaluate("window.__store.stall('config/live')")
+        set_visible(pg, True)
+        pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.", timeout=12000)
+        pg.evaluate("window.__store.release('config/live')")
+        pg.evaluate("window.__store.unmute('config/live')")
+        pg.wait_for_selector("text=No connection", state="detached", timeout=3000)
+        self.assertIn("Voting open", pg.inner_text("#app"))
+
+    def test_a_confirmed_vote_clears_no_connection(self):
+        """The board read on coming back failed, then the connection came back
+        with the board unchanged (no listener news). A vote the server confirms
+        reads the board again, and "No connection" goes."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("text=Voting open")
+        pg.evaluate("window.__store.mute('config/live')")
+        pg.evaluate("window.__store.fail('config/live', 'unavailable', 'r')")
+        set_visible(pg, True)
+        pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.", timeout=9000)
+        pg.evaluate("window.__store.unfail('config/live')")
+        pg.evaluate("window.__store.unmute('config/live')")
+        pg.wait_for_timeout(500)
+        self.assertIn("No connection", pg.inner_text("#app"))    # nothing new from the listener
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+        pg.wait_for_selector("text=No connection", state="detached", timeout=3000)
 
     def test_checkin_refused_after_meeting_ended_says_closed(self):
         pg = self.voter()

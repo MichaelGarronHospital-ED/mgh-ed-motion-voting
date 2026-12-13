@@ -1047,6 +1047,92 @@ class TestAgenda(Console):
         pg.wait_for_function("() => window.__store.get('polls/d3').order === 1")
         self.assertEqual(h.get(pg, "polls/c1")["order"], 0)
 
+    def test_trash_never_changes_a_voted_motions_number(self):
+        """Fix round 6: item 1 was skipped and item 2 voted as Motion 2. Moving
+        item 1 to the Trash would make the voted one Motion 1 in the records and
+        on phones: refused, saying why, with nothing written. So is trashing a
+        voted motion with another voted after it. A draft after them goes."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "Skipped", order=0)
+            seed_closed_saved(pg, "c2", NOW - 40000, meetingId="m1", ballots=3, order=1, text="Voted two")
+            seed_closed_saved(pg, "c3", NOW - 30000, meetingId="m1", ballots=3, order=2, text="Voted three")
+            seed_motion(pg, "d4", "Draft four", order=3)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return true; }; }")
+        h.motion_act(pg, "del", "d1")
+        pg.wait_for_selector("text=Not moved to Trash: Motion 2 comes after it on this agenda and was already voted.")
+        h.motion_act(pg, "del", "c2")
+        pg.wait_for_selector("text=Not moved to Trash: Motion 3 comes after it on this agenda and was already voted.")
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.evaluate("window.__asked"), [])          # refused before asking
+        self.assertEqual([h.get(pg, f"polls/{i}")["deleted"] for i in ("d1", "c2")], [False, False])
+        self.assertEqual(self.logs(pg, "trash"), [])
+        self.assertEqual(self.agenda_numbers(pg), ["1", "2", "3", "4"])
+        h.motion_act(pg, "del", "d4")
+        pg.wait_for_function("() => window.__store.get('polls/d4').deleted === true")
+
+    def test_trash_refuses_when_its_amendments_would_renumber_a_voted_motion(self):
+        """Moving a motion and its draft amendment to the Trash would move the
+        voted motion after them up a number: refused after the question about
+        the amendments. Trashing the motion alone keeps the amendment in its
+        place (it becomes motion 1), so that goes."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "Skipped", order=0)
+            seed_motion(pg, "d1a", "Its amendment", order=0, amends="d1")
+            seed_closed_saved(pg, "c2", NOW - 40000, meetingId="m1", ballots=3, order=1, text="Voted two")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.evaluate("window.confirm = () => true")
+        h.motion_act(pg, "del", "d1")
+        pg.wait_for_selector("text=Not moved to Trash: Motion 2 comes after it on this agenda and was already voted.")
+        self.assertEqual([h.get(pg, f"polls/{i}")["deleted"] for i in ("d1", "d1a")], [False, False])
+        pg.evaluate("() => { window.__n = 0; window.confirm = () => (++window.__n === 1); }")   # yes to Trash, no to its amendment
+        h.motion_act(pg, "del", "d1")
+        pg.wait_for_function("() => window.__store.get('polls/d1').deleted === true")
+        self.assertFalse(h.get(pg, "polls/d1a")["deleted"])
+
+    def test_restore_never_changes_a_voted_motions_number(self):
+        """A draft trashed before the motion after it was voted as Motion 1:
+        restoring it would make that Motion 2. Refused, saying why. A trashed
+        draft that comes last restores."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "t1", "Withdrawn", order=0, deleted=True)
+            seed_closed_saved(pg, "c2", NOW - 40000, meetingId="m1", ballots=3, order=1, text="Voted one")
+            seed_motion(pg, "t3", "Trashed last", order=2, deleted=True)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.click("#trash-header")
+        pg.click('#motion-list button[data-act="restore"][data-id="t1"]')
+        pg.wait_for_selector("text=Not restored: Motion 1 comes after it on this agenda and was already voted.")
+        pg.wait_for_timeout(300)
+        self.assertTrue(h.get(pg, "polls/t1")["deleted"])
+        self.assertEqual(self.logs(pg, "restore"), [])
+        pg.click('#motion-list button[data-act="restore"][data-id="t3"]')
+        pg.wait_for_function("() => window.__store.get('polls/t3').deleted === false")
+        self.assertEqual(self.agenda_numbers(pg), ["1", "2"])
+
+    def test_agenda_numbers_count_archived_motions_as_phones_and_records_do(self):
+        """An archived draft early on the agenda keeps its number: phones, the
+        projector, the saved number and the records count it, so the console's
+        agenda does too, and the chair reads the number the room sees."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "a1", "Tabled", order=0, archived=True)
+            seed_motion(pg, "b2", "Next item", order=1)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        self.assertEqual(self.agenda_numbers(pg), ["2"])
+        self.assertEqual(pg.get_attribute('#motion-list button[data-act="down"][data-id="b2"]', "aria-label"), "Move motion 2 down")
+        nums = pg.evaluate("""async () => { const c = await import('./js/count.js?v=' + window.__V);
+            const st = window.__store.dump();
+            const polls = Object.entries(st).filter(([k]) => /^polls\\/[^/]+$/.test(k)).map(([k, v]) => ({ id: k.split('/')[1], ...v }));
+            return c.agendaNumbers(polls); }""")
+        self.assertEqual(nums["b2"], "2")
+
     def test_move_keeps_keyboard_focus(self):
         def seed(pg):
             seed_meeting(pg)

@@ -281,7 +281,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   it, or another phone also voted under the name. Snapshots from the cache or during its
   own vote are ignored; a refusal only stops the watch (never a sign-out). Coming back to
   the page (visible again, back online) reads `config/live` once (`getLiveOnce`, at most
-  every 5 s, 8 s timeout); used only if the listener said nothing meanwhile.
+  every 5 s, 8 s timeout); used only if the listener said nothing meanwhile. An answer
+  that comes after the 8 s still clears "No connection", and so does a vote the server
+  confirms (it reads `config/live` again): after a reconnect the listener says nothing
+  while the board is unchanged (fix round 6).
   Both documents are built from the motions alone (`board.js`), patched
   by field path inside every action that changes them (`boardPatch`), and written whole
   only by `healBoard` (on console load, "Save result now", and "Fix it"; never while
@@ -341,7 +344,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   reorderRenumbers`, fix round 5): no voted motion moves, no draft moves past one, and no
   draft holding a voted amendment moves. A re-vote or run-off copy goes right after the
   original unless a motion voted after it would change number, then last (`revoteOrder`);
-  into another meeting, last (`agendaEnd`). **"Still open from an earlier
+  into another meeting, last (`agendaEnd`). Trash and Restore refuse the same way
+  (`admin-motions.js`, fix round 6): either would move a voted motion after it a number;
+  Archive keeps the place. The console's agenda numbers count archived motions, as phones,
+  the projector, the saved `number` and the records do. **"Still open from an earlier
   day"** goes by when the meeting started, never by its date (`admin-state.js
   leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated
   yesterday but started today, or one running past midnight, is the live meeting. Opening
@@ -385,6 +391,8 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   meeting) AND per name (`bySlug` in `ed_receipts` and `ed_checkin`; the top level stays the
   newest, in the old shape, for a tab of the previous release; read through `receiptFor` and
   `checkInOf`), so on a shared phone the next person's vote never hides the first one's.
+  A result card with no receipt under the name on screen says "This phone sent no vote
+  under your name" when another name on the phone voted (never which name).
   "Not you?" after a check-in asks first: the check-in stays, tell the chair. There are no
   proxy votes. Say these limits plainly; HONEST LIMITS in `firestore.rules` lists them.
 - **The projector never shows the for and against split** unless the Admin console ticks "Show

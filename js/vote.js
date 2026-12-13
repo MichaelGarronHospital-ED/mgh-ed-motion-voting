@@ -204,24 +204,36 @@ function boardChanged(prevOpen) {
 // button, back online; at most every 5 s) the board is read once from the
 // server. The answer is used only if the listener said nothing meanwhile (its
 // news is newer). No answer within 8 s: "No connection". Nothing waits on it,
-// so it never blocks a vote.
-let liveSeq = 0, lastRecheck = 0;
+// so it never blocks a vote. A late answer still counts (fix round 6): after a
+// reconnect the listener says nothing when the board has not changed, so that
+// answer, or the next vote the server confirms (a fresh read), is what clears
+// "No connection".
+let liveSeq = 0, lastRecheck = 0, recheckGen = 0;
 async function recheckBoard(force) {
   if (!started || !member) return false;
   if (!force && Date.now() - lastRecheck < 5000) return false;
   lastRecheck = Date.now();
-  const seq = liveSeq;
-  try {
-    const data = await withTimeout(getLiveOnce(), 8000);
-    if (seq !== liveSeq) return true;
+  const seq = liveSeq, gen = ++recheckGen;
+  const use = (data) => {
     boardSlow = false; boardFromCache = false;
     const prevOpen = openMotion();
     board = data;
     boardChanged(prevOpen);
+  };
+  const read = getLiveOnce();
+  try {
+    const data = await withTimeout(read, 8000);
+    if (seq !== liveSeq) return true;
+    use(data);
     return true;
   } catch (e) {
     console.warn("board check", e && e.code);
-    if (seq === liveSeq && classify(e) !== "refused") { boardSlow = true; render(); }
+    if (seq === liveSeq && classify(e) !== "refused") {
+      boardSlow = true; render();
+      if (e && e.code === "timeout") {
+        read.then((data) => { if (seq === liveSeq && gen === recheckGen && boardSlow) use(data); }, () => {});
+      }
+    }
     return false;
   }
 }
@@ -1066,7 +1078,11 @@ function resultCard(id, e, opts = {}) {
     extra.push(`<p class="notice attempt-note">${icon("alert", 18)}<span>${escapeHtml(tried)}</span></p>`);
   } else if (opts.onBoard && me) {
     // A vote missed behind another app: say so plainly on this meeting's results.
-    extra.push(`<p class="ed-hint no-vote">This phone sent no vote on this motion.</p>`);
+    // On a shared phone (or a name re-spelled since), another name's vote from
+    // this phone is not "no vote": say it went under another name (fix round 6).
+    const other = Object.keys(bySlugOf(receipts()[id])).some((k) => k !== me.slug);
+    extra.push(`<p class="ed-hint no-vote">${other ? "This phone sent no vote under your name on this motion. It sent one under another name."
+      : "This phone sent no vote on this motion."}</p>`);
   }
   if (e.reopenCount && e.priorOutcome) extra.push(`<p class="ed-hint">Re-opened ${e.reopenCount === 1 ? "once" : e.reopenCount + " times"}. Earlier count: ${escapeHtml(outcomeWords(e.priorOutcome, "voter"))} (${fmt(e.priorOutcome.weight.favour)} to ${fmt(e.priorOutcome.weight.against)} points).</p>`);
   return `<div class="card stack" id="r-${escapeHtml(id)}">${top}${body}${note}${extra.join("")}</div>`;
@@ -1274,6 +1290,9 @@ async function send(tap) {
     const done = () => { sending--; };
     sent.then(done, done);
     recorded(tap, await withTimeout(sent, 15000));
+    // The server answered: if the screen still says "No connection", read the
+    // board again (its listener may say nothing until the board changes).
+    if (boardSlow) recheckBoard(true);
   } catch (e) {
     if (sent && e && e.code === "timeout") await notHeard(tap, sent);
     else await notRecorded(tap, e);

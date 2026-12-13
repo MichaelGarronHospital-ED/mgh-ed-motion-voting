@@ -5,7 +5,7 @@
 // Trash. Each row shows only the actions needed now; the rest are under More.
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
-  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, renumbers, groupIds,
+  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, renumbers, groupIds, reorderRenumbers,
 } from "./db.js?v=voting-20";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
 import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-20";
@@ -103,6 +103,11 @@ export function numbers() {
   return out;
 }
 R.numbers = numbers;
+// "Motion 2" or "Amendment 2a" for a message, from its agenda number.
+function votedName(p, nums) {
+  const r = nums[p.id];
+  return r ? `${p.amends ? "Amendment" : "Motion"} ${r.number}` : "A motion";
+}
 
 // The Add form is open by default only while the meeting on screen has no motions.
 function syncAddForm(empty) {
@@ -122,6 +127,13 @@ let lastEmpty = true;
 let lastSelId;                 // the meeting the Add form's open state belongs to
 // The actions a row's More menu offers, to tell whether it changed in a redraw.
 const itemsOf = (d) => [...d.querySelectorAll(".menu-item")].map((b) => b.dataset.act).join(",");
+
+// A meeting's agenda rows, numbered as phones, the projector and the records
+// number them (every motion not in the Trash, archived ones included), then
+// the archived ones left out: they are listed under Archived.
+function meetingRows(polls, meetingId) {
+  return agendaOrder(polls.filter((p) => p.meetingId === meetingId)).filter((r) => !r.poll.archived);
+}
 
 export function renderMotions() {
   const el = $("motion-list");
@@ -145,13 +157,13 @@ export function renderMotions() {
   const nums = numbers();
   let html = "";
   if (sel) {
-    const rows = agendaOrder(active.filter((p) => p.meetingId === sel.id));
+    const rows = meetingRows(polls, sel.id);
     html += collapsibleCard("agenda", "", `Agenda<span class="group-sub">${escapeHtml(meetingLabel(sel))}</span>`, rows.length, expanded.agenda, "",
       rows.length ? rows.map((r) => motionRow(r.poll, r)).join("")
         : (sel.id === lastSelId && addOpen === false ? `<p class="ed-hint">No motions yet.</p>` : ""));
   }
   meetings.filter((m) => !sel || m.id !== sel.id).sort((a, b) => (b.date || "").localeCompare(a.date || "")).forEach((m) => {
-    const rows = agendaOrder(active.filter((p) => p.meetingId === m.id));
+    const rows = meetingRows(polls, m.id);
     if (!rows.length) return;
     const key = "m-" + m.id;
     html += collapsibleCard(key, "folder", escapeHtml(meetingLabel(m)), rows.length, !!expanded[key], "", rows.map((r) => motionRow(r.poll, r)).join(""));
@@ -423,12 +435,27 @@ export async function motionAction(act, id) {
     if (await guard(updatePoll(id, patch), "Motion updated.", "Not allowed: voting has started, so the wording is locked.")) { editingId = null; renderMotions(); }
   } else if (act === "del") {
     const kids = polls.filter((p) => !p.deleted && p.amends === id);
+    // A voted motion after it keeps the number the room voted it under (fix
+    // round 6): the Trash takes a motion off the agenda, so every number after
+    // it would move up. Checked at each step (the motion, then each amendment).
+    const voted = (ids) => ids.map((_, i) => renumbers(polls, ids.slice(0, i + 1))[0]).find(Boolean);
+    const all = [id, ...kids.map((k) => k.id)];
+    const refuse = (hit) => toast(`Not moved to Trash: ${votedName(hit, nums)} comes after it on this agenda and was already voted. Archive it instead: it is hidden from voters and keeps its place, so no number changes.`);
+    const hitAlone = voted([id]);
+    if (hitAlone && (!kids.length || voted(all))) { refuse(hitAlone); return; }
     if (!confirm("Move this motion to Trash? It's hidden from voters but you can restore it from the Trash section below.")) return;
     const withKids = kids.length && confirm(`Also move its ${kids.length} amendment${kids.length === 1 ? "" : "s"} to Trash?`);
+    const hit = voted(withKids ? all : [id]);
+    if (hit) { refuse(hit); return; }
     if (await guard(trashPoll(id), "Moved to Trash.") && withKids) {
       for (const k of kids) await guard(trashPoll(k.id), "Moved to Trash.");
     }
   } else if (act === "restore") {
+    // Back in its old place: refused if a voted motion after it would change number.
+    const p = polls.find((x) => x.id === id);
+    const here = p && p.meetingId ? polls.filter((x) => x.meetingId === p.meetingId) : [];
+    const hit = here.length ? reorderRenumbers(here, { [id]: { deleted: false } })[0] : null;
+    if (hit) { toast(`Not restored: ${votedName(hit, nums)} comes after it on this agenda and was already voted. Restoring this one would change that number in the meeting's records.`); return; }
     await guard(restorePoll(id), "Motion restored.");
   } else if (act === "purge") {
     const poll = polls.find((p) => p.id === id);
