@@ -332,7 +332,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   (ended, planned for another day, or still open from an earlier day); a new motion after
   an ended earlier meeting goes into today's meeting (made for it). A main motion can be
   moved to another meeting (More menu) unless it or one of its amendments is open
-  (`moveToMeeting` refuses too: a result belongs to the meeting it is voted in). **"Still open from an earlier
+  (`moveToMeeting` refuses too: a result belongs to the meeting it is voted in), and
+  unless a voted motion after it on the agenda would change number (`count.js
+  renumbers`: records and earlier results number from the agenda, so a voted motion keeps
+  the number the room voted under). **"Still open from an earlier
   day"** goes by when the meeting started, never by its date (`admin-state.js
   leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated
   yesterday but started today, or one running past midnight, is the live meeting. Opening
@@ -340,8 +343,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   (`moveToMeeting(..., { draftsOnly: true })`, `count.js draftsToMove`); a motion already
   voted stays with that day's records, and so does a draft with a voted amendment below
   it: a voted amendment cut off from its motion would be numbered as a motion of its own,
-  renumbering that day's saved results. Such a motion opens in the earlier meeting, asked
-  first.
+  renumbering that day's saved results. A draft placed before a voted motion (or voted
+  amendment) on that day's agenda stays too, so nothing voted moves up a number. Such a
+  motion opens in the earlier meeting, asked first. An amendment that moves on without its
+  motion names that motion's meeting for voters ("Amendment to motion 1 of the meeting on
+  December 12, 2026", `board.js amendsNumber`, also the records' "Amendment of"). Ending a
+  meeting left open says first when a vote in it is open (`STALE_ASK`): ending closes that
+  vote and saves its result.
 - **Questions and elections** (`kind: "choice"`, `style` question or election, `options`
   [{id, label}], `optionIds`, `seats`, `threshold` plurality or majority). A ballot has
   `choice` "pick" (with `picks`, in option order) or "abstain" (empty picks); a motion
