@@ -287,6 +287,16 @@ export function gateIsOpen() { return gate.need.size > 0 && [...gate.need].every
 export function gateMissing() { return [...gate.need].filter((n) => !gate.ready.has(n)); }
 export function whenReady() { return gateIsOpen() ? Promise.resolve() : new Promise((r) => gate.waiters.push(r)); }
 function gated(name, snap) { if (snap && snap.metadata && !snap.metadata.fromCache) markReady(name); }
+// Every console change waits for the gate too (voting-22): before the motions
+// and meetings have arrived, a change would rebuild the voters' board and past
+// results from empty lists, or delete a meeting without its motions. Only a
+// page that declared a gate (the console) is held; the voter page, the
+// projector and the rules tests never declare one.
+export function assertLoaded() {
+  if (gate.need.size > 0 && !gateIsOpen()) {
+    throw Object.assign(new Error("the console is still loading"), { code: "failed-precondition", why: "loading" });
+  }
+}
 
 // ---- live subscriptions ----------------------------------------------------
 // opts: { gate: "name" (counts toward the load gate), onError(e) }.
@@ -340,11 +350,17 @@ export function onSettings(cb, opts = {}) {
 // Nothing is ever deleted: a removed physician keeps their category, so
 // restoring them puts them back exactly as they were.
 let overrideGroups = {}, addedPeople = {}, removedSlugs = {}, writeinsSeen = {};
+// Has the list arrived (voting-22)? True from the first snapshot that came from
+// the server, or one where the document exists. Until then currentRoster() is
+// roster.js alone, so an open motion's count would use the wrong categories.
+let rosterSeen = false;
+export function rosterKnown() { return rosterSeen; }
 // opts: { gate, onError, meta }. meta (voting-21, the voter page): also hear the
 // moment the list comes from the server when its content did not change.
 export function onRosterOverrides(cb, opts = {}) {
   return onSnapshot(rosterRef(), { includeMetadataChanges: !!opts.gate || !!opts.meta }, (snap) => {
     if (opts.gate) gated(opts.gate, snap);
+    if (snap.exists() || !(snap.metadata && snap.metadata.fromCache)) rosterSeen = true;
     const d = (snap.exists() && snap.data()) || {};
     overrideGroups = d.groups || {};
     addedPeople = d.added || {};
@@ -419,6 +435,7 @@ async function meetingWrite(id, patch, logText, extraPolls) {
   });
 }
 export async function createMeeting(title, date) {
+  assertLoaded();
   const ref = doc(meetingsCol());
   const b = writeBatch(db);
   b.set(ref, { title: String(title || "ED department meeting").trim().slice(0, 200), date, status: "planned",
@@ -459,6 +476,7 @@ export async function setMeetingDeleted(id, deleted) {
 // finishes a delete that stopped halfway. Change-log entries stay until the
 // retention period ends.
 export async function purgeMeeting(id) {
+  assertLoaded();      // the meeting's motions must be known, or they would stay behind
   const m = knownMeetings.find((x) => x.id === id) || {};
   refuseIfOpen(id);
   for (const p of knownPolls.filter((x) => x.meetingId === id)) {
@@ -566,6 +584,7 @@ export async function movePoll(pollId, dir) {
 // rows: [{ text, parent }] where parent is the index (in rows) of the motion
 // it amends, or null.
 export async function addPolls(rows, meetingId) {
+  assertLoaded();
   const b = writeBatch(db);
   const refs = rows.map(() => doc(pollsCol()));
   let top = agendaEnd(knownPolls, meetingId, null);
@@ -633,6 +652,7 @@ function patchBoard(target, cur, next, timeFor) {
 // Is the board missing (so a field-path patch would fail with not-found)?
 // Then build it first, and run the action once more.
 async function withBoard(fn) {
+  assertLoaded();
   try { return await fn(); }
   catch (e) {
     if (String(e && e.code).replace(/^firestore\//, "") !== "not-found" || e.notBoard) throw e;
@@ -647,6 +667,7 @@ let lastHeal = 0;
 // at most once every 30 seconds (unless forced: the board is missing).
 // Returns "wrote", "same", "pending" or "wait".
 export async function healBoard(opts = {}) {
+  assertLoaded();
   if (opts.pending) return "pending";
   if (!opts.force && Date.now() - lastHeal < 30000) return "wait";
   lastHeal = Date.now();
@@ -663,6 +684,7 @@ export async function healBoard(opts = {}) {
 // Write past results if they differ from what is stored. Called only once the
 // motions snapshot has no pending writes, so every copied time is real.
 export async function writeHistory(board) {
+  assertLoaded();
   const h = buildHistory(knownPolls, knownMeetings, board || buildBoard(knownPolls, knownMeetings));
   if (history && sameBoard(h, history)) return false;
   await setDoc(historyRef(), { ...h, changedAt: serverTimestamp() });
@@ -1016,6 +1038,7 @@ function resultSummary(r) {
 // ---- admin actions ---------------------------------------------------------
 // choice (questions and elections): { kind: "choice", style, options: [{id, label}], seats }.
 export async function addPoll(text, threshold, meetingId, amends, choice) {
+  assertLoaded();     // its place on the agenda comes from the motions
   // A main motion goes after every main motion of the meeting, an amendment
   // that came on without its motion included (fix round 4).
   const siblings = knownPolls.filter((p) => (meetingId ? p.meetingId === meetingId : !p.meetingId) && (p.amends || null) === (amends || null));

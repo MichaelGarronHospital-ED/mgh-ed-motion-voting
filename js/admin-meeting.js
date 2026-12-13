@@ -4,7 +4,7 @@
 // Trash. Also fills the "Records of this meeting" card on the Results tab.
 import {
   onScreen, setScreen, onAttendance, addAttendance, removeAttendance, rosterPerson, createMeeting, updateMeeting, startMeeting, endMeeting, setMeetingDeleted, purgeMeeting, currentMeetings,
-  resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp, sharedDevices, sharedDeviceWords,
+  resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp, sharedDevices, sharedDeviceWords, gateIsOpen,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
 import { slugify } from "./roster.js?v=voting-21";
@@ -110,16 +110,37 @@ export function wireMeeting() {
   }, 60000);
 }
 
+// Every change here waits for the console's data (voting-22): before the
+// motions have arrived, a meeting change would rebuild the voters' screen from
+// an empty list. Start and End wait the same way.
+const canChange = () => R.canOpenClose() && !flowBusy;
+function syncMeetingButtons() {
+  const off = !canChange();
+  ["#meeting-form button[type=submit]", "#meeting-trash-btn", "[data-m-restore]", "[data-m-purge]"].forEach((sel) =>
+    document.querySelectorAll(sel).forEach((b) => { b.disabled = off; }));
+  document.querySelectorAll("#meeting-new-form button[type=submit]").forEach((b) => { b.disabled = !S.ready; });
+}
+
 export function renderMeeting() {
   const el = $("meeting-card");
   const m = selectedMeeting();
   const ms = live().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  // Nothing has arrived yet: never the first-run screen ("Add your first
+  // meeting") before the server has said there are none (voting-22).
+  const loading = !ms.length && !gateIsOpen();
   // Before the first meeting or motion, adding the meeting is the only thing on this tab.
-  const firstRun = !ms.length && !S.polls.some((p) => !p.deleted);
+  const firstRun = loading || (!ms.length && !S.polls.some((p) => !p.deleted));
   $("share-card").classList.toggle("hide", firstRun);
   $("projector-card").classList.toggle("hide", firstRun);
+  renderMeetingTrash();
   // Keep typing in the details form when another device changes something.
-  if (el.contains(document.activeElement) && document.activeElement.matches("input, textarea")) return;
+  if (el.contains(document.activeElement) && document.activeElement.matches("input, textarea")) { syncMeetingButtons(); return; }
+  if (loading) {
+    // From the cache only: the database said it is offline, so say what it waits for.
+    el.innerHTML = `<h2>Meeting</h2><p class="ed-hint">${S.offline ? "Waiting for the connection: meetings and motions show once they arrive." : "Loading meetings and motions…"}</p>`;
+    $("attendance-card").classList.add("hide");
+    return;
+  }
   const names = resolvedRoster().map((p) => `<option value="${escapeHtml(p.name)}"></option>`).join("");
   // The picker only when there is a choice; one meeting is just named.
   const picker = ms.length > 1 ? `<label class="sr" for="meeting-pick">Meeting</label>
@@ -131,7 +152,7 @@ export function renderMeeting() {
         <input class="ed-field" id="meeting-new-title" type="text" maxlength="200" value="ED department meeting" /></label>
       <label class="ed-label" for="meeting-new-date">Date
         <input class="ed-field narrow-date" id="meeting-new-date" type="date" value="${todayLocal()}" /></label>
-      <div class="row"><button type="submit" class="ed-btn ed-btn-filled btn-sm">Add meeting</button>
+      <div class="row"><button type="submit" class="ed-btn ed-btn-filled btn-sm" ${S.ready ? "" : "disabled"}>Add meeting</button>
         ${ms.length ? `<button type="button" id="meeting-new-cancel" class="ed-btn ed-btn-plain btn-sm">Cancel</button>` : ""}</div>
     </form>` : "";
   const newBtn = newOpen || !ms.length ? "" : `<button type="button" id="meeting-new" class="ed-btn ed-btn-tinted btn-sm">${icon("plus", 18)}New meeting</button>`;
@@ -145,7 +166,7 @@ export function renderMeeting() {
     const stale = from ? `<p class="notice">${icon("alert", 20)}<span>Still open from ${escapeHtml(niceDate(from))}. End it before today's meeting.</span></p>` : "";
     // Collapsed once the meeting has a title (every saved meeting has one).
     const editOpen = editFor === m.id || !m.title;
-    const can = R.canOpenClose() && !flowBusy ? "" : "disabled";
+    const can = canChange() ? "" : "disabled";
     details = `<div class="meeting-status">
         <span class="ed-pill ${m.status === "open" ? "ed-pill-good" : m.status === "closed" ? "ed-pill-quiet" : "ed-pill-info"}">${m.status === "open" ? '<span class="dot"></span>' : ""}${STATUS[m.status] || m.status}</span>${when ? `<span class="ed-hint">${when}</span>` : ""}
         ${m.status !== "closed" ? infoButton("Start the meeting when it begins: voters then see its title, and this meeting's results. End it at the end: any open motion is closed and its result saved first.", "starting and ending") : ""}
@@ -161,8 +182,8 @@ export function renderMeeting() {
         <label class="ed-label" for="meeting-chair">Chair<input class="ed-field" id="meeting-chair" type="text" maxlength="200" list="roster-names" value="${escapeHtml(m.chair || "")}" /></label>
         <label class="ed-label" for="meeting-notes">Notes<textarea class="ed-field" id="meeting-notes" rows="2" maxlength="2000">${escapeHtml(m.notes || "")}</textarea></label>
         <label class="check"><input type="checkbox" id="meeting-checkin" ${m.checkIn !== false ? "checked" : ""} /> Ask phones to check in (in the room or remote)</label>
-        <div class="row"><button type="submit" class="ed-btn ed-btn-tinted btn-sm">Save details</button>
-          ${m.status !== "open" ? `<button type="button" id="meeting-trash-btn" class="ed-btn btn-quiet btn-sm">${icon("trash", 18)}Move meeting to Trash</button>` : ""}</div>
+        <div class="row"><button type="submit" class="ed-btn ed-btn-tinted btn-sm" ${can}>Save details</button>
+          ${m.status !== "open" ? `<button type="button" id="meeting-trash-btn" class="ed-btn btn-quiet btn-sm" ${can}>${icon("trash", 18)}Move meeting to Trash</button>` : ""}</div>
       </form>`;
   }
   el.innerHTML = `<div class="spread"><h2>Meeting</h2>${newBtn}</div>${picker}${newForm}${details}<datalist id="roster-names">${names}</datalist>`;
@@ -216,7 +237,6 @@ export function renderMeeting() {
       else R.actionFailed(err, "Not allowed: the database refused the change.");
     }
   });
-  renderMeetingTrash();
   renderAttendance();
 }
 
@@ -299,10 +319,11 @@ function renderMeetingTrash() {
   const el = $("meeting-trash");
   const gone = currentMeetings().filter((m) => m.deleted);
   if (!gone.length) { el.innerHTML = ""; return; }
+  const can = canChange() ? "" : "disabled";
   el.innerHTML = `<section class="card stack"><div class="card-head"><h2>Meetings in Trash</h2>${infoButton("Hidden from voters and from your lists. Restore one, or delete it permanently (its motions and ballots too; the change history keeps a record).", "the trash")}</div>
     <ul class="removed-list">${gone.map((m) => `<li><span>${escapeHtml(meetingLabel(m))}</span><span class="row">
-      <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-m-restore="${escapeHtml(m.id)}">Restore</button>
-      <button type="button" class="ed-btn ed-btn-danger btn-sm" data-m-purge="${escapeHtml(m.id)}">Delete meeting permanently</button></span></li>`).join("")}</ul></section>`;
+      <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-m-restore="${escapeHtml(m.id)}" ${can}>Restore</button>
+      <button type="button" class="ed-btn ed-btn-danger btn-sm" data-m-purge="${escapeHtml(m.id)}" ${can}>Delete meeting permanently</button></span></li>`).join("")}</ul></section>`;
   el.querySelectorAll("[data-m-restore]").forEach((b) => b.addEventListener("click", () =>
     setMeetingDeleted(b.dataset.mRestore, false).then(() => toast("Meeting restored."), (e) => R.actionFailed(e, "Not allowed: the database refused the change."))));
   el.querySelectorAll("[data-m-purge]").forEach((b) => b.addEventListener("click", async () => {
@@ -361,6 +382,9 @@ R.endFlow = endFlow;
 // meeting left open from an earlier day is ended first, if the chair says so.
 // Anything else asks, naming the meeting. Returns null when nothing should be added.
 export async function meetingForNewMotion() {
+  // Before the meetings and motions arrive, "no meeting" may only mean "not
+  // loaded yet": never make one then (voting-22). R.actionFailed says why.
+  if (!S.ready) throw Object.assign(new Error("the console is still loading"), { code: "failed-precondition", why: "loading" });
   const m = selectedMeeting();
   if (!m) return todaysMeeting();
   if (leftOpenFrom(m)) {

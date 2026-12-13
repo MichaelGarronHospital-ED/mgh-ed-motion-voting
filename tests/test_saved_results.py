@@ -363,6 +363,30 @@ class TestBallotsLoading(Base):
         pg.wait_for_function("() => document.querySelectorAll('#voters-table td.who').length === 3")
         self.assertNotIn("Loading", pg.inner_text("#voters-card"))
 
+    def test_no_count_before_the_roster(self):
+        """F40: ballots that arrive before the list of who votes would be
+        counted with the built-in categories (a wrong quorum and verdict for a
+        moment). Until the list has arrived the count says it is counting."""
+        pg = self.page
+        h.load_admin(pg, self.base)
+        h.seed_roster(pg, groups={h.slugify(n): "courtesy" for n in h.GROUP1[:12]})   # 12 people moved to No vote
+        seed_open(pg, ballots=h.GROUP1[12:24])
+        pg.evaluate("window.__store.stall('config/roster')")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        h.tab(pg, "results")
+        pg.wait_for_timeout(400)
+        body = pg.inner_text("#results-body")
+        self.assertIn("Counting votes", body)
+        self.assertNotIn("Quorum", body)
+        self.assertEqual(h.outcomes(body), [])
+        self.assertEqual(pg.locator("#voters-table td.who").count(), 0)
+        pg.evaluate("window.__store.release('config/roster')")
+        pg.wait_for_function("() => document.querySelector('#results-body').innerText.includes('Quorum')")
+        need = (h.ELIGIBLE - 12) // 2 + (h.ELIGIBLE - 12) % 2
+        self.assertIn(f"12 of {need}", pg.inner_text("#results-body"))
+        self.assertEqual(pg.locator("#voters-table td.who").count(), 12)
+
 
 class TestFailurePaths(Base):
     allowed_errors = ("permission-denied", "unavailable")
@@ -576,16 +600,18 @@ class TestFailurePaths(Base):
     def test_console_offline_at_load_says_no_connection_then_recovers(self):
         pg = self.page
         pg.clock.install()
+        # The browser itself reports being offline (voting-22: only then "No connection").
+        pg.add_init_script("Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => window.__online !== false });")
         h.load_admin(pg, self.base)
         h.seed_poll(pg, pid="pd", status="draft")
-        pg.evaluate("window.__store.offline(true)")
+        pg.evaluate("window.__store.offline(true); window.__online = false")
         h.unlock_admin(pg)
         pg.wait_for_selector("#console:not(.hide)")
         pg.clock.fast_forward(16000)
         pg.wait_for_selector("#banners .banner")
         self.assertIn("No connection to the voting database", pg.inner_text("#banners"))
         self.assertNotIn("Loading", pg.inner_text("#console"))
-        pg.evaluate("window.__store.offline(false)")
+        pg.evaluate("window.__store.offline(false); window.__online = true")
         pg.wait_for_function("() => !document.querySelector('#banners').innerText.includes('No connection')")
         h.tab(pg, "motions")
         pg.wait_for_function("() => !document.querySelector('#motion-list button[data-act=\"open\"]').disabled")
@@ -600,7 +626,9 @@ class TestFailurePaths(Base):
         pg.wait_for_selector("#console:not(.hide)")
         pg.clock.fast_forward(16000)
         pg.wait_for_selector("#banners .banner")
-        self.assertIn("No connection to the voting database", pg.inner_text("#banners"))
+        # The browser says it is online: slow, not gone (voting-22).
+        self.assertIn("Still loading from the voting database: the connection is slow.", pg.inner_text("#banners"))
+        self.assertNotIn("Loading", pg.inner_text("#console"))
         pg.clock.run_for(61000)
         pg.wait_for_function("() => document.querySelector('#banners').innerText.includes('the voting database is not answering')")
         self.assertIn("daily limit may be used up", pg.inner_text("#banners"))

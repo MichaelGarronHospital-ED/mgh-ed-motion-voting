@@ -139,6 +139,7 @@ function ruleHint(rule, r) {
     : "Passes when weighted In favour beats weighted Against; abstentions count only toward quorum.";
   return pass;
 }
+const rosterReady = () => !R.rosterKnown || R.rosterKnown();
 function paintResults(el, poll, votes, loaded) {
   // An empty tally scores as "No quorum: cannot pass". Shown before the
   // ballots arrive that is a wrong result on a shared screen, so hold off.
@@ -155,7 +156,9 @@ function paintResults(el, poll, votes, loaded) {
     return;
   }
   const saved = poll.status === "closed" && poll.result ? poll.result : null;
-  if (!saved && !loaded) {
+  // The same until the list of who votes has arrived (voting-22): the built-in
+  // list would count with the wrong categories.
+  if (!saved && (!loaded || !rosterReady())) {
     el.innerHTML = `${top}<p class="ed-hint">Counting votes…</p>`;
     if ($("hide-live")) $("hide-live").addEventListener("click", toggleHideLive);
     return;
@@ -382,7 +385,7 @@ export function renderVoters() {
     return;
   }
   if (d.poll.status === "draft" && !d.votes.length) { $("voters-card").classList.add("hide"); return; }
-  if (!d.loaded) {
+  if (!d.loaded || !rosterReady()) {
     $("voters-table").innerHTML = "";
     $("voters-note").textContent = "Loading ballots…";
     $("voters-note").classList.remove("hide");
@@ -502,7 +505,7 @@ function exportCsv() {
   if (!d) { toast("No motion selected."); return; }
   // Exporting before the ballots land would write a confident, empty, wrong
   // result to a file someone then circulates.
-  if (!d.loaded) { toast("Still loading ballots. Try again in a moment."); return; }
+  if (!d.loaded || !rosterReady()) { toast("Still loading ballots. Try again in a moment."); return; }
   const poll = d.poll, list = d.votes || [];
   const t = poll.status === "closed" && poll.result ? poll.result : resultOf(poll, list);
   const header = ["Name", "Category", "Weight", "Vote", "Submissions", "Flagged", "WriteIn", "Receipt"];

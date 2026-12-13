@@ -1007,6 +1007,119 @@ class TestMeetingByDate(Console):
         self.assertFalse([k for k in h.store(pg) if k.startswith("meetings/m2/attendance/")])
 
 
+# Every change in the console waits for its data (voting-22): before the
+# motions have arrived, a meeting action would rebuild the voters' screen from
+# an empty list, and a delete would miss the meeting's motions.
+DB_CALLS = """async () => {
+    const db = await import('./js/db.js?v=' + window.__V);
+    const calls = [() => db.setMeetingDeleted('mt', false), () => db.setMeetingDeleted('m0', true),
+      () => db.updateMeeting('m1', { title: 'Renamed' }), () => db.purgeMeeting('mt'),
+      () => db.healBoard({ force: true }), () => db.writeHistory(),
+      () => db.addPoll('A late motion', 'majority', 'm1'), () => db.addPolls([{ text: 'An item', parent: null }], 'm1'),
+      () => db.createMeeting('ED department meeting', '2026-12-13')];
+    const out = [];
+    for (const f of calls) { try { await f(); out.push('done'); } catch (e) { out.push(e.why || e.code || String(e)); } }
+    return out; }"""
+
+
+class TestLoadGate(Console):
+    def seed_scene(self, pg):
+        """Today's open meeting with two saved results and a vote under way, last
+        month's ended meeting, and a practice meeting in the Trash."""
+        seed_meeting(pg, "m1", "December department meeting", status="open", startedAt=h.ts(NOW - 3600000))
+        seed_closed_saved(pg, "c1", NOW - 1800000, order=0, meetingId="m1", ballots=3)
+        seed_closed_saved(pg, "c2", NOW - 900000, order=1, meetingId="m1")
+        seed_open(pg, "p1", text="Approve the holiday schedule", ballots=h.GROUP1[:4], order=2, meetingId="m1")
+        seed_meeting(pg, "m0", "November department meeting", date="2026-11-14", status="closed",
+                     endedAt=h.ts(NOW - 86400000 * 28))
+        seed_closed_saved(pg, "o1", NOW - 86400000 * 28, meetingId="m0")
+        seed_meeting(pg, "mt", "Practice meeting", status="closed", endedAt=h.ts(NOW - 7200000), deleted=True)
+        seed_closed_saved(pg, "t1", NOW - 7200000, meetingId="mt", ballots=2)
+        h.build_board(pg)
+
+    def test_meeting_actions_wait_for_the_motions(self):
+        pg = self.page
+        h.load_admin(pg, self.base)
+        self.seed_scene(pg)
+        live, hist = h.get(pg, "config/live"), h.get(pg, "config/history")
+        self.assertEqual(live["open"]["id"], "p1")
+        pg.evaluate("window.__store.stall('polls')")      # the motions are slow to arrive
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        pg.wait_for_selector('#meeting-trash [data-m-restore="mt"]')
+        pg.wait_for_timeout(300)
+        h.edit_meeting(pg)
+        for sel in ('[data-m-restore="mt"]', '[data-m-purge="mt"]', "#meeting-form button[type=submit]"):
+            self.assertTrue(pg.is_disabled(sel), sel)
+        pg.evaluate("document.activeElement.blur()")     # out of the details form, so the card redraws
+        pg.select_option("#meeting-pick", "m0")
+        h.edit_meeting(pg)
+        self.assertTrue(pg.is_disabled("#meeting-trash-btn"))
+        # A tap that gets through anyway (a page drawn a moment earlier) is refused, and said plainly.
+        pg.evaluate("window.confirm = () => true")
+        pg.evaluate("""() => { const b = document.querySelector('[data-m-restore="mt"]'); b.disabled = false; b.click(); }""")
+        pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('Still loading')")
+        self.assertEqual(pg.inner_text("#toast"), "Still loading the meetings and motions. Try again in a moment.")
+        # The page's own code refuses every change until the motions have arrived.
+        self.assertEqual(pg.evaluate(DB_CALLS), ["loading"] * 9)
+        pg.wait_for_timeout(200)
+        self.assertEqual(h.get(pg, "config/live"), live)
+        self.assertEqual(h.get(pg, "config/history"), hist)
+        self.assertTrue(h.get(pg, "meetings/mt")["deleted"])
+        self.assertFalse(h.get(pg, "meetings/m0")["deleted"])
+        self.assertEqual(h.get(pg, "meetings/m1")["title"], "December department meeting")
+        self.assertIsNotNone(h.get(pg, "polls/t1"))
+        self.assertEqual(h.writes(pg, "meetings/"), 0)
+        self.assertEqual(h.writes(pg, "polls/"), 0)
+        # Once they arrive, everything works again.
+        pg.evaluate("window.__store.release('polls')")
+        pg.wait_for_function("""() => !document.querySelector('[data-m-restore="mt"]').disabled""")
+        self.assertFalse(pg.is_disabled('[data-m-purge="mt"]'))
+        h.edit_meeting(pg)
+        self.assertFalse(pg.is_disabled("#meeting-trash-btn"))
+        self.assertFalse(pg.is_disabled("#meeting-form button[type=submit]"))
+
+    def test_slow_start_never_offers_first_run(self):
+        pg = self.page
+        pg.clock.install()
+        h.load_admin(pg, self.base)
+        seed_meeting(pg, "m1", "December department meeting")
+        seed_motion(pg, "d1", "Approve the minutes")
+        h.build_board(pg)
+        pg.evaluate("window.__store.stall('meetings'); window.__store.stall('polls')")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        # Whatever redraws the tabs meanwhile (the roster, settings, a cached copy).
+        pg.evaluate("async () => { const { R } = await import('./js/admin-state.js?v=' + window.__V); R.meeting(); R.motions(); }")
+        card = pg.inner_text("#meeting-card")
+        self.assertIn("Loading meetings and motions", card)
+        self.assertNotIn("Add your first meeting", card)
+        self.assertIsNone(pg.query_selector("#meeting-new-form"))
+        self.assertTrue(pg.is_hidden("#share-card"))
+        h.tab(pg, "motions")
+        self.assertTrue(pg.is_hidden("#add-motion-card"))
+        self.assertTrue(pg.is_disabled("#add-motion"))
+        # Forced anyway: nothing is made, and it says why.
+        pg.click("#add-motion-toggle")
+        pg.fill("#new-motion", "A late motion about parking.")
+        pg.evaluate("() => { const b = document.querySelector('#add-motion'); b.disabled = false; b.click(); }")
+        pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('Still loading')")
+        self.assertEqual(h.writes(pg, "meetings/"), 0)
+        self.assertEqual(h.writes(pg, "polls/"), 0)
+        # A slow link is not "No connection".
+        pg.clock.run_for(16000)
+        banner = pg.inner_text("#banners")
+        self.assertIn("Still loading from the voting database: the connection is slow.", banner)
+        self.assertNotIn("No connection", banner)
+        pg.evaluate("window.__store.release('meetings'); window.__store.release('polls')")
+        pg.wait_for_function("() => !document.querySelector('#add-motion').disabled")
+        h.tab(pg, "meeting")
+        self.assertIn("December department meeting", pg.inner_text("#meeting-card"))
+        self.assertNotIn("Loading meetings and motions", pg.inner_text("#meeting-card"))
+        self.assertEqual(pg.inner_text("#banners").strip(), "")
+        self.assertEqual([k for k in h.store(pg) if k.startswith("meetings/")], ["meetings/m1"])
+
+
 class TestHistoryPurge(Console):
     def test_delete_history_older_than_7_years_keeps_newer_entries(self):
         def seed(pg):

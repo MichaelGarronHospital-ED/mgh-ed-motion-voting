@@ -6,7 +6,7 @@
 import { ORG_NAME } from "./config.js?v=voting-21";
 import {
   onPolls, onVotesFor, onRosterOverrides, onSettings, watchAuth, leaderSignIn, leaderSignOut, isLeader,
-  gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
+  gateNeed, gateIsOpen, gateMissing, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
@@ -167,6 +167,9 @@ function connWatch(on) {
 watchRelease(() => setBanner("version", `A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button> If this keeps showing, wait 10 minutes and reload.`));
 $("banners").addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
 const NO_CONN = "No connection to the voting database. Open and Close will work again when it reconnects.";
+// Slow, not gone (voting-22): the browser says it is online, the data is still on its way.
+const SLOW_LOAD = "Still loading from the voting database: the connection is slow. Open and Close will work once everything has arrived.";
+const LOADING_MSG = "Still loading the meetings and motions. Try again in a moment.";
 const DB_UPDATE_CONSOLE = "This page needs a database update that has not been published yet. Open and Close are off until it is.";
 
 // Open and Close (and everything that saves a result) wait for the gate.
@@ -175,6 +178,9 @@ S.saving = new Set();       // motions whose result this laptop is saving now
 S.reopenFor = null;         // motion whose Re-open form is showing
 // From step 2 the voters' board must be known too (actions patch it).
 R.canOpenClose = () => S.ready && !S.dbUpdate && currentLive() !== undefined;
+// The list of who votes has arrived from the server (voting-22): until then an
+// unsaved count would use the built-in categories.
+R.rosterKnown = () => !gateMissing().includes("roster");
 
 // ----------------------------------------------------------------- boot
 let votesUnsub = null;
@@ -238,7 +244,7 @@ function boot() {
   onLive(() => checkBoard(), { meta: true, onError: onErr("live") });
   onHistoryDoc(() => checkBoard(), { onError: onErr("history") });
 
-  setTimeout(() => { if (!gateIsOpen()) setBanner("conn", NO_CONN); }, 15000);
+  setTimeout(() => { if (!gateIsOpen()) setBanner("conn", navigator.onLine === false ? NO_CONN : SLOW_LOAD); }, 15000);
   whenReady().then(afterGate);
 }
 
@@ -547,6 +553,8 @@ R.saveFlow = saveFlow;
 // A refused or failed action, in plain words.
 async function actionFailed(e, refusedText) {
   console.warn(e);
+  // Pressed before the console's data arrived (db.js assertLoaded, voting-22).
+  if (e && e.why === "loading") { toast(LOADING_MSG); return; }
   if (isLimit(e)) { toast(LIMIT_MSG); return; }
   // The database gave up under the room's votes (voting-21): not the Wi-Fi.
   if (isBusy(e)) { toast("Not saved: the database is busy with the room's votes. Try again in a few seconds."); return; }
