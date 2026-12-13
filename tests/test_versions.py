@@ -99,6 +99,30 @@ class TestVersionFiles(unittest.TestCase):
             self.assertGreater(num(here), num(site),
                                f"{here} is not higher than the live {site}: a rollback goes forward too")
 
+    def test_version_is_higher_than_every_earlier_release(self):
+        """No version in this branch's history is above this one. The check
+        above compares with origin/main only; this one also catches a rollback
+        made on main itself (git revert of an older release, taking the
+        reverted side of each ?v= line): a site that is a mix of two releases,
+        labelled with the older number, which open pages never reload for.
+        Equal is fine (a branch not yet numbered). Reads git history; skips in
+        a shallow clone (CI fetches the whole history)."""
+        try:
+            shallow = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--is-shallow-repository"],
+                                     capture_output=True, text=True, check=True).stdout.strip() != "false"
+        except (subprocess.CalledProcessError, OSError):
+            shallow = True
+        if shallow:
+            self.skipTest("shallow clone: no history to compare with")
+        here = num(version())
+        log = subprocess.run(["git", "-C", str(ROOT), "log", "-p", "--format=", "HEAD", "--", "version.txt"],
+                             capture_output=True, text=True, check=True).stdout
+        earlier = [int(n) for n in re.findall(r"^[+-]voting-(\d+)\s*$", log, re.M)]
+        self.assertGreaterEqual(len(earlier), 2)
+        self.assertGreaterEqual(here, max(earlier),
+                                f"voting-{here} is lower than voting-{max(earlier)}, already in this branch's history: "
+                                f"a rollback goes forward too (python3 tests/set_version.py voting-{max(earlier) + 1})")
+
     def test_snapshot_follows_export_star(self):
         """A name the live release passes on with export * (db.js passes on
         count.js) is recorded under the file that defines it, so moving it out
