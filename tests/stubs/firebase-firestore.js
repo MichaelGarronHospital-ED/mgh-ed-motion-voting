@@ -30,6 +30,7 @@ let OFFLINE = false;
 const FAILS = [];           // { prefix, code, kinds }
 let STALE = null;           // { prefix, docs: Map } frozen cache under a prefix (staleCache)
 const STALLED = new Set();
+const MUTED = new Set();     // path prefixes whose listeners hear nothing (mute)
 let STALL_WAITERS = [];     // reads waiting on a stall
 let ORDER = [];             // path prefixes whose first snapshots arrive in this order
 const LATENCY = 2;          // ms before a write is confirmed by the "server"
@@ -158,6 +159,10 @@ function closedBallots(path, kind) {
 }
 function isStalled(path) {
   for (const p of STALLED) if (path === p || path.startsWith(p)) return true;
+  return false;
+}
+function isMuted(path) {
+  for (const p of MUTED) if (under(path, p)) return true;
   return false;
 }
 function waitStall(path) {
@@ -321,7 +326,7 @@ function noteReads(paths, colPath) {
 
 // ---- listeners ---------------------------------------------------------------
 function deliver(l, force) {
-  if (!l.live || l.waitingFirst || isStalled(l.ref.__path)) return;
+  if (!l.live || l.waitingFirst || isStalled(l.ref.__path) || isMuted(l.ref.__path)) return;
   const code = failFor(l.ref.__path, "r");
   if (code) {
     l.live = false;
@@ -495,6 +500,11 @@ window.__store = {
     STALL_WAITERS = still;
     notify();
   },
+  // A listener that has gone quiet (a half-open connection after a phone
+  // wakes): listeners under the prefix hear nothing, not even a failure, while
+  // one-time reads and writes still work. unmute delivers what was held back.
+  mute: (prefix) => { MUTED.add(prefix); },
+  unmute: (prefix) => { MUTED.delete(prefix); notify(); },
   // Deliver the first snapshots of these path prefixes in this order (40 ms apart).
   order: (paths) => { ORDER = paths.slice(); },
   // Make listeners, reads and writes under a path fail with this code

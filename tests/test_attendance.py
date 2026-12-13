@@ -313,14 +313,16 @@ class TestReceipts(Base):
         # a new vote replaces the receipt, so the earlier check goes
         pg.click('button[data-c="against"]')
         pg.wait_for_selector("button[data-check='p1']")
-        # someone changes the stored ballot under this name
+        # someone changes the stored ballot under this name before this phone's
+        # own-ballot watch (voting-21) has heard: the check still finds it
+        pg.evaluate("window.__store.mute('polls/p1/votes')")
         b = h.get(pg, f"polls/p1/votes/{slug}")
         h.seed(pg, f"polls/p1/votes/{slug}", {**b, "choice": "favour", "submissionCount": 3})
-        snapshot = h.store(pg)
-        reload_phone(pg, snapshot)
-        pg.wait_for_selector("button[data-check='p1']")
         pg.click("button[data-check='p1']")
         pg.wait_for_selector("text=It does not match this phone's receipt. Please tell leadership.")
+        # and once the watch hears, the phone says so by itself
+        pg.evaluate("window.__store.unmute('polls/p1/votes')")
+        pg.wait_for_selector("text=Your recorded vote was changed from another device. It now says In favour.")
 
     def test_check_my_vote_after_close_points_to_the_receipt(self):
         """Checked just as the chair closes, before this phone heard of it: the

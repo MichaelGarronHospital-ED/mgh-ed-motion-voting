@@ -345,6 +345,31 @@ class TestLeadershipActions(Base):
         self.assertEqual(len(left), 2)
         self.assertEqual(h.get(pg, "polls/p1")["voteCount"], 2)
 
+    def test_remove_vote_names_person_and_logs_it(self):
+        """voting-21 (F7): the confirm says whose vote it is, and the removal is
+        in the change history with what the vote said."""
+        pg = self.admin()
+        h.seed_poll(pg, vote_count=1)
+        h.seed_ballots(pg, "p1", h.GROUP1[:1], choice="against")
+        pg.wait_for_timeout(200)
+        h.tab(pg, "results")
+        pg.wait_for_selector("#voters-table button[data-del]")
+        pg.evaluate("() => { window.__asked = []; window.confirm = (m) => { window.__asked.push(m); return true; }; }")
+        pg.click("#voters-table button[data-del]")
+        pg.wait_for_function("() => !window.__store.get('polls/p1/votes/%s')" % h.slugify(h.GROUP1[0]))
+        name = h.GROUP1[0]
+        self.assertEqual(pg.evaluate("window.__asked"),
+                         [f"Remove {name}'s vote? This changes the result for this motion. {name}'s phone will ask them to vote again."])
+        logs = [v for k, v in h.store(pg).items() if k.startswith("log/") and v.get("action") == "remove-vote"]
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0]["pollId"], "p1")
+        self.assertEqual(logs[0]["before"], {"name": name, "choice": "against"})
+        self.assertEqual(logs[0]["text"], f"Removed the vote of {name}")
+        pg.click("#open-settings")
+        pg.click("#history-load")
+        pg.wait_for_selector("#history-list li:not(.ed-muted)")
+        self.assertIn(f"Vote removed. Removed the vote of {name}", pg.inner_text("#history-list"))
+
     def test_removing_the_last_ballot_cannot_drive_the_count_negative(self):
         pg = self.admin()
         h.seed_poll(pg, vote_count=0)          # count already out of step

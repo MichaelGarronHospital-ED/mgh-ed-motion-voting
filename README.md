@@ -104,7 +104,10 @@ the record.
    a 1, 2 or 5 minute timer (it never closes the vote). Voters see the meeting's name
    and its results. If the console itself is projected, tick **Hide the live count on
    this screen** (Results tab).
-3. For each motion: **Open** → let people vote → watch the quorum meter fill → **Close**.
+3. For each motion: **Open** → say "voting is open" aloud, in the room and on the call →
+   let people vote → watch the quorum meter fill and turnout settle → **Close**. A phone
+   with the voting page behind another app (Zoom, say) cannot be alerted; a laptop tab in
+   the background shows "Vote open" in its title.
    Closing shows "Saving the result..." for a moment: keep the page open until it says
    **Result saved** (on an iPad or iPhone especially).
 4. The result appears to everyone the moment you close the motion; voters can also review all past results under their **Results** tab.
@@ -129,7 +132,11 @@ the record.
    a voter can tap **Check my recorded vote** while the motion is open. Once it closes,
    only Admin can read the ballots (names and choices; everyone sees the saved result), so
    a voter who wants a check then shows Admin the code. A receipt shows what was recorded
-   under a name, not who tapped.
+   under a name, not who tapped. While a motion is open, a phone that voted also says by
+   itself if its vote was removed, changed from another device, or also used by another
+   phone. **Removing a vote** (Who voted, the x on a row) names the person in its confirm,
+   is kept in the change history ("Vote removed"), and that person's phone asks them to
+   vote again.
 7. **At the end:** Meeting tab → **End meeting** (it closes any open motion first), then
    **Download this meeting (Excel)** for the record, or **Print this meeting** (minutes,
    without names).

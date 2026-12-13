@@ -30,7 +30,8 @@
 // ============================================================================
 import { before, after, beforeEach, describe, it } from "node:test";
 import { assertSucceeds, assertFails } from "@firebase/rules-unit-testing";
-import { doc, collection, getDoc, getDocs, query, orderBy, limit, where } from "firebase/firestore";
+import assert from "node:assert/strict";
+import { doc, collection, getDoc, getDocs, query, orderBy, limit, where, onSnapshot } from "firebase/firestore";
 import { setUp, tearDown, testEnv, ed, leader, seed, past, ballotFor } from "./helpers.mjs";
 
 before(setUp);
@@ -86,6 +87,18 @@ describe("step 7 pages read only what the rules allow", () => {
     it(`projector (ED) can read ${name}`, async () => { await assertSucceeds(read(ed())); });
     it(`projector (Leadership) can read ${name}`, async () => { await assertSucceeds(read(leader())); });
   }
+  // voting-21: the phone keeps a listener on its own ballot while the motion is
+  // open and it holds a receipt for it (Admin removed it, another phone changed it).
+  it("voter page (ED) can listen to its own ballot while the motion is open, and is refused once it closes", async () => {
+    const listen = (db, path) => new Promise((resolve, reject) => {
+      const stop = onSnapshot(doc(db, path), (s) => { stop(); resolve(s); }, reject);
+    });
+    const s = await listen(ed(), "polls/p1/votes/ash");
+    assert.equal(s.data().choice, "favour");
+    await seed("polls/c1", { text: "B", order: 1, status: "closed", voteCount: 1 });
+    await seed("polls/c1/votes/ash", ballotFor("ash", "favour"));
+    await assert.rejects(listen(ed(), "polls/c1/votes/ash"), (e) => e.code === "permission-denied");
+  });
   it("the voter page never needs the change log, and cannot read it", async () => {
     await assertFails(getDocs(query(collection(ed(), "log"), limit(1))));
   });
