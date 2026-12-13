@@ -280,15 +280,36 @@ class TestMeetings(Console):
         self.assertEqual(r, "b")
 
     def test_reorder_and_meeting_rename_never_show_the_banner(self):
+        """A reorder and a meeting rename keep the board in step on their own:
+        no heal, no "out of date" banner. Since fix round 5 a voted motion
+        never moves (it keeps the number the room voted under), so the reorder
+        here swaps two drafts below the voted motions; drafts are not on the
+        board, so that swap leaves it as it is. Moving a voted motion is
+        refused, says why, and writes nothing."""
         def seed(pg):
             seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
             seed_closed_saved(pg, "c1", NOW - 90000, meetingId="m1", order=0, text="First")
             seed_closed_saved(pg, "c2", NOW - 60000, meetingId="m1", order=1, text="Second")
+            seed_motion(pg, "d3", "Draft three", order=2)
+            seed_motion(pg, "d4", "Draft four", order=3)
         pg = self.console(seed, clock=True)
+        live = h.get(pg, "config/live")
         writes = h.writes(pg, "config/live")
+        polls = h.writes(pg, "polls/")
         h.tab(pg, "motions")
+        # A voted motion does not move: refused, saying why, nothing written.
         pg.click('#motion-list button[data-act="down"][data-id="c1"]')
-        pg.wait_for_function("() => window.__store.get('config/live').results.c1.number === '2'")
+        pg.wait_for_selector("text=Not moved: Motion 1 was already voted.")
+        pg.wait_for_timeout(200)
+        self.assertEqual([h.get(pg, f"polls/{i}")["order"] for i in ("c1", "c2", "d3", "d4")], [0, 1, 2, 3])
+        self.assertEqual(h.writes(pg, "polls/"), polls)
+        self.assertEqual(h.writes(pg, "config/live"), writes)
+        # Two drafts below the voted motions still swap; the board stays as it is.
+        pg.click('#motion-list button[data-act="down"][data-id="d3"]')
+        pg.wait_for_function("() => window.__store.get('polls/d3').order === 3 && window.__store.get('polls/d4').order === 2")
+        pg.wait_for_timeout(200)
+        self.assertEqual(h.writes(pg, "config/live"), writes)
+        self.assertEqual(h.get(pg, "config/live")["results"], live["results"])
         h.tab(pg, "meeting")
         h.edit_meeting(pg)
         pg.fill("#meeting-title", "ED meeting (renamed)")
@@ -297,7 +318,8 @@ class TestMeetings(Console):
         pg.clock.fast_forward(15000)
         pg.wait_for_timeout(300)
         self.assertNotIn("out of date", pg.inner_text("#banners"))
-        self.assertEqual(h.writes(pg, "config/live") - writes, 2)     # two patches, no heal
+        self.assertEqual(h.writes(pg, "config/live") - writes, 1)     # the rename's patch, no heal
+        self.assertEqual(h.get(pg, "config/live")["results"], live["results"])
 
     def test_page_on_rules_without_meetings_says_database_update(self):
         pg = self.page
