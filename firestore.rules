@@ -247,7 +247,8 @@ service cloud.firestore {
         && d.at == request.time
         && d.action in ['open', 'close', 'catch-up', 'reopen', 'revote', 'runoff', 'archive', 'unarchive',
                         'trash', 'restore', 'purge', 'move', 'settings', 'roster', 'roster-bulk',
-                        'writein', 'meeting', 'attendance', 'history-purge']
+                        'writein', 'meeting', 'attendance', 'history-purge',
+                        'remove-vote']   // voting-21: Admin removed a ballot (clearVote)
         && (!('reason' in d) || (d.reason is string && d.reason.size() <= 1000))
         && (!('by' in d) || (d.by is string && d.by.size() <= 80))
         && (!('text' in d) || (d.text is string && d.text.size() <= 300))
@@ -392,7 +393,11 @@ service cloud.firestore {
 //    password, like a ballot: it records what someone said, not who they are.
 //
 //  • A vote receipt shows what was recorded under a name; it does not prove
-//    who tapped, and it is not secret.
+//    who tapped, and it is not secret. Since voting-21 a phone that voted
+//    watches its own ballot while the motion is open and says when it was
+//    removed, changed from another device, or also used by another phone. That
+//    tells the name's owner only while their phone is on the page and the
+//    motion is open; it prevents nothing.
 //
 //  • A sign-in problem report is the device's own account of its failed
 //    sign-ins: anyone with the ED password could send a made-up one. A device

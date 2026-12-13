@@ -217,6 +217,25 @@ describe("ballots and deleting", () => {
       await assertFails(deleteDoc(doc(who, "polls/m1/votes/alvin-yang")));
     }
   });
+  it("Admin removes an open motion's ballot with a 'remove-vote' log entry (the real clearVote, voting-21)", async () => {
+    const a = await app();
+    as(leader());
+    await assertSucceeds(a.clearVote("m1", "alvin-yang", "alvin-yang"));
+    assert.equal(await readRaw("polls/m1/votes/alvin-yang"), null);
+    assert.equal((await readRaw("polls/m1")).voteCount, 1);
+    const logs = await getDocs(query(collection(leader(), "log")));
+    const e = logs.docs.map((d) => d.data()).find((x) => x.action === "remove-vote");
+    assert.equal(e.pollId, "m1");
+    assert.deepEqual(e.before, { name: "alvin-yang", choice: "favour" });
+    assert.match(e.text, /alvin-yang/);
+  });
+  it("a closed motion's ballot cannot be removed, log entry or not (the real clearVote)", async () => {
+    await closeAndSave();
+    const a = await app();
+    as(leader());
+    await assertFails(a.clearVote("m1", "alvin-yang", "alvin-yang"));
+    assert.notEqual(await readRaw("polls/m1/votes/alvin-yang"), null);
+  });
   it("a motion can be deleted only from the Trash, and its ballots only after it (the real purgePoll)", async () => {
     await closeAndSave();
     const L = leader();

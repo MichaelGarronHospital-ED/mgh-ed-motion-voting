@@ -307,6 +307,23 @@ describe("Leadership password", () => {
     await assertFails(updateDoc(doc(leader(), "polls/closed/votes/ashcombe"), { weightOverride: 2 }));
     await assertFails(deleteDoc(doc(leader(), "polls/closed/votes/ashcombe")));
   });
+  it("removes an open motion's ballot with a 'remove-vote' change-log entry in the same write (voting-21)", async () => {
+    // As clearVote does it: the ballot, the vote count and the log entry together.
+    const L = leader();
+    const b = writeBatch(L);
+    b.delete(doc(L, "polls/open/votes/ashcombe"));
+    b.update(doc(L, "polls/open"), { voteCount: 1 });
+    b.set(doc(collection(L, "log")), { at: serverTimestamp(), action: "remove-vote", pollId: "open",
+      text: "Removed the vote of Ashcombe", before: { name: "Ashcombe", choice: "favour" } });
+    await assertSucceeds(b.commit());
+    // a voter still cannot remove anything, log entry or not
+    await seed("polls/open/votes/ashcombe", storedBallot("favour"));
+    const E = ed();
+    const v = writeBatch(E);
+    v.delete(doc(E, "polls/open/votes/ashcombe"));
+    v.set(doc(collection(E, "log")), { at: serverTimestamp(), action: "remove-vote", pollId: "open" });
+    await assertFails(v.commit());
+  });
 });
 
 // ---- R3: the voting rules (config/settings) ----------------------------------
