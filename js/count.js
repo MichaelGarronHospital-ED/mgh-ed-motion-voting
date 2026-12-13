@@ -287,14 +287,14 @@ export function categoryWord(w) {
   return Object.prototype.hasOwnProperty.call(CAT_WORDS, k) ? CAT_WORDS[k] : null;
 }
 const slugOf = (name) => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-// "Reynolds, Megan" becomes "Megan Reynolds".
+// "Example, Patricia" becomes "Patricia Example".
 function tidyName(n) {
   let s = String(n || "").replace(/\s+/g, " ").trim();
   const m = /^([^,]+),\s*(.+)$/.exec(s);
   if (m) s = `${m[2].trim()} ${m[1].trim()}`;
   return s;
 }
-// Same surname, and one first name starts the other (Meg / Megan): likely one person.
+// Same surname, and one first name starts the other (Pat / Patricia): likely one person.
 function looksAlike(a, b) {
   const pa = a.toLowerCase().split(" "), pb = b.toLowerCase().split(" ");
   if (pa.length < 2 || pb.length < 2 || pa[pa.length - 1] !== pb[pb.length - 1]) return false;

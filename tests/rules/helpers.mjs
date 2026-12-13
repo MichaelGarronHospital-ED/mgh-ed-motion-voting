@@ -4,6 +4,17 @@ import { readFileSync } from "node:fs";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
 import { doc, collection, setDoc, writeBatch, deleteField, Timestamp, serverTimestamp } from "firebase/firestore";
 
+import * as ROSTER from "../../js/roster.js";
+
+// A person from the shipped roster (js/roster.js), for a case where the page
+// code must know the category. Names are read, never typed into a test file
+// (the repo is public; tests/test_public_surface.py checks). Elsewhere use
+// made-up names: the rules never look at the roster.
+export function rosterPerson(group, i) {
+  const name = ROSTER[group][i];
+  return { name, slug: ROSTER.slugify(name) };
+}
+
 export let testEnv;
 export async function setUp() {
   testEnv = await initializeTestEnvironment({

@@ -249,12 +249,16 @@ class TestRosterPaste(Base):
 
     def test_paste_flags_a_likely_duplicate(self):
         pg = self.admin()
-        out = self.preview(pg, "Reynolds, Megan, Half")
-        self.assertIn("Looks like Meg Reynolds: same person?", out)
+        # A full-vote name from the roster, pasted "Last, First" with a longer
+        # first name (as Meg / Megan): same surname, one first name starts the other.
+        name = next(n for n in h.GROUP1 if len(n.split()) == 2 and len(n.split()[0]) >= 3)
+        first, last = name.split()
+        out = self.preview(pg, f"{last}, {first}ina, Half")
+        self.assertIn(f"Looks like {name}: same person?", out)
         pg.click("#paste-result [data-same]")
         pg.wait_for_timeout(100)
         out = pg.inner_text("#paste-result")
-        self.assertIn("Meg Reynolds: Full vote to Half vote", out)
+        self.assertIn(f"{name}: Full vote to Half vote", out)
         self.assertNotIn("New (", out)
 
     def test_paste_never_merges_a_slug_collision_silently(self):
