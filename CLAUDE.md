@@ -237,7 +237,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Attendance, remote and receipts are claims, not proof** (everyone shares the ED
   password). A check-in (`meetings/{m}/attendance/{slug}`: in the room or remote) is one
   optional tap while the meeting is open (R7) and never needed to vote; the Admin console can
-  add or remove someone. A vote receipt (`count.js receiptCode`: the motion, the name,
+  add or remove someone. Only Admin can take a name off attendance: the phone's Change
+  offers In the room, Remote or Keep as is (no Skip there), and after Skip the phone keeps a
+  "Not checked in. Check in" line. While a motion is open the check-in card sits under the
+  ballot, so it never moves the vote tiles. `checkIn` is a transaction (voting-21): offline
+  it fails at once and is never queued. A vote receipt (`count.js receiptCode`: the motion, the name,
   what was recorded and how many times it changed) shows what was recorded under a
   name, not who tapped; the Admin console shows the same code from the stored ballot, so nothing
   extra is stored. There are no proxy votes. Say these limits plainly; HONEST LIMITS in
