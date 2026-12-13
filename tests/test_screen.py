@@ -153,6 +153,39 @@ class Screen(Base):
         pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
         pg.wait_for_selector("text=This screen is logged out. Ask ED leadership, or enter the ED password.")
 
+    def test_projector_database_silent_but_site_up_mentions_limit(self):
+        pg = self.screen(clock=True)
+        seed_closed_saved(pg, "c1", NOW - 60000)
+        build_board(pg)
+        pg.wait_for_selector(".screen-verdict")
+        pg.evaluate("window.__store.offline(true)")
+        pg.wait_for_selector("text=No connection. May be out of date.")
+        pg.clock.run_for(61000)
+        pg.wait_for_selector("text=The internet works but the voting database is not answering.")
+        self.assertNotIn("No connection", pg.inner_text("#screen"))
+
+    def test_refused_screen_moves_to_another_account(self):
+        """Rules that do not list this screen's ED account: it moves to ed@ before
+        asking again, so the password does not lead back to the refused account."""
+        pg = self.screen(None)
+        pg.wait_for_selector("#edpw")
+        pg.evaluate("localStorage.setItem('mv_ed_slot', '25')")
+        pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_selector("text=This screen is logged out. Ask ED leadership, or enter the ED password.")
+        self.assertEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
+        # the password again: it reloads, and is refused again (on ed@ too)
+        pg.evaluate("window.__reloaded = 1")
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_function("() => window.__reloaded === undefined && !!document.querySelector('#edpw')")
+        pg.evaluate("window.__store.fail('config/live', 'permission-denied', 'r')")
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_selector("text=The voting database is being updated. Tell the chair, then enter the ED password again.")
+        self.assertNotEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
+
     def test_ed_screen_waits_for_the_saved_result_without_reading_ballots(self):
         """Closed ballots are Admin only (voting-14): signed in with the ED password,
         a late result is never counted from the ballots; the screen waits."""

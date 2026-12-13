@@ -13,9 +13,9 @@ import { ORG_NAME } from "./config.js?v=voting-20";
 import {
   watchMember, voterSignIn, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
-  isLeader,
+  isLeader, DB_SILENT_MSG, leaveRefusedAccount, edRefusals, edAccepted,
 } from "./db.js?v=voting-20";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars } from "./util.js?v=voting-20";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers } from "./util.js?v=voting-20";
 import { watchVersion } from "./version.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-20";
 
@@ -45,7 +45,7 @@ function start() {
   const slowT = setTimeout(() => { if (board === undefined) { slow = true; render(); } }, 15000);
   onLive((data, snap) => {
     offline = !!(snap.metadata && snap.metadata.fromCache);
-    if (!offline) { clearTimeout(slowT); slow = false; }
+    if (!offline) { clearTimeout(slowT); slow = false; edAccepted(); }
     if (data || !offline) board = data;
     followOpen();
     render();
@@ -100,7 +100,12 @@ function ballotsFailed(e) {
 }
 function failed(e) {
   console.warn("listener failed", e && e.code);
-  if (classify(e) === "refused") { signedOutMsg = true; member = null; }
+  if (classify(e) === "refused") {
+    // An ED sign-in the database refuses (rules that do not list this screen's
+    // account) would be refused again after the right password: move first.
+    if (member && !isLeader(member)) leaveRefusedAccount();
+    signedOutMsg = true; member = null;
+  }
   else slow = true;
   render();
 }
@@ -117,7 +122,8 @@ function render() {
     return;
   }
   gateShown = null;
-  const note = (offline || slow ? `<p class="screen-note" role="status">${icon("alert", 18)}No connection. May be out of date.</p>` : "")
+  watchSilence();
+  const note = (offline || slow ? `<p class="screen-note" role="status">${icon("alert", 18)}${dbSilent ? escapeHtml(DB_SILENT_MSG) : "No connection. May be out of date."}</p>` : "")
     + (newer ? `<p class="screen-note" role="status">${icon("alert", 18)}A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" id="screen-reload">Reload</button> If this keeps showing, wait 10 minutes and reload.</p>` : "");
   if (board === undefined) { root.innerHTML = `${note}<p class="screen-wait">Connecting...</p>`; return; }
   const m = board && board.meeting;
@@ -134,6 +140,14 @@ function render() {
     ? `<div class="screen-qr-small"><img src="voter-qr.png" alt="QR code to vote" width="160" height="160" /><span>${escapeHtml(shortLink())}</span></div>` : "";
   root.innerHTML = `${note}${head}${body}${corner}`;
   const rl = document.getElementById("screen-reload"); if (rl) rl.addEventListener("click", () => location.reload());
+}
+// "No connection" for a minute while the site itself answers: only the database
+// is silent (its daily limit, say). Asked once per outage.
+let dbSilent = false, silentT = null;
+function watchSilence() {
+  if (!(offline || slow)) { clearTimeout(silentT); silentT = null; dbSilent = false; return; }
+  if (silentT) return;
+  silentT = setTimeout(async () => { if (await siteAnswers() && silentT) { dbSilent = true; render(); } }, 60000);
 }
 function niceDate(d) {
   if (!d) return "";
@@ -230,7 +244,9 @@ function gateHTML() {
   return `<div class="gate-screen"><div class="card gate">
     <span class="ed-badge" aria-hidden="true">ED</span>
     <h1>Meeting screen</h1>
-    <p class="ed-muted">${signedOutMsg ? "This screen is logged out. Ask ED leadership, or enter the ED password." : "Enter the ED password to show the meeting screen."}</p>
+    <p class="ed-muted">${!signedOutMsg ? "Enter the ED password to show the meeting screen."
+      : edRefusals() >= 2 ? "The voting database is being updated. Tell the chair, then enter the ED password again."
+      : "This screen is logged out. Ask ED leadership, or enter the ED password."}</p>
     <form id="edgate" class="gate-form" autocomplete="on">
       <input class="pw-user" type="text" name="username" autocomplete="username" value="ED password" tabindex="-1" aria-hidden="true" />
       <label class="ed-label" for="edpw">ED password

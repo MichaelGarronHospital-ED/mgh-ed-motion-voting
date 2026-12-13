@@ -463,6 +463,30 @@ class TestFailurePaths(Base):
         h.motion_act(pg, "archive", "pd")
         pg.wait_for_function("() => document.querySelector('#toast').textContent.startsWith('Not allowed')")
 
+    def test_refused_action_at_daily_limit(self):
+        """The database's free daily limit is used up: say so and point to paper,
+        not "no connection" (voting-21)."""
+        pg = self.admin()
+        h.seed_poll(pg, pid="pd", status="draft", text="Draft")
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.fail('polls/pd', 'resource-exhausted', 'w')")
+        h.tab(pg, "motions")
+        h.motion_act(pg, "archive", "pd")
+        pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('daily limit')")
+        self.assertNotIn("no connection", pg.inner_text("#toast"))
+
+    def test_close_at_daily_limit_points_to_paper(self):
+        pg = self.admin()
+        seed_open(pg, ballots=h.GROUP1[:3])
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.fail('polls/p1', 'resource-exhausted', 'w')")
+        h.tab(pg, "results")
+        pg.click("#r-close")
+        pg.wait_for_function("() => document.querySelector('#sheet-status').textContent.includes('daily limit')")
+        self.assertIn("paper or by show of hands", pg.inner_text("#sheet-status"))
+        self.assertNotIn("no connection", pg.inner_text("#sheet-status"))
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
+
     def test_console_listener_refused_asks_to_sign_in_again(self):
         pg = self.page
         h.load_admin(pg, self.base)
@@ -516,6 +540,23 @@ class TestFailurePaths(Base):
         pg.wait_for_function("() => !document.querySelector('#banners').innerText.includes('No connection')")
         h.tab(pg, "motions")
         pg.wait_for_function("() => !document.querySelector('#motion-list button[data-act=\"open\"]').disabled")
+
+    def test_console_database_silent_but_site_up_mentions_limit(self):
+        pg = self.page
+        pg.clock.install()
+        h.load_admin(pg, self.base)
+        h.seed_poll(pg, pid="pd", status="draft")
+        pg.evaluate("window.__store.offline(true)")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        pg.clock.fast_forward(16000)
+        pg.wait_for_selector("#banners .banner")
+        self.assertIn("No connection to the voting database", pg.inner_text("#banners"))
+        pg.clock.run_for(61000)
+        pg.wait_for_function("() => document.querySelector('#banners').innerText.includes('the voting database is not answering')")
+        self.assertIn("daily limit may be used up", pg.inner_text("#banners"))
+        pg.evaluate("window.__store.offline(false)")
+        pg.wait_for_function("() => !document.querySelector('#banners').innerText.includes('not answering')")
 
     def test_gate_opens_with_the_meetings_listener(self):
         """Steps 1 to 3 had no meetings listener; from step 4 meetings are in the gate."""

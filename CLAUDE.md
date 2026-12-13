@@ -159,6 +159,17 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   or repairs the thirty-nine. Never delete one. Adding more: the accounts must exist (the
   script) before a page that lists them goes live; a missing account reads as a wrong
   password. The rules may go first (a uid nobody can sign in as is harmless).
+  Never put back rules older than a release that added accounts (voting-17, voting-20)
+  while its page is live: roll the page back first. Since voting-21 a page whose ED sign-in
+  the database refuses moves the device to ed@ (`leaveRefusedAccount`, listed by every
+  rules version) before asking again, and from the second refusal in a tab says the
+  database is being updated (`mv_ed_refused`, cleared by the first board from the server).
+- **Voter messages for refused or silent writes (voting-21).** A refused vote or "Check my
+  recorded vote" reads the motion once (`pollStatusNow`) and, if it closed, says so instead
+  of "tell leadership". `isLimit` (code resource-exhausted, the free daily limit) is
+  checked before `classify` and says "finish on paper" (`LIMIT_MSG`). "No connection" for
+  60 s while `siteAnswers()` (a no-cache fetch of version.txt, no database read) succeeds
+  becomes `DB_SILENT_MSG` on phones, the projector and the console.
 - **A role is known by uid, never by email.** Rules (`isAccount`) and pages (`isMember`,
   `isLeader` in `js/db.js`) compare `uid` with `LEADER_UID` / `ED_UID`; emails are only for
   `signInWithEmailAndPassword`. `tests/test_accounts.py` keeps config and rules equal and

@@ -109,3 +109,10 @@ export function voteWords(v, poll) {
   }
   return labelOf(v.choice);
 }
+
+// Does the site itself answer (voting-21)? One no-cache fetch of version.txt,
+// which costs no database read: "No connection" while this is true means the
+// internet works and only the voting database is silent (its daily limit, say).
+export async function siteAnswers() {
+  try { const r = await fetch("version.txt", { cache: "no-store" }); return r.ok; } catch (e) { return false; }
+}
