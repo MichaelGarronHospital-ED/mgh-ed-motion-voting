@@ -1096,9 +1096,14 @@ class TestVoteSending(Base):
         pg.click('button[data-c="favour"]')
         pg.wait_for_selector("#toast:not(.hide)")
         pg.wait_for_function(f"() => (window.__store.get('polls/p1/votes/{slug}') || {{}}).choice === 'favour'")
-        box = pg.locator('button[data-c="against"]').bounding_box()
-        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-        hit = pg.evaluate("([x, y]) => { const e = document.elementFromPoint(x, y); const b = e && e.closest('button'); return b ? b.dataset.c || b.id : (e ? e.id || e.className : null); }", [x, y])
+        # The page redraws the tiles when the server confirms the vote, so read
+        # where Against is and what sits on top of it in one step: a redraw in
+        # between would leave the old tile detached, with no position.
+        x, y, hit = pg.evaluate("""() => {
+            const r = document.querySelector('button[data-c="against"]').getBoundingClientRect();
+            const x = r.left + r.width / 2, y = r.top + r.height / 2;
+            const e = document.elementFromPoint(x, y); const b = e && e.closest('button');
+            return [x, y, b ? b.dataset.c || b.id : (e ? e.id || e.className : null)]; }""")
         self.assertEqual(hit, "against")
         self.assertFalse(pg.is_hidden("#toast"))   # the toast is still up
         pg.mouse.click(x, y)
