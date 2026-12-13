@@ -18,9 +18,10 @@ import {
   receiptCode, ballotReceipt, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
   leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState,
 } from "./db.js?v=voting-20";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers } from "./util.js?v=voting-20";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-20";
 
+sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
 
 document.title = ORG_NAME;
@@ -172,6 +173,31 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pageshow", (e) => { if (e.persisted) recheckBoard(); });
 window.addEventListener("online", () => { recheckBoard(); });
+
+// ---- another version on the site (voting-21) -----------------------------------
+// A tab left open between meetings would keep running old code. The page says
+// "A newer version is available" with a Reload button (util.js watchRelease: a
+// small version.txt fetch, no database read). Coming back to the tab, with no
+// motion open and nothing being sent, it reloads by itself; never at load or
+// while open (that could repeat while the site still serves older files), and
+// at most once in 10 minutes.
+let newer = false, cameBack = 0, checkInsOut = 0;
+function reloadIfSafe() {
+  if (!newer || document.visibilityState !== "visible" || Date.now() - cameBack > 5000) return;
+  if (openMotion() || sending || sendingTap || checkInsOut) return;
+  try {
+    if (Date.now() - Number(sessionStorage.getItem("mv_reloaded_at") || 0) < 10 * 60 * 1000) return;
+    sessionStorage.setItem("mv_reloaded_at", String(Date.now()));
+  } catch (e) { return; }   // cannot remember it: never reload by itself
+  location.reload();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  cameBack = Date.now();
+  reloadIfSafe();
+});
+watchRelease(() => { newer = true; render(); reloadIfSafe(); });
+app.addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
 
 // ---- this phone's own ballot --------------------------------------------------
 // While a motion is open and this phone has voted on it under the chosen name,
@@ -338,9 +364,10 @@ function render() {
 
 function shell(inner) {
   const m = board && board.meeting;
+  const update = newer ? `<p class="notice" role="status">${icon("alert", 20)}<span>A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button></span></p>` : "";
   return `<header class="topbar"><span class="ed-badge" aria-hidden="true">ED</span><span class="brand">MGH Emergency Department</span></header>
     <h1 class="ed-title page-title">Motion Voting</h1>
-    <p class="lede">${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}. ` : ""}Tap to cast your vote. Results update live.</p>${inner}`;
+    <p class="lede">${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}. ` : ""}Tap to cast your vote. Results update live.</p>${update}${inner}`;
 }
 function niceDate(d) {
   if (!d) return "";
@@ -584,6 +611,9 @@ async function doCheckIn(mode) {
   // Still this meeting, still open, and no newer tap since this one.
   const current = () => seq === checkInSeq && board && board.meeting && board.meeting.id === m.id && board.meeting.status === "open";
   const sent = checkIn(m.id, who, mode, sessionId);
+  checkInsOut++;
+  const out = () => { checkInsOut--; };
+  sent.then(out, out);
   const done = () => {
     keepCheckIn(m.id, { slug: who.slug, mode });
     if (!me || me.slug !== who.slug) return;

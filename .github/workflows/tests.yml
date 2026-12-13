@@ -72,6 +72,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # test_versions.py compares this release with the live one (main).
+      - name: Fetch the live release (main)
+        run: git fetch --no-tags --depth=1 origin +main:refs/remotes/origin/main
+
+      # The tests stub Firebase whatever its version, so ask gstatic (public,
+      # read-only) that each Firebase file js/db.js names really exists.
+      - name: Check the Firebase version exists
+        run: |
+          for u in $(grep -o 'https://www\.gstatic\.com/firebasejs/[^"]*' js/db.js | sort -u); do
+            curl -fsI --retry 3 "$u" > /dev/null || { echo "Not on gstatic: $u"; exit 1; }
+          done
+
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:

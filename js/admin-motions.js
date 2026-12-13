@@ -113,8 +113,10 @@ function syncAddForm(empty) {
   $("add-motion-toggle").parentElement.classList.toggle("hide", open && addOpen === null);
   // Cancel only when there is a list to go back to.
   $("add-motion-cancel").classList.toggle("hide", addOpen === null);
-  // Which meeting a new motion goes into.
-  if (R.addTarget) $("add-motion-target").textContent = R.addTarget();
+  // Which meeting a new motion goes into. (A cached voting-20 page has no such
+  // line: Pages ignores ?v=, so that page may run this code for a few minutes.)
+  const target = $("add-motion-target");
+  if (R.addTarget && target) target.textContent = R.addTarget();
 }
 let lastEmpty = true;
 let lastSelId;                 // the meeting the Add form's open state belongs to

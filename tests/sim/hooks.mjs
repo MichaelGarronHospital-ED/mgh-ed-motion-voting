@@ -6,15 +6,21 @@
 //   page, as in a browser.
 // - Each page's modules see their device's own localStorage (__simStorage), put
 //   in front of the module on its first line so line numbers stay the same.
+import { readFileSync } from "node:fs";
 const FAKES = {
   "firebase-app.js": "./fake-app.mjs",
   "firebase-firestore.js": "./fake-firestore.mjs",
   "firebase-auth.js": "./fake-auth.mjs",
 };
 const PAGE = /\/js\/[a-z0-9-]+\.js(\?|$)/;
+// The one Firebase version the pages may ask for: js/db.js names it (three
+// times; test_versions.py checks they agree). Any other version is refused.
+const SDK = [...new Set(readFileSync(new URL("../../js/db.js", import.meta.url), "utf8")
+  .match(/gstatic\.com\/firebasejs\/[^/]+\//g) || [])].map((u) => u.split("/")[2]);
 export async function resolve(spec, ctx, next) {
-  const m = /^https:\/\/www\.gstatic\.com\/firebasejs\/[^/]+\/(firebase-[a-z]+\.js)$/.exec(spec);
-  if (m && FAKES[m[1]]) return { url: new URL(FAKES[m[1]], import.meta.url).href, shortCircuit: true };
+  const m = /^https:\/\/www\.gstatic\.com\/firebasejs\/([^/]+)\/(firebase-[a-z]+\.js)$/.exec(spec);
+  if (m && (SDK.length !== 1 || m[1] !== SDK[0])) throw new Error(`stress test: Firebase ${m[1]} is not the one version js/db.js names (${SDK.join(", ")}): ${spec}`);
+  if (m && FAKES[m[2]]) return { url: new URL(FAKES[m[2]], import.meta.url).href, shortCircuit: true };
   if (spec.startsWith("https:")) throw new Error("stress test: no network imports: " + spec);
   const r = await next(spec, ctx);
   const dev = ctx.parentURL && ctx.parentURL.startsWith("file:") ? new URL(ctx.parentURL).searchParams.get("dev") : null;

@@ -45,7 +45,7 @@ Each group maps to a promise the tool makes to someone in a meeting room.
 | `test_attendance.py` | Check-in is offered once per meeting on a phone and never needed to vote; skip and off work, and after Skip the phone can still check in; the card sits under the ballot and never moves the vote tiles (a double tap on Skip casts nothing; small screens show the ballot first); Change offers Keep as is, not Skip; refused and offline check-ins say so and an offline one is never queued; a late answer is shown; a failed message does not carry to the next meeting; the Admin console adds and removes (logged); "Remote" shows in Who voted (Results tab); the projector counts check-ins; the phone's receipt equals the console's code from the stored ballot, and "Check my recorded vote" spots a changed ballot. |
 | `test_accounts.py` | The two accounts are known by uid, never by email: the uids in `js/config.js` equal the rules' (and every test copy); no page code compares an email; a voter, the projector and the console signed in stay in when the account's email changes and after a reload, with the account's email or another one; the right email with another uid gets nothing; the pages sign in with the new `.invalid` emails only (one try, whatever step 9 remembered), say a wrong password once, and never accept another account under that email. |
 | `test_gate_safety.py` | The Admin password form cannot be sent before its code runs; both password screens say what to do on iPhone; the console says "Admin" (title, heading, label, help) and never "Leadership" in any word people see. |
-| `test_versions.py` | `TestVersionFiles` (file reads only, no browser): every module import and each page's script and stylesheet carry `?v=` the version in `js/version.js` (same as `version.txt`). `TestVersions` (in the browser): a page loads nothing unversioned, and every name the live release's modules import (`previous-imports.json`, from `set_version.py --snapshot`) is still exported. |
+| `test_versions.py` | `TestVersionFiles` (file reads only, no browser): every module import and each page's script and stylesheet carry `?v=` the version in `js/version.js` (same as `version.txt`, and each page's `mv-version`); the version is higher than the live one (`origin/main`) and `previous-imports.json` is a snapshot of the live release, following `export *` and naming each page's script; one Firebase version everywhere. `TestVersions` (in the browser): a page loads nothing unversioned, every name the live release's modules import (`previous-imports.json`, from `set_version.py --snapshot`) is still exported, the live pages work with this release's scripts (and say they are a mix), and the stubs refuse another Firebase version. |
 | `test_ci.py` | The workflow (file read only): a run on `main` is never cancelled by a later merge, and the two job names are the required checks named in `../CLAUDE.md`. |
 | `test_smoke.py` | The short set for after a deploy (see Running against the live site): the site serves exactly this folder's release, then a vote, a close and the projector's sign-in card. |
 | `test_repo_hygiene.py` | No browser. Pages copies the files as they are (`.nojekyll` is committed); the docs publish the rules with the lockfile's Firebase tool, never `npx`; the docs warn against renaming the repo, the org or DrAlvinYang; the committed Claude settings do not allow every shell command (marked expected to fail until Alvin applies that change). |
@@ -58,8 +58,10 @@ A console error in any test is a failure, even when the assertions pass.
 ## Why the stubs exist
 
 `../js/db.js` imports Firestore straight from `gstatic.com`. `stubs/` provides
-module-compatible stand-ins for the slice it uses, backed by a `Map`. Two
-details are deliberate, because both are where bugs hide:
+module-compatible stand-ins for the slice it uses, backed by a `Map`. Only the
+Firebase version `base.py` names is stubbed (the same as `js/db.js`); any other
+version is refused, so a mistyped version fails here instead of on the live site.
+Two details are deliberate, because both are where bugs hide:
 
 - **The first snapshot is asynchronous**, exactly as real Firestore's is. A page
   therefore renders once with no data before any arrives. That ordering is what

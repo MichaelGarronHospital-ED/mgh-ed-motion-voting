@@ -51,19 +51,35 @@
    "firebaseConfig"
   ],
   "count.js": [
+   "CHOICES",
+   "DEFAULT_RULE",
+   "LEGACY_RULE",
    "agendaNumbers",
    "agendaOrder",
    "ballotReceipt",
+   "categoryWord",
+   "clockTime",
    "computeResult",
    "copyRule",
+   "decide",
    "localDate",
+   "motionShape",
+   "outcomeKind",
+   "outcomeWords",
+   "parseAgenda",
+   "parseRoster",
    "quorumNeededFor",
+   "receiptCode",
    "ruleFor",
    "ruleFromSettings",
    "sameTime",
    "sortMotions",
+   "tallyChoice",
+   "tallyMotion",
    "tallyVotes",
+   "todayLocal",
    "tsMillis",
+   "units",
    "weightIn"
   ],
   "db.js": [
@@ -223,5 +239,10 @@
    "XLSX_MIME",
    "buildXlsx"
   ]
+ },
+ "pages": {
+  "index.html": "js/vote.js",
+  "screen.html": "js/screen.js",
+  "admin-9f4k2x7q.html": "js/admin.js"
  }
 }

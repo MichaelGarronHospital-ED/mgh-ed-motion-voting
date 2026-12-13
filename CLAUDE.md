@@ -65,13 +65,32 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Pages keeps publishing from the branch (no Actions deploy) for the same reason.
 - **Deploy the site:** push to `main`; GitHub Pages is live about a minute later. Rules
   first, then the page. Every update: `python3 tests/set_version.py --snapshot` before
-  changing `js/` (records what the live release imports), then
-  `python3 tests/set_version.py voting-N` (writes `version.txt`, `js/version.js` and
+  changing `js/` (it fetches `origin/main` itself, then records what the live release
+  imports, every name a live module passes on with `export *` under the file that
+  defines it, and the js/ file each page loads), then
+  `python3 tests/set_version.py voting-N` (refuses a number not higher than the live one;
+  writes `version.txt`, `js/version.js`, `<meta name="mv-version">` in each page and
   `?v=voting-N` on every module import and each page's script and stylesheet tags;
-  `tests/test_versions.py` checks). Open consoles then say "A newer version is available.
-  Reload." Never remove an export in the release that stops using it (a cached module of
-  the live release may still import it). Pages are cached up to 10 minutes: check a
-  deploy in a private window, or wait 10 minutes.
+  `tests/test_versions.py` checks, and loads the live pages with this release's
+  scripts). Open consoles, projectors and voting pages then say "A newer version is
+  available. Reload." (`util.js watchRelease`; `version.js watchVersion` stays for the
+  voting-20 pages that import it). Never remove an export in the release that stops using
+  it (a cached module of the live release may still import it); a name passed on with
+  `export *` stays in its own file for one release too. GitHub Pages ignores `?v=`, so a
+  cached page of the live release can run this release's scripts for up to 10 minutes:
+  page code must not assume a new element is in the page (check for null), and a page
+  whose `mv-version` differs from its code says "This page is a mix of two versions.
+  Reload." Pages are cached up to 10 minutes: check a deploy in a private window, or wait
+  10 minutes.
+- **Rollback goes forward** (since voting-21): revert the merge on a branch, run
+  `set_version.py --snapshot` and `set_version.py voting-N+1`, keep any export the live
+  release imports (a harmless stub is fine) until `test_versions` passes, merge by PR,
+  then reload open consoles and projectors. The version never goes down: a bare
+  `git revert` fails CI, and open pages would not be told. An emergency revert pushed
+  straight to `main` still publishes; follow it at once with the forward version.
+- **Firebase SDK version** lives in `js/db.js` (three imports) and `tests/base.py`, one
+  x.y.z everywhere (`test_versions` checks); the browser harness, the rules loader and the
+  stress-test loader refuse any other version, and CI asks gstatic that it exists.
 - **Accounts:** repo owned by the `MichaelGarronHospital-ED` org (department login
   `MGH-ED-Admin`). Firebase project `ed-motion-voting-99b96` is owned by the Google
   account on MGHEmergencyDepartmentAdministration@tehn.ca (second Owner: dralvinyang@gmail.com,
@@ -128,7 +147,9 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   focus and tap, Escape closes; one `wireInfo` for the page), `iconBtn` (icon-only buttons
   always get `aria-label` and `title`) and `wireMenus` (`<details class="menu">` drop-downs).
   In the page, `data-icon` and `<span data-info>` are filled in by `admin.js`.
-  `js/util.js` → helpers shared by both pages (and the line icons).
+  `js/util.js` → helpers shared by both pages (and the line icons), and since voting-21
+  the version checks every page runs: `watchRelease` (another version on the site) and
+  `sayIfMixedPage` (the page's `mv-version` differs from its code).
 - `js/signin-guard.js` → every password screen's sign-in (voting-17): holds a device back
   after wrong tries (one shared account: a room's wrong passwords make Google pause
   sign-in for everyone, as on 2026-12-11), and keeps the device's failed sign-ins (time,

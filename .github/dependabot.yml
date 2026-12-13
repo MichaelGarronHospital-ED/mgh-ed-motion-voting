@@ -1,7 +1,9 @@
 # Monthly update check, one grouped pull request per kind of dependency.
 # Only the dev-only test tools and the workflow's actions: the site itself has
 # no npm dependencies (Firebase comes from gstatic.com; update the version in
-# js/db.js and tests/base.py by hand, as a release).
+# js/db.js, all three lines, and tests/base.py by hand, as a release.
+# test_versions.py checks they name one version, the tests refuse any other,
+# and CI asks gstatic that it exists).
 version: 2
 updates:
   - package-ecosystem: github-actions

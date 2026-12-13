@@ -12,9 +12,8 @@ import {
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
   isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal,
 } from "./db.js?v=voting-20";
-import { toast, icon, escapeHtml, siteAnswers } from "./util.js?v=voting-20";
+import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
-import { watchVersion } from "./version.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-20";
 import { wireMotions } from "./admin-motions.js?v=voting-20";
 import { wireResults } from "./admin-results.js?v=voting-20";
@@ -23,6 +22,7 @@ import { wireRecords } from "./records.js?v=voting-20";
 import { wireSettings } from "./admin-settings.js?v=voting-20";
 import { wireMeeting } from "./admin-meeting.js?v=voting-20";
 
+sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 document.title = ORG_NAME + " · Admin";
 // The code loaded: the "Starting..." line (there in case a browser mixes old
 // and new files after an update) goes.
@@ -161,8 +161,9 @@ function connWatch(on) {
     if (await siteAnswers() && connT && banners.has("conn")) { connSilent = true; setBanner("conn", DB_SILENT_MSG); }
   }, 60000);
 }
-// A newer version on the site (an update reached it while this tab was open).
-watchVersion(() => setBanner("version", `A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button> If this keeps showing, wait 10 minutes and reload.`));
+// Another version on the site (an update, or an update undone, reached it while
+// this tab was open). util.js watchRelease.
+watchRelease(() => setBanner("version", `A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button> If this keeps showing, wait 10 minutes and reload.`));
 $("banners").addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
 const NO_CONN = "No connection to the voting database. Open and Close will work again when it reconnects.";
 const DB_UPDATE_CONSOLE = "This page needs a database update that has not been published yet. Open and Close are off until it is.";
