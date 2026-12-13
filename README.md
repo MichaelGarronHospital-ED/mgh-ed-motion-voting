@@ -173,6 +173,9 @@ the record.
   how many seats). The winner is the option with the most points; for a one-pick
   question you can require more than half, and if nobody gets it, the Results tab offers
   **Run-off with the top two**. Ties are reported, never broken by the app.
+  On a phone, a one-pick question is voted with one tap. When people can pick more
+  than one, they tick their choices (or Abstain) and then tap **Submit vote**; until
+  they do, the ticks are marked "Not sent".
 - There are no proxy votes.
 
 ## Notes

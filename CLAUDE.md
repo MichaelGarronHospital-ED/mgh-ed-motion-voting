@@ -274,6 +274,12 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `seats` with points; a tie only when an option outside the winners equals the last
   winner; 0 points never wins; "more than half" (one pick) can end in a run-off of the
   top two (`runoffMotion`, logged as "runoff"). Options lock once voting starts.
+  On the phone, one pick is one tap. With several picks (voting-21) the tiles and
+  Abstain only choose and Submit vote sends; ticks not yet sent are marked "Not sent"
+  and a bar at the bottom of the screen says so and names what is recorded; the ballot
+  is locked while a send is on its way. The ticks are a draft (`draft` in `vote.js`)
+  that belongs to one motion and one name: Switch voter or Not you? starts the next
+  person with nothing ticked.
 - **Attendance, remote and receipts are claims, not proof** (everyone shares the ED
   password). A check-in (`meetings/{m}/attendance/{slug}`: in the room or remote) is one
   optional tap while the meeting is open (R7) and never needed to vote; the Admin console can
