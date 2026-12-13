@@ -11,7 +11,7 @@ import {
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
   isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
-  trashPoll, saveMissingNumbers, numbersToSave,
+  trashPoll, saveMissingNumbers, numbersToSave, passedAmendments,
 } from "./db.js?v=voting-21";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-21";
@@ -519,8 +519,16 @@ async function saveFlow(id) {
     if (p && p.amends) {
       setTimeout(() => {
         const q = S.polls.find((x) => x.id === id);
-        const nums = R.numbers();
-        if (q && q.result && q.result.outcome === "pass") toast(`Amendment ${nums[id] ? nums[id].number : ""} passed. Edit the main motion's wording to include it before opening.`);
+        if (!(q && q.result && q.result.outcome === "pass")) return;
+        // The main motion already voted has no Edit: the way to the amended
+        // wording is a re-vote (voting-22).
+        const main = S.polls.find((x) => x.id === q.amends);
+        const copy = main && main.supersededBy ? S.polls.find((x) => x.id === main.supersededBy && !x.deleted) : null;
+        if (main && main.status === "closed" && copy && copy.status === "draft") {
+          toast(`${cap(nameOf(q))} passed, but ${nameOf(main)} was already voted. Edit the wording of its re-vote to include it before opening.`);
+        } else if (main && main.status === "closed") {
+          toast(`${cap(nameOf(q))} passed, but ${nameOf(main)} was already voted. To vote on the amended wording, use Re-vote on ${nameOf(main)} and edit its wording before opening.`);
+        } else toast(`${cap(nameOf(q))} passed. Edit the main motion's wording to include it before opening.`);
       }, 2400);
     }
   } catch (e) {
@@ -571,6 +579,29 @@ async function draftTrashedOpen() {
 }
 R.draftTrashedOpen = draftTrashedOpen;
 
+// "motion 1", "amendment 1a" (its agenda number, else its saved one), else
+// "the main motion" / "the amendment"; cap() for the start of a sentence.
+function nameOf(p) {
+  if (!p) return "the motion";
+  const r = R.numbers()[p.id];
+  const num = (r && r.number) || (typeof p.number === "string" && p.number) || "";
+  return num ? `${p.amends ? "amendment" : "motion"} ${num}` : p.amends ? "the amendment" : "the main motion";
+}
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+// Opening or re-opening closes the motion that is open, with its result
+// saved: say so (voting-22), and say more when that is the motion this one
+// amends. Returns whether to go on. `again`: Re-open.
+function closeOthersOk(p, others, again) {
+  if (!others.length) return true;
+  const main = p.amends ? others.find((o) => o.id === p.amends) : null;
+  if (main) {
+    const mn = nameOf(main);
+    return confirm(`${cap(mn)} is open. ${again ? "Re-opening" : "Opening"} ${nameOf(p)} closes ${mn} now and saves its result, which phones and the projector show. Amendments are usually voted before the main motion opens. Close ${mn} and ${again ? "re-open" : "open"} the amendment?`);
+  }
+  return confirm(others.length === 1 ? `This closes ${nameOf(others[0])} and saves its result. Continue?` : "This closes the open motions and saves their results. Continue?");
+}
+
 // Open a draft motion (closing any other open motion first, with its result).
 async function openFlow(id) {
   const p = S.polls.find((x) => x.id === id) || {};
@@ -580,6 +611,18 @@ async function openFlow(id) {
   if (draftKids.length && !confirm(`Amendment ${n(draftKids[0].id)} hasn't been voted yet. Open the main motion anyway?`)) return;
   const main = p.amends ? S.polls.find((x) => x.id === p.amends) : null;
   if (main && main.status === "closed" && !confirm("The main motion has already been voted. Open this amendment anyway?")) return;
+  // An amendment passed: its change belongs in this motion's wording, which
+  // locks at the first vote (voting-22). A re-vote copy asks too.
+  const passed = p.status === "draft" ? passedAmendments(S.polls, id) : [];
+  if (passed.length) {
+    const names = passed.map(nameOf);
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+    const one = passed.length === 1;
+    if (!confirm(`${cap(list)} passed. Is ${one ? "its change" : "their change"} already in this motion's wording? OK opens the vote. Cancel lets you edit the wording first (it locks at the first vote).`)) {
+      toast(`Use Edit on ${nameOf(p).replace(/^the main motion$/, "this motion")} to put ${list}'s change${one ? "" : "s"} in.`);
+      return;
+    }
+  }
   let m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
   // Its meeting was left open from an earlier day: end it, and open this
   // motion (with its amendments) in today's meeting instead. A group with a
@@ -619,7 +662,7 @@ async function openFlow(id) {
   const drafted = await draftTrashedOpen();
   if (!drafted) return;
   const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
-  if (others.length && !confirm("This will close the currently open motion. Continue?")) return;
+  if (!closeOthersOk(p, others)) return;
   for (const o of others) { if (!(await closeFlow(o.id))) return; }
   try {
     await openPoll(id);
@@ -636,10 +679,17 @@ async function reopenFlow(id, reason) {
   const p = S.polls.find((x) => x.id === id) || {};
   const m = currentMeetings().find((x) => x.id === p.meetingId);
   if (m && m.status === "closed" && !confirm("This meeting has ended. Re-open anyway?")) return false;
+  // As Open asks (voting-22): the main motion was decided on its old wording.
+  const main = p.amends ? S.polls.find((x) => x.id === p.amends && !x.deleted) : null;
+  if (main && main.status === "closed") {
+    const mn = nameOf(main);
+    const then = main.supersededBy ? `put its change in the re-vote of ${mn} before opening that` : `use Re-vote on ${mn} to vote on the amended wording`;
+    if (!confirm(`${cap(mn)} has already been voted. Re-open ${nameOf(p)} anyway? If it passes, ${then}.`)) return false;
+  }
   const drafted = await draftTrashedOpen();
   if (!drafted) return false;
   const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
-  if (others.length && !confirm("This will close the currently open motion. Continue?")) return false;
+  if (!closeOthersOk(p, others, true)) return false;
   for (const o of others) { if (!(await closeFlow(o.id))) return false; }
   S.busy += 1;
   try {

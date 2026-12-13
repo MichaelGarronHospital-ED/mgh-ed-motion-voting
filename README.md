@@ -107,6 +107,11 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    in its meeting: its results belong there; re-vote it in the other meeting instead).
    Use **Up** and **Down** to reorder; **Add amendment** on a motion; **Details** for the
    mover, seconder and notes (editable any time, even after the vote).
+   **Amendments are voted before their motion.** When one passes, **Edit** the motion's
+   wording to include it before you open the motion (the wording locks at the first
+   vote); Open asks first. Opening an amendment while its motion is open closes that
+   motion and saves its result. If the motion was already voted, use **Re-vote** on it
+   and edit the re-vote's wording before opening it.
    **Numbers are kept:** once a motion opens, its number never changes, wherever it
    moves on the agenda, in the Trash, or archived. A motion not yet opened takes the next
    free number, so the agenda may skip a number or read out of order (1, 3, 2). An

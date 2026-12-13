@@ -3,6 +3,7 @@
 import {
   onVotesFor, clearVote, weightForVote, groupForVote, resultOf, outcomeWords, outcomeKind, clockTime,
   classify, rulesNeedUpdate, DB_UPDATE_MSG, sortMotions, getVotesFor, getLogFor, currentMeetings,
+  passedAmendments,
 } from "./db.js?v=voting-21";
 import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-21";
 import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-21";
@@ -148,7 +149,10 @@ function paintResults(el, poll, votes, loaded) {
   const top = `<div class="result-head">${statusPill(poll.status)}${eye}</div><h2 class="motion-text">${escapeHtml(poll.text)}</h2>`;
   // A draft has no count yet: no verdict, just the way to open it.
   if (poll.status === "draft") {
-    el.innerHTML = `${top}<p class="ed-hint">Not open yet.</p>
+    // As on its Motions row (voting-22): a passed amendment goes into the wording first.
+    const amended = passedAmendments(S.polls, poll.id).length
+      ? `<p class="ed-hint">An amendment to this motion passed. Edit this motion's wording (Motions tab) to include it before opening.</p>` : "";
+    el.innerHTML = `${top}<p class="ed-hint">Not open yet.</p>${amended}
       <div class="row"><button type="button" class="ed-btn ed-btn-filled" id="r-open" ${R.canOpenClose() ? "" : "disabled"}>Open voting</button></div>`;
     $("r-open").addEventListener("click", () => R.openFlow(poll.id));
     if ($("hide-live")) $("hide-live").addEventListener("click", toggleHideLive);

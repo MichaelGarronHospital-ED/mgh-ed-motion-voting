@@ -14,7 +14,7 @@ import zipfile
 import harness as h
 from base import Base
 from test_saved_results import seed_open, wait_result, NOW
-from test_voter_board import seed_closed_saved, build_board
+from test_voter_board import seed_closed_saved, build_board, saved_result
 
 TODAY = time.strftime("%Y-%m-%d")
 
@@ -532,12 +532,13 @@ class TestMeetingByDate(Console):
         pg = self.console(seed)
         before = self.numbers_in(pg, "old")
         self.assertEqual(before, {"zz1": "1", "aa2": "2", "bb3": "2a"})
-        msgs = self.dialogs(pg, [True])
+        msgs = self.dialogs(pg, [True, True])
         h.tab(pg, "motions")
         pg.click('#motion-list button[data-act="open"][data-id="aa2"]')
         pg.wait_for_function("() => window.__store.get('polls/aa2').status === 'open'")
-        self.assertEqual(len(msgs), 1)
-        self.assertIn("a motion in this group was opened or voted in it", msgs[0])
+        self.assertEqual(len(msgs), 2)
+        self.assertIn("Amendment 2a passed. Is its change already in this motion's wording?", msgs[0])   # voting-22
+        self.assertIn("a motion in this group was opened or voted in it", msgs[1])
         for p in ("zz1", "aa2", "bb3"):
             self.assertEqual(h.get(pg, f"polls/{p}")["meetingId"], "old")
         self.assertEqual(self.numbers_in(pg, "old"), before)
@@ -551,11 +552,12 @@ class TestMeetingByDate(Console):
             seed_motion(pg, "d1", "Main motion, not voted yet", meeting="old")
             seed_closed_saved(pg, "c1a", NOW - DAY_MS + 30000, meetingId="old", ballots=3, amends="d1")
         pg = self.console(seed)
-        msgs = self.dialogs(pg)
+        msgs = self.dialogs(pg, [True])   # yes, the passed amendment is in its wording (voting-22)
         h.tab(pg, "motions")
         pg.click('#motion-list button[data-act="open"][data-id="d1"]')
         pg.wait_for_timeout(400)
-        self.assertEqual(len(msgs), 1)
+        self.assertEqual(len(msgs), 2)
+        self.assertIn("a motion in this group was opened or voted in it", msgs[1])
         self.assertEqual(h.get(pg, "polls/d1")["status"], "draft")
         self.assertEqual(h.get(pg, "polls/d1")["meetingId"], "old")
         self.assertEqual(h.get(pg, "meetings/old")["status"], "open")
@@ -1264,7 +1266,7 @@ class TestAgenda(Console):
         pg.click('#motion-list button[data-act="open"][data-id="d1"]')
         pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
         pg.wait_for_timeout(500)
-        self.assertFalse([q for q in pg.evaluate("window.__asked") if "currently open motion" in q])
+        self.assertFalse([q for q in pg.evaluate("window.__asked") if "This closes" in q])   # the close question (voting-22 words)
         o2 = h.get(pg, "polls/o2")
         self.assertEqual((o2["status"], "result" in o2), ("draft", False))
         self.assertEqual([l["action"] for l in self.logs(pg) if l.get("pollId") == "o2"], ["trash"])
@@ -1299,7 +1301,7 @@ class TestAgenda(Console):
         pg.click('#motion-list button[data-act="open"][data-id="d1"]')
         pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
         pg.wait_for_function("() => window.__store.get('polls/o3').status === 'draft'")
-        self.assertFalse([q for q in pg.evaluate("window.__asked") if "currently open motion" in q])
+        self.assertFalse([q for q in pg.evaluate("window.__asked") if "This closes" in q])   # the close question (voting-22 words)
         self.assertNotIn("result", h.get(pg, "polls/o3"))
         self.assertFalse(self.logs(pg, "close"))
 
@@ -1578,6 +1580,149 @@ class TestAgenda(Console):
         self.assertEqual(msgs, ["Amendment 1a hasn't been voted yet. Open the main motion anyway?"])
         self.assertEqual(h.get(pg, "polls/m")["status"], "draft")
 
+    # Amendment order (voting-22, G14): amendments are voted before their main
+    # motion, and a passed one is edited into the main wording before it opens.
+    def dialogs(self, pg, ok=None):
+        """Every confirm() the console asks, answered Cancel (or OK once
+        ok["yes"] is set)."""
+        msgs = []
+        ok = ok if ok is not None else {}
+        pg.on("dialog", lambda d: (msgs.append(d.message), d.accept() if ok.get("yes") else d.dismiss()))
+        return msgs
+
+    def test_opening_main_motion_asks_about_a_passed_amendment(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_motion(pg, "m", "Approve the summer schedule as circulated.")
+            seed_closed_saved(pg, "a", NOW - 60000, text="Amendment: add Dec 24.", amends="m", meetingId="m1", number="1a")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        self.assertIn("An amendment to this motion passed", pg.inner_text("#motion-list"))
+        ok = {}
+        msgs = self.dialogs(pg, ok)
+        pg.click('#motion-list button[data-act="open"][data-id="m"]')
+        pg.wait_for_timeout(300)
+        self.assertEqual(msgs, ["Amendment 1a passed. Is its change already in this motion's wording? "
+                                "OK opens the vote. Cancel lets you edit the wording first (it locks at the first vote)."])
+        self.assertEqual(h.get(pg, "polls/m")["status"], "draft")
+        self.assertIn("Use Edit on motion 1 to put amendment 1a's change in.", pg.inner_text("#toast"))
+        ok["yes"] = True
+        pg.click('#motion-list button[data-act="open"][data-id="m"]')
+        pg.wait_for_function("() => window.__store.get('polls/m').status === 'open'")
+
+    def test_results_draft_card_says_an_amendment_passed(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_motion(pg, "m", "Approve the summer schedule as circulated.")
+            seed_closed_saved(pg, "a", NOW - 60000, text="Amendment: add Dec 24.", amends="m", meetingId="m1", number="1a")
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        pg.select_option("#results-selector select", "m")
+        pg.wait_for_selector("#results-body #r-open")
+        self.assertIn("An amendment to this motion passed", pg.inner_text("#results-body"))
+
+    def test_opening_an_amendment_of_an_open_motion_says_the_result_is_saved(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_open(pg, "m", text="Approve the summer schedule as circulated.", ballots=h.GROUP1[:3], meetingId="m1", number="1")
+            seed_motion(pg, "a", "Amendment: add Dec 24.", amends="m")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.click('#motion-list details.row-more[data-id="m"] summary')
+        pg.click('#motion-list button[data-act="amend"][data-id="m"]')
+        self.assertIn("Motion 1 is open. Opening this amendment closes motion 1 and saves its result.",
+                      pg.inner_text('#motion-list form[data-amend="m"]'))
+        pg.click('#motion-list button[data-act="amend-cancel"][data-id="m"]')
+        msgs = self.dialogs(pg)
+        pg.click('#motion-list button[data-act="open"][data-id="a"]')
+        pg.wait_for_timeout(300)
+        self.assertEqual(msgs, ["Motion 1 is open. Opening amendment 1a closes motion 1 now and saves its result, which "
+                                "phones and the projector show. Amendments are usually voted before the main motion opens. "
+                                "Close motion 1 and open the amendment?"])
+        m = h.get(pg, "polls/m")
+        self.assertEqual((m["status"], m.get("result")), ("open", None))
+        self.assertEqual(h.get(pg, "polls/a")["status"], "draft")
+
+    def test_opening_another_motion_says_the_open_ones_result_is_saved(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_open(pg, "m", text="Approve the summer schedule as circulated.", ballots=h.GROUP1[:3], meetingId="m1", number="1")
+            seed_motion(pg, "n", "Approve the winter schedule.", order=1)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        msgs = self.dialogs(pg)
+        pg.click('#motion-list button[data-act="open"][data-id="n"]')
+        pg.wait_for_timeout(300)
+        self.assertEqual(msgs, ["This closes motion 1 and saves its result. Continue?"])
+        self.assertEqual(h.get(pg, "polls/m")["status"], "open")
+
+    def test_amendment_passed_after_main_points_to_revote(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_closed_saved(pg, "m", NOW - 120000, text="Approve the summer schedule as circulated.", meetingId="m1", number="1")
+            seed_open(pg, "a", text="Amendment: add Dec 24.", ballots=h.GROUP1[:30], meetingId="m1", amends="m", number="1a")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="close"][data-id="a"]')
+        wait_result(pg, "a")
+        self.assertEqual(h.get(pg, "polls/a")["result"]["outcome"], "pass")
+        pg.wait_for_function("() => document.getElementById('toast').textContent.includes('Amendment 1a passed')", timeout=5000)
+        said = pg.inner_text("#toast")
+        self.assertEqual(said, "Amendment 1a passed, but motion 1 was already voted. To vote on the amended wording, "
+                               "use Re-vote on motion 1 and edit its wording before opening.")
+
+    def test_revote_copy_of_main_reminds_about_the_passed_amendment(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_closed_saved(pg, "m", NOW - 120000, text="Approve the summer schedule as circulated.", meetingId="m1",
+                              number="1", supersededBy="r")
+            seed_closed_saved(pg, "a", NOW - 60000, text="Amendment: add Dec 24.", amends="m", meetingId="m1", number="1a")
+            seed_motion(pg, "r", "Approve the summer schedule as circulated.", order=0.5, revoteOf="m", round=2,
+                        revoteReason="The amendment passed after the vote.")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        row = pg.locator('#motion-list .poll-item', has=pg.locator('button[data-act="open"][data-id="r"]'))
+        self.assertIn("An amendment to this motion passed", row.inner_text())
+        msgs = self.dialogs(pg)
+        pg.click('#motion-list button[data-act="open"][data-id="r"]')
+        pg.wait_for_timeout(300)
+        self.assertEqual(len(msgs), 1)
+        self.assertTrue(msgs[0].startswith("Amendment 1a passed. Is its change already in this motion's wording?"), msgs)
+        self.assertEqual(h.get(pg, "polls/r")["status"], "draft")
+
+    def test_revote_copy_is_not_reminded_of_an_amendment_voted_before_the_original(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_closed_saved(pg, "a", NOW - 300000, text="Amendment: add Dec 24.", amends="m", meetingId="m1", number="1a")
+            seed_closed_saved(pg, "m", NOW - 120000, text="Approve the summer schedule, with Dec 24.", meetingId="m1",
+                              number="1", supersededBy="r")
+            seed_motion(pg, "r", "Approve the summer schedule, with Dec 24.", order=0.5, revoteOf="m", round=2,
+                        revoteReason="Counted wrong.")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        row = pg.locator('#motion-list .poll-item', has=pg.locator('button[data-act="open"][data-id="r"]'))
+        self.assertNotIn("An amendment to this motion passed", row.inner_text())
+
+    def test_reopening_amendment_after_main_voted_warns(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_closed_saved(pg, "a", NOW - 300000, text="Amendment: add Dec 24.", amends="m", meetingId="m1", number="1a",
+                              result=saved_result(outcome="fail", favour=10, against=20))
+            seed_closed_saved(pg, "m", NOW - 120000, text="Approve the summer schedule as circulated.", meetingId="m1", number="1")
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        pg.select_option("#results-selector select", "a")
+        pg.wait_for_timeout(200)
+        pg.click("#r-open")
+        pg.fill("#reopen-reason", "Closed early by mistake.")
+        msgs = self.dialogs(pg)
+        pg.click("#reopen-go")
+        pg.wait_for_timeout(400)
+        self.assertEqual(msgs, ["Motion 1 has already been voted. Re-open amendment 1a anyway? "
+                                "If it passes, use Re-vote on motion 1 to vote on the amended wording."])
+        a = h.get(pg, "polls/a")
+        self.assertEqual((a["status"], a["result"]["outcome"]), ("closed", "fail"))
+
     def test_open_saves_the_agenda_number_and_voters_see_the_amendment(self):
         def seed(pg):
             seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
@@ -1591,6 +1736,25 @@ class TestAgenda(Console):
         live = h.get(pg, "config/live")
         self.assertEqual((live["open"]["number"], live["open"]["amendsNumber"]), ("1a", "1"))
         self.assertEqual(live["open"]["amendsText"], "Approve the summer schedule as circulated.")
+
+    def test_passed_amendments_unit(self):
+        pg = self.console()
+        r = pg.evaluate("""async () => { const c = await import('./js/count.js?v=' + window.__V);
+            const pass = { outcome: 'pass' }, fail = { outcome: 'fail' };
+            const polls = [
+              { id: 'm', status: 'closed', openedAt: 100, supersededBy: 'r' },
+              { id: 'r', status: 'draft', revoteOf: 'm' },
+              { id: 'before', amends: 'm', order: 0, closedAt: 50, result: pass },    // voted before m opened
+              { id: 'after', amends: 'm', order: 1, closedAt: 200, result: pass },
+              { id: 'failed', amends: 'm', order: 2, closedAt: 210, result: fail },
+              { id: 'trashed', amends: 'm', order: 3, closedAt: 220, result: pass, deleted: true },
+              { id: 'replaced', amends: 'm', order: 4, closedAt: 230, result: pass, supersededBy: 'again' },
+              { id: 'again', amends: 'm', order: 4.5, closedAt: 240, result: fail },
+              { id: 'own', amends: 'r', order: 5, closedAt: 300, result: pass },
+            ];
+            return [c.passedAmendments(polls, 'm').map((p) => p.id), c.passedAmendments(polls, 'r').map((p) => p.id),
+                    c.passedAmendments(polls, 'nothing')]; }""")
+        self.assertEqual(r, [["before", "after"], ["after", "own"], []])
 
     def test_parse_agenda_unit(self):
         pg = self.console()
