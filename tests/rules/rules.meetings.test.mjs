@@ -76,6 +76,33 @@ describe("meetings", () => {
     un();
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
+  it("the real move of only the drafts (voting-21): a voted main motion stays, its draft amendments move with their own place", async () => {
+    const a = await app();
+    as(leader());
+    const result = { v: 1, kind: "motion", outcome: "pass", totalVotes: 1, quorumCount: 1, quorumNeeded: 1, eligible: 1, rule: {}, savedAt: past(), weight: { favour: 1, against: 0, abstain: 0 }, count: { favour: 1, against: 0, abstain: 0 } };
+    await seed("polls/c1", { text: "Main motion", order: 0, status: "closed", voteCount: 1, archived: false, deleted: false, meetingId: "m1", result });
+    await seed("polls/d1b", { text: "Second amendment", order: 1, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1", amends: "c1" });
+    await seed("polls/d1c", { text: "Amendment to it", order: 0, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m1", amends: "d1b" });
+    await seed("meetings/m2", { title: "Today", date: "2026-11-21", status: "planned", deleted: false });
+    const polls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+    const meetings = async () => (await getDocs(collection(leader(), "meetings"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+    const sync = async () => { a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings()); };
+    a.forgetBoard();
+    await sync();
+    await a.ensureBoard();
+    await sync();
+    let moved;
+    await assertSucceeds((async () => { moved = await a.moveToMeeting("c1", "m2", { draftsOnly: true }); })());
+    assert.equal(moved, 2);
+    assert.equal((await readRaw("polls/c1")).meetingId, "m1");
+    assert.deepEqual((await readRaw("polls/c1")).result, result);
+    assert.equal((await readRaw("polls/d1b")).meetingId, "m2");
+    assert.equal((await readRaw("polls/d1b")).order, 0);
+    assert.equal((await readRaw("polls/d1c")).meetingId, "m2");
+    const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).filter((e) => e.action === "move");
+    assert.deepEqual(logs.map((e) => e.pollId), ["d1b"]);
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
 });
 
 describe("change-log retention", () => {
