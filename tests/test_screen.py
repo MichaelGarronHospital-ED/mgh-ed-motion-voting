@@ -64,6 +64,31 @@ class Screen(Base):
         pg.wait_for_selector(".screen-tally")
         self.assertIn("10 pts", pg.inner_text("#screen"))
 
+    def test_reload_mid_vote_waits_for_ballots(self):
+        """A projector (re)opened mid-vote says 'Counting votes...' until the
+        ballots arrive: never '0 of 48 eligible voters have voted', and no
+        for and against bars, even with the live count ticked."""
+        pg = self.screen()
+        pg.evaluate("window.__store.stall('polls/p1/votes')")
+        h.seed(pg, "config/screen", {"showQr": True, "showTally": True, "timer": None})
+        seed_open(pg, ballots=h.GROUP1[:10])
+        build_board(pg)
+        pg.wait_for_selector(".screen-motion")
+        pg.wait_for_timeout(300)
+        text = pg.inner_text("#screen")
+        self.assertIn("Counting votes...", text)
+        self.assertNotIn("0 of", text)
+        self.assertNotIn("eligible voters have voted", text)
+        self.assertEqual(pg.locator(".screen-count").count(), 0)
+        self.assertEqual(pg.locator(".screen-tally").count(), 0)
+        self.assertEqual(pg.locator(".screen-quorum").count(), 0)
+        pg.evaluate("window.__store.release('polls/p1/votes')")
+        pg.wait_for_selector(".screen-tally")
+        text = pg.inner_text("#screen")
+        self.assertIn(f"of {h.ELIGIBLE} eligible voters have voted", text)
+        self.assertIn("10 pts", text)
+        self.assertNotIn("Counting votes...", text)
+
     def test_screen_shows_turnout_and_quorum_progress(self):
         pg = self.screen()
         seed_open(pg, ballots=h.GROUP1[:17] + h.COURTESY[:3])

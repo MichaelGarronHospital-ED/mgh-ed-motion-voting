@@ -524,6 +524,104 @@ class TestConsoleBoard(Base):
         self.assertEqual(first, "e299")            # newest first
 
 
+class TestBoardLogic(Base):
+    """What phones and the projector are shown is built by js/board.js alone.
+    These pin its choices directly (pure functions, no page actions)."""
+
+    def board(self, body):
+        """Run `body` with board.js as `b` and `ts(ms)` for a server time."""
+        return self.page.evaluate("""async () => {
+            const b = await import('./js/board.js?v=' + window.__V);
+            const ts = (ms) => window.__store.ts(ms);
+            const P = (id, extra) => ({ id, text: 'Motion ' + id, status: 'closed', archived: false, deleted: false, order: 0, ...extra });
+            %s
+        }""" % body)
+
+    def setUp(self):
+        super().setUp()
+        self.voter()
+
+    def test_board_meeting_is_the_last_ended(self):
+        r = self.board("""
+            const a = { id: 'mA', title: 'March', status: 'closed', endedAt: ts(1000000) };
+            const c = { id: 'mC', title: 'June', status: 'closed', endedAt: ts(3000000) };
+            const later = { id: 'mL', title: 'Trashed', status: 'closed', endedAt: ts(9000000), deleted: true };
+            const arch = { id: 'mR', title: 'Archived', status: 'closed', endedAt: ts(8000000), archived: true };
+            const open = { id: 'mO', title: 'Today', status: 'open' };
+            const id = (m) => (m ? m.id : null);
+            return {
+              ac: id(b.boardMeeting([a, c])), ca: id(b.boardMeeting([c, a])),
+              hidden: id(b.boardMeeting([later, a, arch, c])),
+              open: id(b.boardMeeting([a, open, c])),
+              openTrashed: id(b.boardMeeting([a, { ...open, deleted: true }])),
+              planned: id(b.boardMeeting([{ id: 'mP', status: 'planned' }])),
+              board: b.buildBoard([P('p1', { meetingId: 'mA', closedAt: ts(900000) }), P('p2', { meetingId: 'mC', closedAt: ts(2900000) })], [c, a]).meeting.id,
+            };""")
+        self.assertEqual(r, {"ac": "mC", "ca": "mC", "hidden": "mC", "open": "mO", "openTrashed": "mA",
+                             "planned": None, "board": "mC"})
+
+    def test_open_motion_trashed_or_archived_is_not_offered(self):
+        r = self.board("""
+            const open = (extra) => b.buildBoard([P('p1', { status: 'open', ...extra })], []).open;
+            return { shown: open({}) && open({}).id, archived: open({ archived: true }), deleted: open({ deleted: true }) };""")
+        self.assertEqual(r, {"shown": "p1", "archived": None, "deleted": None})
+
+    def test_board_results_follow_the_agenda_not_the_list(self):
+        r = self.board("""
+            const m = { id: 'm1', status: 'closed', endedAt: ts(5000000) };
+            const polls = [
+              P('pa', { meetingId: 'm1', order: 2, closedAt: ts(4000000) }),
+              P('pz', { meetingId: 'm1', order: 0, closedAt: ts(4100000) }),
+              P('pm', { meetingId: 'm1', order: 1, closedAt: ts(4200000) }),
+            ];
+            const r = b.buildBoard(polls, [m]).results;
+            return { keys: Object.keys(r), pos: Object.keys(r).map((k) => r[k].pos), nums: Object.keys(r).map((k) => r[k].number) };""")
+        self.assertEqual(r, {"keys": ["pz", "pm", "pa"], "pos": [0, 1, 2], "nums": ["1", "2", "3"]})
+
+    def test_prior_outcome_is_the_latest_earlier_count(self):
+        r = self.board("""
+            const res = (outcome, f, a) => ({ outcome, weight: { favour: f, against: a, abstain: 0 }, rule: { threshold: 'majority', tieRule: 'tie' } });
+            const p = P('p1', { closedAt: ts(4000000), reopenCount: 2, priorResults: [res('fail', 3, 9), res('noq', 2, 1)] });
+            const e = b.buildBoard([p], []).results.p1;
+            return [e.priorOutcome.outcome, e.priorOutcome.weight];""")
+        self.assertEqual(r, ["noq", {"favour": 2, "against": 1}])
+
+    def test_history_leaves_out_a_motion_with_no_saved_result(self):
+        """A closed motion whose result is not saved yet stays out of past
+        results (and its missing result would make the real database refuse
+        the whole history write)."""
+        r = self.board("""
+            const polls = [P('old', { closedAt: ts(1000000), result: { outcome: 'pass' } }),
+                           P('unsaved', { closedAt: ts(1100000) })];
+            return b.buildHistory(polls, [], { results: {} }).entries.map((e) => e.id);""")
+        self.assertEqual(r, ["old"])
+
+    def test_board_patch_keeps_times_and_writes_new_entries_whole(self):
+        r = self.board("""
+            const entry = (extra) => ({ pos: 0, number: null, text: 'Motion', kind: 'motion', threshold: 'majority', result: null,
+              closedAt: null, revoteOf: null, revoteReason: null, supersededBy: null, reopenCount: 0, priorOutcome: null, ...extra });
+            const cur = { v: 2, meeting: null, open: null, lastClosedId: 'p1',
+                          results: { p1: entry({ closedAt: ts(1000), text: 'Old wording' }) } };
+            const next = { v: 2, meeting: null, open: null, lastClosedId: 'p2',
+                           results: { p1: entry({ closedAt: ts(5000), text: 'New wording' }), p2: entry({ pos: 1, closedAt: null }) } };
+            const ops = b.boardPatch(cur, next, (id) => 'SERVER-TIME-' + id);
+            const same = b.boardPatch(cur, { ...cur }, () => 'X');
+            return { ops: ops.map(([p, v]) => [p.join('/'), v]), same };""")
+        ops = dict(r["ops"])
+        # an existing entry: patched key by key, its time never touched
+        self.assertEqual(ops.get("results/p1/text"), "New wording")
+        self.assertNotIn("results/p1", ops)
+        self.assertFalse([p for p in ops if p.startswith("results/p1/") and p.endswith("At")], ops)
+        # a new entry: written whole, its closing time from timeFor
+        self.assertIn("results/p2", ops)
+        self.assertEqual(ops["results/p2"]["closedAt"], "SERVER-TIME-p2")
+        self.assertEqual(ops["results/p2"]["pos"], 1)
+        self.assertEqual(ops["results/p2"]["text"], "Motion")
+        # the latest closed motion moves
+        self.assertEqual(ops.get("lastClosedId"), "p2")
+        self.assertEqual(r["same"], [])
+
+
 class TestRevote(Base):
     allowed_errors = ("permission-denied",)
     def test_revote_keeps_the_original_result_and_links_both(self):
