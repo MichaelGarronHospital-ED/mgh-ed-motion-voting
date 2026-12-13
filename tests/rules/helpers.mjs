@@ -2,7 +2,7 @@
 // seeding, and the page code itself (js/db.js), run against the emulator.
 import { readFileSync } from "node:fs";
 import { initializeTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, setDoc, Timestamp, serverTimestamp } from "firebase/firestore";
+import { doc, collection, setDoc, writeBatch, deleteField, Timestamp, serverTimestamp } from "firebase/firestore";
 
 export let testEnv;
 export async function setUp() {
@@ -77,3 +77,36 @@ export async function app() {
   return appMod;
 }
 export function as(db) { globalThis.__appDb = db; return db; }
+
+// ---- saved results: shared by rules.results and rules.frozen ----
+// Close a motion and save its result with the REAL page code (closeMotion,
+// then saveResult), as the console does. `openedAt` is the opening it closes.
+export async function closeAndSave(id, openedAt) {
+  const a = await app();
+  as(leader());
+  const votes = await a.getVotesFromServer(id);
+  await a.closeMotion(id, { openedAt, votes });
+  return a.saveResult(id);
+}
+// A well-formed saved result, as saveResult writes it.
+export const resultObj = (extra = {}) => ({
+  v: 1, kind: "motion", outcome: "pass", weight: { favour: 1, against: 0.5, abstain: 0 },
+  count: { favour: 1, against: 1, abstain: 0 }, totalVotes: 2, quorumCount: 2, quorumNeeded: 24, eligible: 48,
+  rule: { v: 1, weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 50, threshold: "majority", tieRule: "tie" },
+  closedAt: null, savedAt: serverTimestamp(), savedBy: "close", ...extra,
+});
+// A hand-made re-open of a saved motion: a change-log entry (logData; none if
+// null) and the motion update in one batch. By default the update is exactly
+// what reopenMotion sends. `edit(update)` may add, drop or change one field
+// before the commit, so a test can break one thing at a time.
+export async function reopenWrites(L, logData, priorOverride, edit, id = "m1") {
+  const cur = await readRaw(`polls/${id}`);
+  const b = writeBatch(L);
+  const logRef = doc(collection(L, "log"));
+  if (logData) b.set(logRef, { at: serverTimestamp(), ...logData });
+  const upd = { status: "open", openedAt: serverTimestamp(), result: deleteField(), lockedGroups: deleteField(),
+    priorResults: priorOverride || [...(cur.priorResults || []), cur.result], reopenCount: 1, lastLog: logRef.id };
+  if (edit) edit(upd, cur);
+  b.update(doc(L, `polls/${id}`), upd);
+  return b.commit();
+}

@@ -36,7 +36,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   run one after another. `app-loader.mjs` lets them run the REAL page code (`js/db.js`)
   against the emulator, with Firebase swapped for the npm SDK (never the live project).
   `rules.listeners` checks every source each page reads is readable under these rules.
-  Run after any change to `firestore.rules`.
+  `rules.frozen` breaks one thing at a time on saved, re-opened and re-voted motions, ballots
+  and results: every refused write there has a twin without the bad part that must pass, so
+  dropping any one check from `firestore.rules` fails a test. Keep that pattern for new
+  refusals. Run after any change to `firestore.rules`.
 - **GitHub Actions:** `.github/workflows/tests.yml` runs both sets (rules on the emulator,
   browser tests in Chromium) on every push to any branch and every pull request. Free on a
   public repo. Actions are pinned by commit hash; runner image `ubuntu-24.04`.
