@@ -200,6 +200,51 @@ class TestVoterBoard(Base):
         self.assertEqual(pg.get_attribute('button[data-c="favour"]', "aria-pressed"), "false")
         self.assertIsNone(h.get(pg, f"polls/p1/votes/{h.slugify(h.GROUP1[1])}"))
 
+    def test_a_busy_database_says_busy_not_no_connection(self):
+        """voting-21 (F297): when the whole room votes at once, a vote the
+        database gave up on ("aborted", "failed-precondition") says so, not
+        "No connection", which sent voters to check a Wi-Fi that was fine."""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        for code in ("aborted", "failed-precondition"):
+            pg.evaluate(f"window.__store.failTx('{code}', 1)")
+            pg.click('button[data-c="favour"]')
+            pg.wait_for_selector("text=Not sent: many people are voting at once. Wait a few seconds and tap again.")
+            text = pg.inner_text("#app") + pg.inner_text("#toast")
+            self.assertNotIn("No connection", text)
+            self.assertIsNone(h.get(pg, f"polls/p1/votes/{h.slugify(h.GROUP1[1])}"))
+        # The next tap goes through.
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_function(f"() => window.__store.get('polls/p1/votes/{h.slugify(h.GROUP1[1])}')")
+
+    def test_two_quick_taps_land_in_order(self):
+        """voting-21 (F423): a voter who already voted taps Against, then
+        Abstain before the first answer: the second tap is what is stored, and
+        the phone never says "tell leadership". (The rules' refusal of the
+        slower change is covered on the emulator in rules.contention.)"""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        slug = h.slugify(h.GROUP1[1])
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_function(f"() => (window.__store.get('polls/p1/votes/{slug}') || {{}}).choice === 'favour'")
+        pg.wait_for_selector(".receipt-line")
+        pg.evaluate(f"window.__store.stall('polls/p1/votes/{slug}')")
+        pg.click('button[data-c="against"]')
+        pg.click('button[data-c="abstain"]')
+        pg.wait_for_timeout(150)
+        pg.evaluate(f"window.__store.release('polls/p1/votes/{slug}')")
+        pg.wait_for_function(f"() => (window.__store.get('polls/p1/votes/{slug}') || {{}}).choice === 'abstain'")
+        pg.wait_for_timeout(300)
+        self.assertEqual(h.get(pg, f"polls/p1/votes/{slug}")["choice"], "abstain")
+        self.assertEqual(pg.get_attribute('button[data-c="abstain"]', "aria-pressed"), "true")
+        text = pg.inner_text("#app") + pg.inner_text("#toast")
+        self.assertNotIn("tell leadership", text)
+
     def test_vote_refused_after_close_says_closed(self):
         pg = self.voter()
         seed_open(pg, ballots=[])
