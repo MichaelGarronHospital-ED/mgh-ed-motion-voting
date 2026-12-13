@@ -115,6 +115,11 @@ function votedName(p, nums) {
 // already show its number; fix round 10). "was already voted" or "is open for voting".
 const openNoVote = (p) => p.status === "open" && !((p.voteCount || 0) > 0) && !p.result;
 const votedWas = (p) => (openNoVote(p) ? "is open for voting" : "was already voted");
+// "Motion 2" for an archived motion, from its agenda number (else its wording).
+function archivedName(p, nums) {
+  const r = nums[p.id];
+  return r ? `${p.amends ? "Amendment" : "Motion"} ${r.number}` : `"${p.text}"`;
+}
 
 // The Add form is open by default only while the meeting on screen has no motions.
 function syncAddForm(empty) {
@@ -258,6 +263,9 @@ function motionRow(p, agenda) {
       <div class="row"><button type="button" class="ed-btn ed-btn-filled btn-sm" data-act="save" data-id="${id}">Save</button>
         <button type="button" class="ed-btn ed-btn-plain btn-sm" data-act="cancel" data-id="${id}">Cancel</button></div></div>`;
   }
+  // An amendment whose motion is archived (by an older console, before fix
+  // round 11) says so: it never reads as an amendment to the motion above it.
+  const orphan = agenda && p.amends ? S.polls.find((x) => x.id === p.amends && x.archived && !x.deleted) : null;
   const amendPassed = S.polls.some((a) => a.amends === p.id && a.result && a.result.outcome === "pass") && p.status === "draft";
   const times = [p.status !== "draft" && p.openedAt && `Opened ${clockTime(p.openedAt)}`, p.status === "closed" && p.closedAt && `closed ${clockTime(p.closedAt)}`].filter(Boolean).join(", ");
   const meetings = currentMeetings().filter((m) => !m.deleted && m.id !== p.meetingId);
@@ -306,6 +314,7 @@ function motionRow(p, agenda) {
     <div class="text"><div class="meta">${num ? `<span class="agenda-num">${escapeHtml(num)}</span>` : ""}${statusPill(p.status)}${p.amends ? '<span class="ed-pill ed-pill-quiet">Amendment</span>' : ""}${p.kind === "choice" ? `<span class="ed-pill ed-pill-quiet">${p.style === "election" ? "Election" : "Question"}</span>` : ""}${(p.threshold || (p.rule && p.rule.threshold)) === "twoThirds" ? '<span class="ed-pill ed-pill-quiet">Two-thirds</span>' : ""}${locked ? `<span class="locknote" title="${lockWords}">${icon("lock", 16)}<span class="sr">${lockWords}</span></span>` : ""}</div>
       <p>${escapeHtml(p.text)}</p>
       ${p.kind === "choice" ? `<p class="ed-hint">${escapeHtml((p.options || []).map((o) => o.label).join(", "))}. ${p.seats > 1 ? `Pick up to ${p.seats}.` : "Pick 1."}${p.seats === 1 && p.threshold === "majority" ? " Winner needs more than half." : ""}</p>` : ""}
+      ${orphan ? `<p class="ed-hint">${escapeHtml(`Amendment to ${archivedName(orphan, numbers())}, which is archived (listed under Archived).`)}</p>` : ""}
       ${amendPassed ? `<p class="ed-hint">An amendment to this motion passed. Edit this motion's wording to include it before opening.</p>` : ""}
       ${details}</div>
     <div class="row acts">
@@ -425,9 +434,26 @@ export async function motionAction(act, id) {
     }
     if (await guard(moveToMeeting(id, m.id), `Moved to ${meetingLabel(m)}.`)) movingId = null;
   } else if (act === "archive") {
-    await guard(setArchived(id, true), "Motion archived.");
+    // Its amendments go with it, in the same write (fix round 11): left on the
+    // agenda they would sit under the motion before it, numbered as its own.
+    const pollOf = (k) => polls.find((p) => p.id === k) || {};
+    const kids = groupIds(polls.filter((p) => !p.deleted), id).slice(1).filter((k) => !pollOf(k).archived);
+    const openKid = kids.map(pollOf).find((p) => p.status === "open");
+    if (openKid) { toast(`Not archived: ${votedName(openKid, nums)} is open for voting. Close it first.`); return; }
+    if (kids.length && !confirm(`Archive this motion and its ${kids.length} amendment${kids.length === 1 ? "" : "s"}? They are hidden from voters and keep their numbers. An amendment is never left on the agenda without its motion.`)) return;
+    await guard(setArchived(id, true, kids), kids.length ? "Motion and its amendments archived." : "Motion archived.");
   } else if (act === "unarchive") {
-    await guard(setArchived(id, false), "Motion unarchived.");
+    // An amendment comes back only with its motion (fix round 11).
+    const pollOf = (k) => polls.find((p) => p.id === k) || {};
+    const parent = pollOf(id).amends ? polls.find((p) => p.id === pollOf(id).amends && !p.deleted) : null;
+    if (parent && parent.archived) {
+      const name = archivedName(parent, nums);
+      toast(`Not unarchived: its ${parent.amends ? "amendment" : "motion"}, ${name}, is archived. Unarchive ${name} first: an amendment never stands on the agenda without its motion.`);
+      return;
+    }
+    const kids = groupIds(polls.filter((p) => !p.deleted), id).slice(1).filter((k) => pollOf(k).archived);
+    const withKids = kids.length > 0 && confirm(`Also unarchive its ${kids.length} amendment${kids.length === 1 ? "" : "s"}?`);
+    await guard(setArchived(id, false, withKids ? kids : []), withKids ? "Motion and its amendments unarchived." : "Motion unarchived.");
   } else if (act === "edit") {
     editingId = id; renderMotions();
   } else if (act === "cancel") {

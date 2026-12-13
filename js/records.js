@@ -194,7 +194,9 @@ function meetingTables({ m, recs, log, attendance = [] }) {
     if (p.supersededBy) notes.push("Replaced by a re-vote");
     if ((p.priorResults || []).length) notes.push(`Re-opened ${p.priorResults.length} time(s); earlier count: ${outcomeWords(p.priorResults[p.priorResults.length - 1], "record")}`);
     motions.push([r.number, p.text, p.amends ? amendsOf(p) : "", p.amends ? "Amendment" : "Motion", p.mover || "", p.seconder || "",
-      when(p.openedAt), p.status === "closed" ? when(p.closedAt) : "", ruleWords(t.rule), r.result,
+      // A draft has no Opened time, as on the console: one opened by mistake
+      // and put back to a draft keeps its old openedAt (fix round 11).
+      p.status !== "draft" ? when(p.openedAt) : "", p.status === "closed" ? when(p.closedAt) : "", ruleWords(t.rule), r.result,
       t.weight.favour, t.weight.against, t.weight.abstain, t.count.favour, t.count.against, t.count.abstain,
       `${t.quorumCount} of ${t.quorumNeeded}`, notes.join("; "), p.notes || "", optionsText(t)]);
   });

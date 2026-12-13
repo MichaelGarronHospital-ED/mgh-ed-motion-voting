@@ -216,6 +216,27 @@ class TestMeetings(Console):
         self.assertIn("In the room (added in the Admin console)", everything)   # stored as by: "leadership"
         self.assertNotIn("leadership", everything.lower())
 
+    def test_meeting_export_gives_no_opened_time_for_a_draft(self):
+        """Fix round 11: a motion opened by mistake and moved to the Trash
+        before its first vote is a draft again, and keeps its opening time
+        (the rules keep a server time once written). Restored and never voted,
+        the Excel leaves its Opened cell empty, as the console does, so the
+        minutes never say it was opened."""
+        def seed(pg):
+            seed_meeting(pg, date="2026-11-20")
+            seed_closed_saved(pg, "c1", NOW - 60000, meetingId="m1", ballots=3, order=0, text="Approve the schedule")
+            seed_motion(pg, "d2", "Opened by mistake", order=1, openedAt=h.ts(NOW - 30000))
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        with pg.expect_download() as dl:
+            pg.click("#meeting-export")
+        z = zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes()))
+        rows = h.sheet_rows(z, 2)
+        col = rows[0].index("Opened")
+        by = {r[1]: r for r in rows[1:]}
+        self.assertNotEqual(by["Approve the schedule"][col], "")
+        self.assertEqual(by["Opened by mistake"][col], "")
+
     def test_opening_a_motion_starts_its_planned_meeting(self):
         """Planned meeting -> open -> close -> save: the board has the meeting and the entry."""
         def seed(pg):
@@ -1284,7 +1305,8 @@ class TestAgenda(Console):
         """Motion 2 was voted, then archived: its row is gone from the agenda
         (which reads 1, 3), but it keeps its number. A refusal because of it
         says it is archived, and its row under Archived shows its number, so
-        the chair can tell what is in the way."""
+        the chair can tell what is in the way. Down on motion 1 steps over it
+        (fix round 11): the two drafts swap and Motion 2 keeps its place."""
         def seed(pg):
             seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
             seed_motion(pg, "d1", "First", order=0)
@@ -1294,11 +1316,12 @@ class TestAgenda(Console):
         h.tab(pg, "motions")
         self.assertEqual(self.agenda_numbers(pg), ["1", "3"])
         pg.click('#motion-list button[data-act="down"][data-id="d1"]')
-        pg.wait_for_selector("text=Not moved: Motion 2 (archived, listed under Archived) was already voted.")
+        pg.wait_for_function("() => window.__store.get('polls/d1').order === 2")
+        self.assertEqual([h.get(pg, f"polls/{i}")["order"] for i in ("d3", "c2", "d1")], [0, 1, 2])
         pg.evaluate("window.confirm = () => true")
-        h.motion_act(pg, "del", "d1")
+        h.motion_act(pg, "del", "d3")
         pg.wait_for_selector("text=Not moved to Trash: Motion 2 (archived, listed under Archived) was already voted")
-        self.assertEqual([h.get(pg, f"polls/{i}")["deleted"] for i in ("d1", "c2")], [False, False])
+        self.assertEqual([h.get(pg, f"polls/{i}")["deleted"] for i in ("d3", "c2")], [False, False])
         pg.click("#arch-header")
         self.assertIn("Motion 2, ED department meeting", pg.inner_text("#arch-body"))
 
@@ -1384,6 +1407,98 @@ class TestAgenda(Console):
             const polls = Object.entries(st).filter(([k]) => /^polls\\/[^/]+$/.test(k)).map(([k, v]) => ({ id: k.split('/')[1], ...v }));
             return c.agendaNumbers(polls); }""")
         self.assertEqual(nums["b2"], "2")
+
+    def test_up_and_down_step_over_an_archived_motion(self):
+        """Fix round 11: an archived motion keeps its number but has no row on
+        the agenda. Down on motion 1 swaps it with the next motion the chair
+        can see (motion 3), never with the hidden one: the archived motion
+        keeps its place and number. With only archived motions after it, it
+        is already last."""
+        def seed(pg):
+            seed_meeting(pg)
+            seed_motion(pg, "a", "Alpha", order=0)
+            seed_motion(pg, "t", "Tabled", order=1, archived=True)
+            seed_motion(pg, "c", "Charlie", order=2)
+            seed_motion(pg, "z", "Also tabled", order=3, archived=True)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        self.assertEqual(self.agenda_numbers(pg), ["1", "3"])
+        pg.click('#motion-list button[data-act="down"][data-id="a"]')
+        pg.wait_for_function("() => window.__store.get('polls/a').order === 2")
+        pg.wait_for_timeout(200)
+        self.assertEqual([h.get(pg, f"polls/{i}")["order"] for i in ("c", "t", "a", "z")], [0, 1, 2, 3])
+        text = pg.inner_text("#motion-list")
+        self.assertLess(text.index("Charlie"), text.index("Alpha"))
+        self.assertEqual(self.agenda_numbers(pg), ["1", "3"])
+        pg.click('#motion-list button[data-act="down"][data-id="a"]')
+        pg.wait_for_selector("text=Already last.")
+        self.assertEqual([h.get(pg, f"polls/{i}")["order"] for i in ("c", "t", "a", "z")], [0, 1, 2, 3])
+        pg.click('#motion-list button[data-act="up"][data-id="a"]')
+        pg.wait_for_function("() => window.__store.get('polls/a').order === 0")
+        self.assertEqual([h.get(pg, f"polls/{i}")["order"] for i in ("a", "t", "c", "z")], [0, 1, 2, 3])
+
+    def test_archive_takes_the_motions_amendments_with_it(self):
+        """Fix round 11: archiving a motion (as the Trash refusal advises)
+        archives its amendments in the same write, after asking, so no
+        amendment stays on the agenda under the motion before it. One that is
+        open stops it. Unarchive offers to bring them back, and an amendment
+        whose motion is still archived is not unarchived alone."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "Alpha", order=0)
+            seed_motion(pg, "d2", "Tabled", order=1)
+            seed_motion(pg, "d2a", "Its amendment", order=0, amends="d2")
+            seed_motion(pg, "d2b", "Another amendment", order=1, amends="d2")
+            seed_closed_saved(pg, "c3", NOW - 40000, meetingId="m1", ballots=3, order=2, text="Voted three")
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return false; }; }")
+        h.motion_act(pg, "archive", "d2")
+        pg.wait_for_timeout(300)
+        self.assertEqual(len(pg.evaluate("window.__asked")), 1)
+        self.assertIn("2 amendments", pg.evaluate("window.__asked")[0])
+        self.assertEqual([h.get(pg, f"polls/{i}")["archived"] for i in ("d2", "d2a", "d2b")], [False, False, False])
+        pg.evaluate("window.confirm = () => true")
+        h.motion_act(pg, "archive", "d2")
+        pg.wait_for_function("() => ['d2', 'd2a', 'd2b'].every(k => window.__store.get('polls/' + k).archived === true)")
+        pg.wait_for_timeout(300)
+        self.assertEqual(self.agenda_numbers(pg), ["1", "3"])
+        self.assertNotIn("Its amendment", pg.inner_text("#agenda-body"))
+        self.assertEqual(sorted(l["pollId"] for l in self.logs(pg, "archive")), ["d2", "d2a", "d2b"])
+        # An amendment alone cannot come back while its motion is archived.
+        pg.click("#arch-header")
+        pg.click('#motion-list button[data-act="unarchive"][data-id="d2a"]')
+        pg.wait_for_selector("text=Not unarchived: its motion, Motion 2, is archived.")
+        self.assertTrue(h.get(pg, "polls/d2a")["archived"])
+        # Unarchive the motion: yes to its amendments.
+        pg.click('#motion-list button[data-act="unarchive"][data-id="d2"]')
+        pg.wait_for_function("() => ['d2', 'd2a', 'd2b'].every(k => window.__store.get('polls/' + k).archived === false)")
+        pg.wait_for_timeout(300)
+        self.assertEqual(self.agenda_numbers(pg), ["1", "2", "2a", "2b", "3"])
+        # An open amendment stops the archive, with nothing written.
+        h.seed(pg, "polls/d2a", {**h.get(pg, "polls/d2a"), "status": "open", "openedAt": h.ts(NOW - 1000)})
+        pg.wait_for_timeout(300)
+        h.motion_act(pg, "archive", "d2")
+        pg.wait_for_selector("text=Not archived: Amendment 2a is open for voting. Close it first.")
+        self.assertEqual([h.get(pg, f"polls/{i}")["archived"] for i in ("d2", "d2a", "d2b")], [False, False, False])
+
+    def test_an_amendment_whose_motion_is_archived_says_so(self):
+        """An amendment left on the agenda when its motion was archived (by an
+        older console, before fix round 11) names its archived motion, so it
+        never reads as an amendment to the motion above it."""
+        def seed(pg):
+            seed_meeting(pg)
+            seed_motion(pg, "a", "Alpha", order=0)
+            seed_motion(pg, "t", "Tabled", order=1, archived=True)
+            seed_motion(pg, "ta", "Its amendment", order=0, amends="t")
+            seed_motion(pg, "c", "Charlie", order=2)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        self.assertEqual(self.agenda_numbers(pg), ["1", "2a", "3"])
+        self.assertIn("Amendment to Motion 2, which is archived (listed under Archived).", self.agenda_text(pg))
+
+    def agenda_text(self, pg):
+        return pg.inner_text("#motion-list")
 
     def test_move_keeps_keyboard_focus(self):
         def seed(pg):

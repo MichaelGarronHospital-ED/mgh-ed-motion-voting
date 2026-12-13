@@ -119,6 +119,27 @@ describe("motions (the real page code)", () => {
     assert.equal((await readRaw("polls/q1")).order, 2);
     assert.equal((await readRaw("config/live")).results.q1.number, "3");
   });
+  it("movePoll steps over an archived motion: it keeps its place and number (fix round 11)", async () => {
+    await seed("polls/d1", draft("First draft", 0, { archived: true }));
+    const { a } = await console_();
+    assert.equal(await a.movePoll("d2", "up"), false, "only an archived motion is above it");
+    assert.deepEqual([(await readRaw("polls/d1")).order, (await readRaw("polls/d2")).order], [0, 1]);
+  });
+  it("setArchived with its amendments: one write the rules accept, a log entry each, and back again (fix round 11)", async () => {
+    await seed("polls/d2a", draft("A draft amendment", 0, { amends: "d2" }));
+    await seed("polls/d2b", draft("A voted amendment", 1, { amends: "d2", status: "closed", voteCount: 25, rule: RULE,
+      openedAt: past(900000), closedAt: CLOSED, closeOfOpenedAt: past(900000), lockedGroups: {},
+      kind: "choice", style: "question", options: OPTS, optionIds: ["o1", "o2", "o3"], seats: 1, result: noMajority() }));
+    const { a, refresh } = await console_();
+    await assertSucceeds(a.setArchived("d2", true, ["d2a", "d2b"]));
+    for (const k of ["d2", "d2a", "d2b"]) assert.equal((await readRaw(`polls/${k}`)).archived, true);
+    assert.equal((await readRaw("config/live")).results.d2b, undefined, "archived motions leave the board");
+    await refresh();
+    await assertSucceeds(a.setArchived("d2", false, ["d2a", "d2b"]));
+    for (const k of ["d2", "d2a", "d2b"]) assert.equal((await readRaw(`polls/${k}`)).archived, false);
+    assert.equal((await readRaw("config/live")).results.d2b.result.outcome, "noMajority");
+    for (const k of ["d2", "d2a", "d2b"]) assert.deepEqual((await logsFor(k)).map((e) => e.action).sort(), ["archive", "unarchive"]);
+  });
   it("trashPoll and restorePoll: the motion leaves the board and comes back, each with a log entry", async () => {
     const { a, refresh } = await console_();
     await assertSucceeds(a.trashPoll("q1"));

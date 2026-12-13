@@ -365,7 +365,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   number is in the records) and a draft whose amendment was voted on its own meanwhile.
   Console toasts stay up as long as it takes to read them (`util.js toastMs`: about 2 s
   for a short one, up to 12 s). The console's agenda numbers count archived motions, as phones,
-  the projector, the saved `number` and the records do. **"Still open from an earlier
+  the projector, the saved `number` and the records do (fix round 11): Up/Down steps over
+  an archived motion (it keeps its place and number); Archive takes the motion's
+  amendments with it in one write, after asking, and refuses while one is open; Unarchive
+  offers to bring them back, and an amendment whose motion is archived is not unarchived
+  alone (one left behind by an older console names its archived motion on its row). The
+  meeting's Excel gives a draft no Opened time, as the console does (a motion put back to a
+  draft keeps its `openedAt`). **"Still open from an earlier
   day"** goes by when the meeting started, never by its date (`admin-state.js
   leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated
   yesterday but started today, or one running past midnight, is the live meeting. Opening

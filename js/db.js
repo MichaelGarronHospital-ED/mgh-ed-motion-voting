@@ -533,7 +533,11 @@ export async function movePoll(pollId, dir) {
   if (!mine) return false;
   const level = rows.filter((r) => r.parent === mine.parent).map((r) => r.poll);
   const i = level.findIndex((x) => x.id === pollId);
-  const j = i + (dir === "up" ? -1 : 1);
+  // It swaps with the next motion the chair can see: an archived one keeps its
+  // number but has no row on the agenda, so it keeps its place (fix round 11).
+  const step = dir === "up" ? -1 : 1;
+  let j = i + step;
+  while (j >= 0 && j < level.length && level[j].archived) j += step;
   if (i < 0 || j < 0 || j >= level.length) return false;
   const swapped = level.slice();
   [swapped[i], swapped[j]] = [swapped[j], swapped[i]];
@@ -1037,9 +1041,26 @@ export async function updatePoll(pollId, patch) {
 const textOf = (id) => (knownPolls.find((x) => x.id === id) || {}).text;
 
 // Archive = keep the motion + its votes for reference, but remove it from the
-// active list and from voters' view. Reversible via unarchive.
-export async function setArchived(pollId, archived) {
-  await updateWithBoard(pollId, { archived }, { action: archived ? "archive" : "unarchive", pollId, text: textOf(pollId) });
+// active list and from voters' view. Reversible via unarchive. `alsoIds`: its
+// amendments, in the same write, so none is left on the agenda without its
+// motion (fix round 11). Each gets its own log entry.
+export async function setArchived(pollId, archived, alsoIds = []) {
+  if (!alsoIds.length) {
+    await updateWithBoard(pollId, { archived }, { action: archived ? "archive" : "unarchive", pollId, text: textOf(pollId) });
+    return;
+  }
+  const ids = [pollId, ...alsoIds.filter((k) => k !== pollId)];
+  await withBoard(async () => {
+    const b = writeBatch(db);
+    const changes = {};
+    ids.forEach((k) => {
+      b.update(pollRef(k), { archived });
+      writeLog(b, { action: archived ? "archive" : "unarchive", pollId: k, text: textOf(k) });
+      changes[k] = { archived };
+    });
+    patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));
+    await b.commit();
+  });
 }
 
 // An open motion with no ballot and no saved result (opened by mistake).
