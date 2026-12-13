@@ -36,6 +36,7 @@ let STALE = null;           // { prefix, docs: Map } frozen cache under a prefix
 const STALLED = new Set();
 const MUTED = new Set();     // path prefixes whose listeners hear nothing (mute)
 let STALL_WAITERS = [];     // reads waiting on a stall
+const TX_HOLDS = [];        // { prefix, armed, res }: the next transaction read under prefix waits (holdTxRead)
 let ORDER = [];             // path prefixes whose first snapshots arrive in this order
 let TX_FAIL = null;         // { code, n }: the next n transactions fail with code (failTx)
 let BEFORE_COMMIT = null;   // run before each transaction attempt's stale check (beforeCommit)
@@ -185,6 +186,13 @@ function isStalled(path) {
 function isMuted(path) {
   for (const p of MUTED) if (under(path, p)) return true;
   return false;
+}
+// The one transaction read a holdTxRead is waiting for, held until releaseTxRead.
+function txHold(path) {
+  const hd = TX_HOLDS.find((x) => x.armed && under(path, x.prefix));
+  if (!hd) return Promise.resolve();
+  hd.armed = false;
+  return new Promise((res) => { hd.res = res; });
 }
 function waitStall(path) {
   if (!isStalled(path)) return Promise.resolve();
@@ -477,6 +485,7 @@ export async function runTransaction(db, fn) {
     const ops = [];
     const tx = {
       get: async (ref) => {
+        await txHold(ref.__path);
         await readCheck(ref.__path);
         if (OFFLINE) throw err("unavailable", "Transaction failed: the client is offline.");
         seen.set(ref.__path, VERS.get(ref.__path) || 0);
@@ -529,6 +538,17 @@ window.__store = {
     STALL_WAITERS.forEach((w) => (isStalled(w.path) ? still.push(w) : w.res()));
     STALL_WAITERS = still;
     notify();
+  },
+  // Hold back only the NEXT transaction read under a prefix (one send of
+  // several on its way), while later ones go through; releaseTxRead lets it
+  // read what the server holds then, and carry on.
+  holdTxRead: (prefix) => { TX_HOLDS.push({ prefix, armed: true, res: null }); },
+  releaseTxRead: (prefix) => {
+    for (let i = TX_HOLDS.length - 1; i >= 0; i--) {
+      if (TX_HOLDS[i].prefix !== prefix) continue;
+      const [hd] = TX_HOLDS.splice(i, 1);
+      if (hd.res) hd.res();
+    }
   },
   // A listener that has gone quiet (a half-open connection after a phone
   // wakes): listeners under the prefix hear nothing, not even a failure, while

@@ -305,7 +305,7 @@ function ownNote(open, state) {
   let text = "";
   if (state === "missing") text = "Your vote is no longer recorded under your name. Please vote again.";
   else if (state === "changed") text = `Your recorded vote was changed from another device. It now says ${choiceWords(open, own.ballot)}. If that was not you, vote again and tell the chair.`;
-  else if (state === "shared") text = "Another phone has also voted under your name on this motion. Please tell the chair.";
+  else if (state === "shared") text = "This name was also used from another device or browser on this motion. If that was not you, tell the chair.";
   sayOnce("own", text, `${open.id} ${text}`);
   return text ? `<p class="notice own-note">${icon("alert", 20)}<span>${escapeHtml(text)}</span></p>` : "";
 }
@@ -350,7 +350,7 @@ function navigate(prev, now) {
     // drawn in the same place. The tiles wait 1.5 s under "New motion". Not on
     // first load, nor after a quiet gap.
     const recent = (shownBallot && shownBallot !== now.id) || (goneId && goneId !== now.id && Date.now() - goneAt < 5000);
-    if (recent) { holdUntil = Date.now() + 1500; clearTimeout(holdT); holdT = setTimeout(render, 1500); }
+    if (recent) holdTiles(1500, true);
     const text = String(now.text || "");
     announce(`Voting open. ${now.number ? `Motion ${now.number}: ` : ""}${text.length > 200 ? `${text.slice(0, 200)}...` : text}`);
   } else if (prev) {
@@ -359,8 +359,16 @@ function navigate(prev, now) {
   }
 }
 // Which motion's ballot is on screen, and which one left it last (and when).
-let shownBallot = null, goneId = null, goneAt = 0, holdUntil = 0, holdT = null;
+let shownBallot = null, goneId = null, goneAt = 0, holdUntil = 0, holdT = null, holdNew = false;
 const holding = () => Date.now() < holdUntil;
+// The tiles are off for ms (never shortening a longer hold). isNew: a new
+// motion, said under "New motion"; otherwise a name just chosen.
+function holdTiles(ms, isNew) {
+  const until = Date.now() + ms;
+  if (until <= holdUntil) return;
+  holdUntil = until; holdNew = isNew;
+  clearTimeout(holdT); holdT = setTimeout(render, ms);
+}
 function trackShown(id) {
   if (shownBallot && shownBallot !== id) { goneId = shownBallot; goneAt = Date.now(); }
   shownBallot = id;
@@ -461,6 +469,9 @@ function render() {
   wireVoter();
   let again = key ? app.querySelector(`[${key}="${CSS.escape(val)}"]`) : null;
   if (!again && key === "data-check") again = app.querySelector(`[data-checknote="${CSS.escape(val)}"]`);
+  // A control that is there but off (Submit vote while sending, the tiles
+  // held for a new motion) cannot take focus: the heading takes it instead.
+  if (again && again.disabled) again = null;
   if (!again && inApp) again = app.querySelector("[data-land]") || app.querySelector(".page-title");
   if (again) again.focus({ preventScroll: true });
 }
@@ -637,6 +648,9 @@ function setVoter(v) {
   // shown again and the phone is locked to it, as before Switch voter.
   const open = openMotion();
   if (!deviceBound() && open && receiptFor(open.id, v.slug)) ls.set("ed_bound", v.slug);
+  // The ballot is drawn where "Yes, that's me" was: a quick second tap must
+  // not land on a vote tile. The tiles wait a moment (voting-21).
+  if (open) holdTiles(700, false);
   render();
 }
 // A new name on this phone: messages about the last name's vote or check-in
@@ -783,7 +797,7 @@ function sendingLine(busy) {
   return busy ? `<p class="ed-hint sending-line">Sending your vote... keep this page open.</p>` : "";
 }
 function newMotionPill() {
-  return holding() ? ` <span class="ed-pill ed-pill-warn new-motion">New motion</span>` : "";
+  return holding() && holdNew ? ` <span class="ed-pill ed-pill-warn new-motion">New motion</span>` : "";
 }
 // What a casting problem says where it is shown. Under its own motion's ballot,
 // its text. Anywhere else it names its motion (the phone may have moved on to

@@ -299,6 +299,9 @@ def pick_voter(page, name):
     page.fill("#search", name.split()[0])
     page.click(f'#namelist li[data-slug="{slugify(name)}"]')
     page.click("#name-yes")
+    # The ballot's tiles wait a moment after "Yes, that's me" (a double tap
+    # must not vote); a test that focuses a tile needs them on.
+    page.wait_for_function("() => !document.querySelector('#app .votes button[disabled]')")
 
 
 # Every verdict line either results view can show (voter: past tense; leadership:

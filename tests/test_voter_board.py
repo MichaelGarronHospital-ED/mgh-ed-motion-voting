@@ -245,6 +245,31 @@ class TestVoterBoard(Base):
         text = pg.inner_text("#app") + pg.inner_text("#toast")
         self.assertNotIn("tell leadership", text)
 
+    def test_a_first_tap_that_lands_late_never_replaces_the_second(self):
+        """voting-21 (F76), the page's part: the first tap's send is held up
+        and reaches the database only after the second tap's has landed. It
+        gives up without writing: the stored ballot and the receipt are the
+        second tap. (Without the page passing isLatest, the first tap would
+        land last and replace it.)"""
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        slug = h.slugify(h.GROUP1[1])
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.evaluate(f"window.__store.holdTxRead('polls/p1/votes/{slug}')")
+        pg.click('button[data-c="against"]')
+        pg.click('button[data-c="abstain"]')
+        pg.wait_for_function(f"() => (window.__store.get('polls/p1/votes/{slug}') || {{}}).choice === 'abstain'")
+        pg.evaluate(f"window.__store.releaseTxRead('polls/p1/votes/{slug}')")
+        pg.wait_for_timeout(400)
+        b = h.get(pg, f"polls/p1/votes/{slug}")
+        self.assertEqual((b["choice"], b["submissionCount"]), ("abstain", 1))
+        self.assertIn("Recorded: Abstain.", pg.inner_text(".receipt-line"))
+        self.assertEqual(pg.get_attribute('button[data-c="abstain"]', "aria-pressed"), "true")
+        text = pg.inner_text("#app") + pg.inner_text("#toast")
+        self.assertNotIn("tell leadership", text)
+        self.assertNotIn("changed from another device", text)
+
     def test_vote_refused_after_close_says_closed(self):
         pg = self.voter()
         seed_open(pg, ballots=[])
@@ -442,6 +467,8 @@ class TestOwnBallot(Base):
         self.assertNotIn("You voted In favour", text)
 
     def test_phone_says_another_phone_used_its_name(self):
+        """Another device or browser (a chat app's own browser, then Safari,
+        on one phone) voted under this name: the words allow for both."""
         pg = self.voter()
         seed_open(pg, ballots=[])
         slug = h.slugify(h.GROUP1[0])
@@ -451,12 +478,13 @@ class TestOwnBallot(Base):
         build_board(pg)
         h.pick_voter(pg, h.GROUP1[0])
         pg.click('button[data-c="favour"]')
-        pg.wait_for_selector("text=Another phone has also voted under your name on this motion. Please tell the chair.")
+        pg.wait_for_selector("text=This name was also used from another device or browser on this motion. If that was not you, tell the chair.")
+        self.assertNotIn("Another phone", pg.inner_text("#app"))
         self.assertIn("You voted In favour", pg.inner_text("#app"))
 
     def test_own_ballot_watch_never_flashes_on_own_vote(self):
         pg, slug = self.voted()
-        watch_text(pg, "changed from another device", "no longer recorded", "Another phone")
+        watch_text(pg, "changed from another device", "no longer recorded", "also used from another device")
         for c in ("against", "abstain", "favour", "favour"):
             pg.click(f'button[data-c="{c}"]')
             pg.wait_for_timeout(150)
@@ -1045,7 +1073,7 @@ class TestVoteSending(Base):
         build_board(pg)
         h.pick_voter(pg, h.GROUP1[1])
         pg.wait_for_selector('button[data-c="favour"]')
-        self.assertFalse(pg.is_disabled('button[data-c="favour"]'))   # no hold on first load
+        self.assertFalse(pg.is_disabled('button[data-c="favour"]'))   # no hold once the name is chosen
         self.assertNotIn("New motion", pg.inner_text("#app"))
         close_poll(pg, "p1")
         seed_open(pg, "p2", ballots=[], number="2", text="Second motion", order=1)
@@ -1325,6 +1353,80 @@ class TestVoterRedraw(Base):
         self.said(pg, f"{n} name matches" if n == 1 else f"{n} names match")
         h.pick_voter(pg, h.GROUP1[0])
         pg.wait_for_selector("text=Voting as")
+
+    def double_tap_yes(self, width, height):
+        """Pick a name, then tap "Yes, that's me" twice, 120 ms apart, at one spot."""
+        pg = self.page
+        pg.set_viewport_size({"width": width, "height": height})
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[], text="Motion to approve the revised summer call schedule for the full-time staff.")
+        build_board(pg)
+        name = h.GROUP1[2]
+        pg.fill("#search", name.split()[0])
+        pg.click(f'#namelist li[data-slug="{h.slugify(name)}"]')
+        pg.locator("#name-yes").scroll_into_view_if_needed()
+        box = pg.locator("#name-yes").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(120)
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(500)
+        self.assertIsNone(h.get(pg, f"polls/p1/votes/{h.slugify(name)}"))
+        self.assertNotIn("recorded", pg.inner_text("#toast"))
+        self.assertNotIn("New motion", pg.inner_text("#app"))     # a name just chosen, not a new motion
+        # A moment later the tiles take a tap as usual.
+        pg.click('button[data-c="against"]')
+        pg.wait_for_function(f"() => (window.__store.get('polls/p1/votes/{h.slugify(name)}') || {{}}).choice === 'against'")
+
+    def test_double_tap_on_yes_never_casts_a_vote_375(self):
+        """A rushed double tap on "Yes, that's me": the second tap landed on
+        the vote tile drawn in its place and cast a vote nobody chose."""
+        self.double_tap_yes(375, 667)
+
+    def test_double_tap_on_yes_never_casts_a_vote_390(self):
+        self.double_tap_yes(390, 844)
+
+    def test_double_tap_on_yes_never_casts_a_vote_320(self):
+        self.double_tap_yes(320, 568)
+
+    def test_focus_stays_in_the_page_after_submitting_several_picks(self):
+        """Submit vote is off while sending and once recorded: focus goes to
+        the motion's heading, never to the page body."""
+        from test_choice import seed_choice          # test_choice imports this file
+        pg = self.voter()
+        seed_choice(pg, seats=2, style="election")
+        build_board(pg)
+        slug = h.slugify(h.GROUP1[0])
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-pick="o1"]')
+        pg.click('button[data-pick="o2"]')
+        pg.focus("#submit-picks")
+        pg.keyboard.press("Enter")
+        pg.wait_for_function(f"() => window.__store.get('polls/q1/votes/{slug}')")
+        pg.wait_for_selector("#submit-picks[disabled]")
+        pg.wait_for_timeout(200)
+        self.assertNotEqual(pg.evaluate("document.activeElement.tagName"), "BODY")
+        self.assertTrue(pg.evaluate("document.getElementById('app').contains(document.activeElement)"))
+
+    def test_focus_stays_in_the_page_when_the_next_motion_is_held(self):
+        """The next motion arrives in one board update while focus is on a
+        vote tile: the tiles are off for the hold, so focus goes to the
+        motion's heading, and stays in the page after the hold."""
+        pg = self.voter()
+        seed_open(pg, ballots=[], number="1", text="First motion")
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]:not([disabled])')
+        pg.focus('button[data-c="favour"]')
+        close_poll(pg, "p1")
+        seed_open(pg, "p2", ballots=[], number="2", text="Second motion", order=1)
+        build_board(pg)
+        pg.wait_for_selector("text=Second motion")
+        self.assertTrue(pg.is_disabled('button[data-c="favour"]'))
+        self.assertNotEqual(pg.evaluate("document.activeElement.tagName"), "BODY")
+        pg.wait_for_selector('button[data-c="favour"]:not([disabled])')
+        pg.wait_for_timeout(100)
+        self.assertNotEqual(pg.evaluate("document.activeElement.tagName"), "BODY")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
