@@ -537,11 +537,41 @@ class TestFailurePaths(Base):
         seed_old_closed(pg, "p1", h.GROUP1[:5], order=1)
         h.unlock_admin(pg)
         pg.wait_for_selector("#banners .banner")
-        self.assertIn("Voting still works; Open and Close do not.", pg.inner_text("#banners"))
+        self.assertIn("Some phones may not be able to vote; Open and Close do not work.", pg.inner_text("#banners"))
         pg.wait_for_timeout(300)
         self.assertNotIn("result", h.get(pg, "polls/p1"))     # catch-up does not run
         h.tab(pg, "motions")
         self.assertTrue(pg.is_disabled('#motion-list button[data-act="open"]'))
+
+    def test_page_on_rules_older_than_the_page_says_database_update(self):
+        """voting-21: the live rules say which page they are for (rulesVersion/N,
+        N up to the rules' own number). Rules older than the page (not yet
+        published, or rolled back) refuse rulesVersion/<RULES_NEEDED>, even
+        though every source the Admin account reads still works, and the
+        console says so on load."""
+        pg = self.page
+        h.load_admin(pg, self.base)
+        pg.evaluate("window.__store.fail('rulesVersion', 'permission-denied', 'r')")
+        h.seed_poll(pg, pid="pd", status="draft")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#banners .banner")
+        self.assertIn("needs a database update", pg.inner_text("#banners"))
+        self.assertIn("Some phones may not be able to vote", pg.inner_text("#banners"))
+        h.tab(pg, "motions")
+        self.assertTrue(pg.is_disabled('#motion-list button[data-act="open"]'))
+
+    def test_page_on_its_own_rules_asks_for_its_rules_version(self):
+        """No banner when the rules answer; the probe asks for the page's RULES_NEEDED."""
+        pg = self.page
+        h.load_admin(pg, self.base)
+        h.seed_poll(pg, pid="pd", status="draft")
+        h.unlock_admin(pg)
+        pg.wait_for_selector("#console:not(.hide)")
+        pg.wait_for_timeout(300)
+        self.assertNotIn("database update", pg.inner_text("#banners"))
+        need = re.search(r"export const RULES_NEEDED = (\d+);", (h.REPO / "js/config.js").read_text())
+        self.assertIsNotNone(need, "js/config.js RULES_NEEDED")
+        self.assertIn(f"rulesVersion/{need.group(1)}", pg.evaluate("window.__store.readPaths('rulesVersion')"))
 
     def test_console_offline_at_load_says_no_connection_then_recovers(self):
         pg = self.page

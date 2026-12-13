@@ -338,6 +338,17 @@ service cloud.firestore {
       allow read: if isLeader();
       allow create: if signedIn() && signinReportOk(request.resource.data);
     }
+
+    // ---- which page these rules are for (voting-21) ----
+    // Nothing is stored here. A signed-in page may get rulesVersion/N for N up
+    // to these rules' own number; the console asks for its RULES_NEEDED
+    // (js/config.js), so rules older than the page (not yet published, or
+    // rolled back) refuse it and the console says "needs a database update".
+    // Each rules change that a page needs raises this number and RULES_NEEDED,
+    // the rules first.
+    match /rulesVersion/{n} {
+      allow get: if signedIn() && n.matches('^[0-9]{1,6}$') && int(n) <= 21;
+    }
   }
 }
 

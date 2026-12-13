@@ -10,7 +10,7 @@ import {
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS } from "./config.js?v=voting-20";
+import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS, RULES_NEEDED } from "./config.js?v=voting-20";
 import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-20";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
@@ -231,14 +231,20 @@ async function runTx(fn) {
   }
   return runTransaction(db, fn);
 }
-export const DB_UPDATE_MSG = "This page needs a database update that has not been published yet. Voting still works; Open and Close do not.";
+export const DB_UPDATE_MSG = "This page needs a database update that has not been published yet. Some phones may not be able to vote; Open and Close do not work.";
 const notFound =(what) => Object.assign(new Error(what + " not found"), { code: "not-found" });
-// After a refusal: are the live rules older than this page? The change log is
-// readable by leadership from the step-1 rules on, so a refused read of it
-// means the rules this page needs are not published yet. One read.
+// Are the live rules older than this page? Asked on load and after a refusal.
+// The change log is readable by Admin from the step-1 rules on, and since
+// voting-21 the rules answer rulesVersion/N for N up to their own number
+// (config.js RULES_NEEDED), so rules not yet published, or rolled back, refuse
+// one or the other. The second matters because rules that shut out ED accounts
+// can still let Admin read everything. Two reads; offline is not a "yes".
 export async function rulesNeedUpdate() {
-  try { await getDocs(query(logCol(), limit(1))); return false; }
-  catch (e) { return classify(e) === "refused"; }
+  try {
+    await Promise.all([getDocs(query(logCol(), limit(1))),
+      getDocFromServer(doc(db, "rulesVersion", String(RULES_NEEDED)))]);
+    return false;
+  } catch (e) { return classify(e) === "refused"; }
 }
 
 // ---- session id (per browser): used to flag the same name voting from two
