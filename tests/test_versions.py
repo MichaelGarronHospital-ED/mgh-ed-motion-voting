@@ -127,6 +127,8 @@ class TestVersionFiles(unittest.TestCase):
         """A name the live release passes on with export * (db.js passes on
         count.js) is recorded under the file that defines it, so moving it out
         of that file is caught too."""
+        if version() == live("version.txt").strip():
+            self.skipTest("this is the live release itself (main after a merge): nothing to compare")
         prev = snapshot()["imports"]
         n = 0
         for f in sorted((ROOT / "js").glob("*.js")):
