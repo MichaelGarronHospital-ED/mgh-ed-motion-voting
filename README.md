@@ -127,8 +127,9 @@ the record.
    has the change history and your name for it.
 6. If the console says "The voters' screen is out of date", tap **Fix it**.
    If the console shows a yellow line at the top, read it: "No connection" fixes itself
-   when the connection is back; "needs a database update" means the matching rules have
-   not been published yet (see below), and Open and Close stay off until they are.
+   when the connection is back; "needs a database update" means the live rules are older
+   than the page (not published yet, or rolled back; see below): some phones may not be
+   able to vote, and Open and Close stay off until the right rules are published.
    **Check-in:** when a meeting is open, phones ask "In the room or Remote?" (one tap,
    optional, never needed to vote; turn it off in Settings or for one meeting). While a
    motion is open the question sits under the vote buttons. A phone can change its answer,
@@ -222,6 +223,10 @@ Firestore only answers two shared accounts (see `firestore.rules`):
 Firebase console → Firestore Database → **Rules** lists every published version, so
 pick the one before and publish it again. Or `git revert` the change here and deploy
 again (below). Never open the database to everyone as a fix: the ballots carry names.
+Never go below the rules the live page needs: if you do, the console says "needs a
+database update" when it loads. Every publish is tagged `rules-voting-<release>-<date>`
+(the newest tag is what is live); the old `rules-voting-R1` to `R9` tags are the October
+upgrade steps only and must never be published now.
 **Close any open motion before rolling the page back**, then roll back one step at a time:
 the page first, then its rules. **A page rollback goes forward** (since voting-21): on a
 branch, `python3 tests/set_version.py --snapshot`, then `git revert -m 1 <merge>`, then
@@ -231,11 +236,18 @@ missing, keep it (a harmless stub is fine) until it passes. Merge by pull reques
 reload open consoles and projectors (they also say "A newer version is available" by
 themselves). A bare `git revert` of a release fails CI: the number would go down, and open
 pages would never be told, and a browser could mix the two releases' files.
+`git revert -m 1` goes through cleanly only for the newest release (every release rewrites
+every `?v=` line and the version files). For an older one use
+`git revert -m 1 --no-commit <merge>`, take either side of each `?v=` line and version file,
+resolve real code by hand, then run the two `set_version.py` steps above.
+**Never undo a release by shrinking the ED account list**: phones signed in on a dropped
+account would be asked for the ED password again, and the password tools would stop
+changing that account's password. The account lists only grow.
 **Never put back rules older than a release that added ED accounts (voting-17, voting-20)
 while that release's page is live**: the older rules do not know the newer accounts, so
 phones saved on them are refused. Roll the page back first. (Since voting-21 a refused
 phone moves to ed@, which every rules version lists, and says "The voting database is
-being updated. Tell the chair" if it is refused again.)
+needs an update. Tell the chair" if it is refused again.)
 
 ### Publishing the rules from the command line
 
