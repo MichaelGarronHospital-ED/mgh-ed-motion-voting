@@ -194,6 +194,11 @@ pick the one before and publish it again. Or `git revert` the change here and de
 again (below). Never open the database to everyone as a fix: the ballots carry names.
 **Close any open motion before rolling the page back**, then roll back one step at a time:
 the page first (`git revert -m 1 <merge>`), then its rules.
+**Never put back rules older than a release that added ED accounts (voting-17, voting-20)
+while that release's page is live**: the older rules do not know the newer accounts, so
+phones saved on them are refused. Roll the page back first. (Since voting-21 a refused
+phone moves to ed@, which every rules version lists, and says "The voting database is
+being updated. Tell the chair" if it is refused again.)
 
 ### Publishing the rules from the command line
 
