@@ -4,39 +4,103 @@ Running log of what changed and why, newest first.
 
 ---
 
-## Agenda numbers are kept (voting-21, Dec 2026)
+## Sending votes, meetings by date, kept agenda numbers (voting-21, Dec 2026)
 
-Page only: rules unchanged (Admin could always write `number`).
+Rules first, then the page. The rules add `remove-vote` to the change log's actions and
+answer `rulesVersion/N` for N up to 21; nothing is taken away, so the live voting-20 page
+keeps working under them. Tag the publish `rules-voting-21-<date>`.
 
-- **Once a motion opens, its number is its number for good**: the number saved when it
-  opened shows on the console's rows and questions, phones, the projector, voters'
-  earlier results, "Amendment to motion N", the Excel and the print, whatever happens to
-  the agenda afterwards. A motion not yet opened whose amendment was opened keeps that
-  amendment's number cut to its level (3a gives 3). Every saved number in a meeting,
-  Trash and Archived included, is reserved. Motions not yet opened take the next free
-  number in agenda order, so the agenda may skip a number or read out of order (1, 3, 2).
-- **Nothing about numbering is refused any more.** Earlier rounds of this release
-  refused Up/Down, Trash, Restore and Move when a voted motion would change number, and
-  put a restored draft or a re-vote copy last. Those refusals and their messages are gone:
-  Up/Down always moves, Restore always puts a motion back in its old place, a re-vote copy
-  always goes right after the original.
-- **Trash of a voted motion is allowed.** It asks first: "Its saved result leaves phones
-  and this meeting's records until you restore it. Number N stays reserved for it." The
-  next motion is never given that number. Delete permanently frees it (the change history
-  keeps it).
-- **Move to a meeting is not offered for a motion whose group was opened or voted in its
-  meeting**: its results belong there (re-vote it in the other meeting instead). In a
-  meeting left open from an earlier day, opening a motion moves its whole group to today
-  when nothing in it was opened, else it opens there, after one question.
-- **Archived drafts have no number**, and are left out of the meeting's Excel and print.
-  An archived motion that was opened keeps its number.
-- **Old meetings may show the numbers they were voted under again.** Before this, a
-  change to the agenda after a vote could renumber voted motions in the records and on
-  phones. Now each shows its saved number. Re-download the Excel of any meeting whose
-  agenda was changed after a vote. On first sign-in the console saves the number shown
-  for an opened motion that has none (one closed before meetings and moved in), and for
-  the second of two motions older data saved under the same number, in one write with a
-  "catch-up" entry in the change history. Nothing it shows changes.
+**Voters' phones**
+- **A tapped vote shows at once** ("Sending your vote... keep this page open.") and the
+  last tap wins, so a quick correction is what is stored. No answer in 15 s says "Not
+  confirmed yet" (the send keeps trying), never "not sent". When the whole room votes at
+  once the phone says so ("many people are voting at once"), not "No connection", and a
+  change refused because the ballot moved first tries again from a fresh read.
+- **Messages belong to their motion**: a vote that reached a closed motion names it
+  ("Motion 1 closed before your vote reached it. It was not counted."), and its result
+  card keeps the note. A motion opened right after another holds its tiles 1.5 s under
+  "New motion". Toasts name the motion, sit at the top and never block a tap.
+- **One name per phone**: a tap on a name asks "Vote as <Name>?" (a double tap never
+  answers it, and never votes). Switch voter says the vote already cast stays counted.
+  The name cannot change while a vote is sending, every tab follows the phone's name, and
+  a shared phone keeps each person's receipt and check-in.
+- **The phone watches its own ballot while the motion is open** and says if Admin removed
+  it, another device changed it, or another phone also voted under the name. It reads no
+  one else's ballot. Coming back to the page reads the board once.
+- **The saved name is checked against the list**: a removed or re-spelled name is asked
+  to pick again; a write-in Admin added votes as the listed name. The name list waits for
+  the server's list instead of showing the built-in one.
+- Elections with several picks: ticks are marked "Not sent" until Submit vote, and the
+  next person on a shared phone starts with nothing ticked.
+- Check-in sits under the ballot, so it never moves the tiles. Skip can be undone; Change
+  offers "Keep as is"; a check-in with no signal fails at once and is never queued.
+- Wording: "You have not voted on this yet"; a re-vote or run-off says earlier votes do
+  not carry over; "Latest result" first; a background tab's title says "Vote open".
+- Redraws keep a typed name, an open amendment fold and the focus. Screen readers hear
+  each message once, from one line outside the redrawn part; names are buttons.
+- The database's free daily limit says "finish on paper". A minute of "No connection"
+  while the site answers says the database is not answering (projector and console too).
+
+**Projector**: the same database messages; a refused ED sign-in moves to another account
+before asking for the password, and from the second refusal says the database needs an
+update. Every page carries its version (`mv-version`): the voting page now also says when
+a newer one is out, and a cached page running other code says "a mix of two versions".
+
+**Console: meetings by date**
+- The meeting on screen follows the date: today's pick, else the open one, else today's
+  planned or ended one, else the next planned one. New meeting no longer replaces the open
+  one; End keeps the ended one on screen; Start and End cannot be pressed twice.
+- Adding, pasting, opening, starting or adding attendance asks first when the meeting has
+  ended, is dated another day, or is "Still open from" an earlier day (by when it
+  started, not its date). A new motion after an ended earlier meeting goes into today's.
+- A motion can move to another meeting (More menu) unless its group was opened or voted
+  where it is. A re-vote never goes into a meeting planned for a later day.
+
+**Console: agenda numbers are kept**
+- Once a motion opens, its saved number shows everywhere (rows, phones, projector,
+  earlier results, "Amendment to motion N", Excel, print), whatever happens to the agenda.
+  Every saved number in a meeting, Trash and Archived included, is reserved; motions not
+  yet opened take the next free number, so an agenda may skip or read 1, 3, 2.
+- Nothing about numbering is refused (earlier rounds of this release refused Up/Down,
+  Trash, Restore and Move; that is gone). Up/Down always moves, Restore puts a motion back
+  in its place, a re-vote copy goes right after the original.
+- Archived drafts have no number and are left out of the Excel and print.
+- On first sign-in the console saves the number shown for an opened motion that has
+  none, or the second of a number saved twice, with a "catch-up" log entry. Old meetings
+  may show the numbers they were voted under again: re-download the Excel of any meeting
+  whose agenda changed after a vote.
+
+**Console: Results, Trash, Archive**
+- Remove ballot names the person, reads only that ballot (so it works during the opening
+  rush), shows "Removing...", and is logged as "Vote removed".
+- "Same phone as <name>" now looks across the whole meeting (ballots and check-ins): in
+  Who voted, on the Attendance card and in the Excel. A reason to ask, not proof.
+- Trash on an open motion with no vote makes it a draft in the Trash. Trash of a voted
+  motion asks first and keeps its number reserved. Amendments go before their motion.
+- Archive takes a motion's amendments with it; Up/Down steps over archived motions.
+- "Needs a database update" now shows on load whenever the live rules are older than the
+  page (the `rulesVersion` check). Long toasts stay up long enough to read. A Close still
+  waiting also offers "Reload this page".
+
+**Sign-in**: the sign-in token is checked before every transaction, so a device waking
+with no Wi-Fi says "no connection" instead of hanging. The ED account list only grows
+(a test refuses a shorter one).
+
+**Tests, CI and tooling**
+- `.nojekyll`: Pages copies the files as they are. Rules are published with the Firebase
+  tool pinned by `tests/rules/package-lock.json`, never `npx`. The docs say never to
+  rename the repo, the org or the old account.
+- `set_version.py`: the snapshot fetches `origin/main` itself and follows `export *`;
+  the version only goes up, so a rollback ships forward as the next number. One Firebase
+  version everywhere, checked to exist.
+- The test stub refuses an `undefined` value as Firestore does. New rules tests run every
+  console write through the real `db.js` (`rules.writes`), break saved motions one check
+  at a time (`rules.frozen`), and cover `rulesVersion`, sending and contention.
+  `test_count` pins the counting rules.
+- CI checks out the whole history, never cancels a run on `main`, and its two job names
+  are the required checks. The smoke set first checks the site serves this folder.
+- Public surface: noindex on every page, a neutral roster header, made-up names in
+  tests, and a check that keeps spreadsheets, documents and personal addresses out.
 
 ## Forty ED accounts (voting-20, Dec 2026)
 
