@@ -66,6 +66,19 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("curl -fsI", browser)
         self.assertIn("js/db.js", browser)
 
+    def test_ci_has_the_whole_history(self):
+        """test_accounts (the ED list never shrinks), test_versions (no version
+        below one in history) and rules.version (older rules from git) read git
+        history and skip in a shallow clone. Both jobs check out everything,
+        and the fetch of main does not make the clone shallow again."""
+        wf = WORKFLOW.read_text()
+        for job in ("rules", "browser"):
+            body = re.split(r"\n  [a-z]+:\n", wf.split(f"\n  {job}:\n", 1)[1])[0]
+            checkout = re.search(r"- uses: actions/checkout@\S+.*\n((?:\s{8,}.*\n)*)", body)
+            self.assertIsNotNone(checkout, job)
+            self.assertRegex(checkout.group(1), r"fetch-depth:\s*0\b", job)
+        self.assertNotRegex(wf, r"git fetch[^\n]*--depth")
+
 
 if __name__ == "__main__":
     unittest.main()
