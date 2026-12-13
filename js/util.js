@@ -2,7 +2,7 @@
 //  Shared UI helpers, used by both the voter (vote.js) and the Admin console (admin.js)
 //  pages. Each page loads this as its own module instance.
 // ============================================================================
-import { VERSION } from "./version.js?v=voting-20";
+import { VERSION } from "./version.js?v=voting-21";
 
 // Line icons (the shared ED look uses inline SVG drawn in currentColor, never
 // emoji). Decorative: hidden from screen readers, so the words beside them carry

@@ -5,11 +5,11 @@
 import {
   onScreen, setScreen, onAttendance, addAttendance, removeAttendance, rosterPerson, createMeeting, updateMeeting, startMeeting, endMeeting, setMeetingDeleted, purgeMeeting, currentMeetings,
   resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp, sharedDevices, sharedDeviceWords,
-} from "./db.js?v=voting-20";
-import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
-import { slugify } from "./roster.js?v=voting-20";
-import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-20";
-import { exportMeeting, printMeeting } from "./records.js?v=voting-20";
+} from "./db.js?v=voting-21";
+import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
+import { slugify } from "./roster.js?v=voting-21";
+import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-21";
+import { exportMeeting, printMeeting } from "./records.js?v=voting-21";
 
 const STATUS = { planned: "Planned", open: "Open", closed: "Ended" };
 const live = () => currentMeetings().filter((m) => !m.deleted);

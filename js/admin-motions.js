@@ -6,9 +6,9 @@
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
   movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, groupIds, groupOpened,
-} from "./db.js?v=voting-20";
-import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
-import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-20";
+} from "./db.js?v=voting-21";
+import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
+import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-21";
 
 let editingId = null;          // motion currently being edited (only allowed before first vote)
 let amendingId = null;         // motion getting a new amendment
