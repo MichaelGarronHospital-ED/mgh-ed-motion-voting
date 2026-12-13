@@ -145,7 +145,9 @@ the record.
    phone. **Removing a vote** (Who voted, the x on a row) names the person in its confirm,
    is kept in the change history ("Vote removed"), and that person's phone asks them to
    vote again. A phone says "Sending your vote..." until the vote is saved; the last tap
-   is the one that counts, so a quick correction is safe. If a vote reached the server
+   is the one that counts, so a quick correction is safe. If the whole room taps at the
+   same moment and the database cannot keep up, a phone says "Not sent: many people are
+   voting at once. Wait a few seconds and tap again." (it is not the Wi-Fi). If a vote reached the server
    after Close, or the phone could not confirm it before Close, that motion's result on the
    phone says so: the voter can ask you to check under their name (Who voted). When the
    next motion opens right after another, its buttons wait 1.5 seconds under "New motion",

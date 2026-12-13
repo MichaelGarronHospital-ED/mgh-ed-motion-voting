@@ -37,6 +37,8 @@ const STALLED = new Set();
 const MUTED = new Set();     // path prefixes whose listeners hear nothing (mute)
 let STALL_WAITERS = [];     // reads waiting on a stall
 let ORDER = [];             // path prefixes whose first snapshots arrive in this order
+let TX_FAIL = null;         // { code, n }: the next n transactions fail with code (failTx)
+let BEFORE_COMMIT = null;   // run before each transaction attempt's stale check (beforeCommit)
 const LATENCY = 2;          // ms before a write is confirmed by the "server"
 
 const INC = Symbol("inc");
@@ -465,6 +467,10 @@ export function writeBatch() {
 // SDK they fail at once when offline (never queued), and are re-run if a
 // document they read changed before they committed.
 export async function runTransaction(db, fn) {
+  if (TX_FAIL && TX_FAIL.n > 0) {
+    TX_FAIL.n--;
+    throw err(TX_FAIL.code, `Transaction failed: ${TX_FAIL.code}`);
+  }
   for (let attempt = 0; attempt < 5; attempt++) {
     if (OFFLINE) throw err("unavailable", "Transaction failed: the client is offline.");
     const seen = new Map();
@@ -483,6 +489,7 @@ export async function runTransaction(db, fn) {
     };
     const r = await fn(tx);
     if (OFFLINE) throw err("unavailable", "Transaction failed: the client is offline.");
+    if (BEFORE_COMMIT) BEFORE_COMMIT();
     let stale = false;
     for (const [p, v] of seen) if ((VERS.get(p) || 0) !== v) stale = true;
     if (stale) continue;
@@ -545,6 +552,12 @@ window.__store = {
   staleCache: (prefix) => {
     STALE = prefix ? { prefix, docs: new Map([...cloneMap(LOCAL)].filter(([p]) => under(p, prefix))) } : null;
   },
+  // The next n transactions fail at once with this code ("aborted",
+  // "failed-precondition", ...), as the SDK throws after its own retries.
+  failTx: (code, n = 1) => { TX_FAIL = { code, n }; },
+  // fn() runs in every transaction attempt after its reads and before its
+  // stale check (another device's write landing meanwhile); null ends it.
+  beforeCommit: (fn) => { BEFORE_COMMIT = typeof fn === "function" ? fn : null; },
   pending: () => PENDING.length,
   // Documents delivered to the page by reads and snapshots (not from the cache).
   reads: (prefix = "") => READS.filter((p) => p.startsWith(prefix)).length,

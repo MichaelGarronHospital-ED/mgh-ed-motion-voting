@@ -391,6 +391,7 @@ export function renderVoters() {
   paintVoters(d.poll, d.votes);
 }
 const receiptOpen = new Set();    // "motion/ballot" whose receipt code is shown
+const removing = new Set();       // "motion/ballot" whose Remove is on its way (voting-21)
 
 // ---- one phone, more than one name, across the meeting (voting-21) -----------
 // The ballots of a meeting's motions and its check-ins, as sharedDevices
@@ -466,7 +467,7 @@ function paintVoters(poll, votes) {
       <td class="cat">${g}</td>
       <td class="choice" title="Receipt code: ${escapeHtml(receipt)}"><button type="button" class="vote-btn" id="vr-${escapeHtml(v.id)}" data-receipt="${escapeHtml(v.id)}" aria-expanded="${open}" aria-controls="rc-${i}">${escapeHtml(voteWords(v, poll))}<span class="sr">, receipt code</span></button><span class="receipt-inline${open ? "" : " hide"}" id="rc-${i}">Receipt <code>${escapeHtml(receipt)}</code></span></td>
       ${anyFlag ? `<td class="num subs">${(v.flagged || same) ? escapeHtml(v.submissionCount || 1) : ""}</td>` : ""}
-      ${frozen ? "" : `<td class="act">${iconBtn("x", `Remove ${v.name}'s vote`, `id="rm-${escapeHtml(v.id)}" data-del="${escapeHtml(v.id)}"`, "btn-quiet", "Remove this vote")}</td>`}
+      ${frozen ? "" : `<td class="act">${removing.has(`${poll.id}/${v.id}`) ? '<span class="ed-muted removing" role="status">Removing…</span> ' : ""}${iconBtn("x", `Remove ${v.name}'s vote`, `id="rm-${escapeHtml(v.id)}" data-del="${escapeHtml(v.id)}"${removing.has(`${poll.id}/${v.id}`) ? " disabled" : ""}`, "btn-quiet", "Remove this vote")}</td>`}
     </tr>`;
   }).join("");
   const cols = 3 + (anyFlag ? 1 : 0) + (frozen ? 0 : 1);
@@ -485,7 +486,14 @@ function paintVoters(poll, votes) {
       const name = v && v.name;
       if (!confirm(name ? `Remove ${name}'s vote? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
         : "Remove this vote? This changes the result for this motion.")) return;
-      clearVote(poll.id, b.dataset.del, v && v.name).catch((e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked."));
+      // The X stays off and the row says "Removing…" until the answer (voting-21).
+      const key = `${poll.id}/${b.dataset.del}`;
+      if (removing.has(key)) return;
+      removing.add(key);
+      renderVoters();
+      clearVote(poll.id, b.dataset.del, v && v.name)
+        .catch((e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked."))
+        .finally(() => { removing.delete(key); renderVoters(); });
     }));
 }
 

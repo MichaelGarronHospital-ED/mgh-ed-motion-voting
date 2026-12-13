@@ -92,6 +92,8 @@ connection. `where`, `orderBy`, `limit`, `startAfter`, `writeBatch`,
 | `order([prefixes])` | deliver first snapshots of those paths in that order |
 | `fail(prefix, code, kinds)` | make listeners, reads and writes under a path fail (e.g. `permission-denied`) |
 | `offline(true/false)` | cache-only snapshots; server reads and transactions fail; writes wait |
+| `failTx(code, n)` | the next n transactions fail at once with that code (`aborted`, `failed-precondition`, ...), as Firebase throws after its own retries |
+| `beforeCommit(fn)`, `beforeCommit(null)` | run `fn` inside every transaction attempt after its reads (another device's write landing meanwhile), so a transaction that read the written document is re-run, and gives up after 5 |
 | `staleCache(prefix)`, `staleCache(null)` | a cache that has fallen behind: `getDoc` and `getDocs` under the path return what the page held at that moment, while server reads, listeners and transactions see the server |
 | `reads(prefix)`, `writes(prefix)`, `resetCounts()` | how many documents the page read or wrote |
 | `ts(ms)` | a stored server time, for seeding |
@@ -157,7 +159,10 @@ guess, not what Google will do.
 - **Two of one phone's sends at once, and the sign-in token.** The stub runs one
   transaction at a time, so a quick correction racing the first tap is tested in
   `rules/rules.sending.test.mjs` (the real `castVote` on the emulator, 30 rounds;
-  last tap wins). Both auth stand-ins have `currentUser.getIdToken()`, which
+  last tap wins). The same name changed from two or three devices at once, and
+  Remove while first votes keep arriving, are in `rules/rules.contention.test.mjs`
+  (the rules refuse a change checked against an older ballot; the stub checks
+  no rule). Both auth stand-ins have `currentUser.getIdToken()`, which
   `db.js` calls before every transaction: `window.__tokenFail = true` (browser) or
   `globalThis.__tokenFail = "network"` or `"hang"` (rules tests) makes it fail.
 - **The real password check.** `harness.open_admin` gets past the Admin

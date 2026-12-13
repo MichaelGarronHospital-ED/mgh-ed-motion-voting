@@ -558,6 +558,62 @@ class TestLeadershipActions(Base):
         pg.wait_for_timeout(400)
         self.assertEqual(h.get(pg, "polls/p1")["voteCount"], 0)
 
+    def test_removing_a_ballot_works_while_first_votes_arrive(self):
+        """voting-21 (F355): every phone's first vote adds one to the motion's
+        count. Remove used to read that count, so in the opening rush it lost
+        the race on every try, failed as "no connection" and left the
+        wrong-name vote counted. It now reads only the ballot."""
+        pg = self.admin()
+        h.seed_poll(pg, vote_count=3)
+        h.seed_ballots(pg, "p1", h.GROUP1[:3], choice="favour")
+        pg.wait_for_timeout(200)
+        h.tab(pg, "results")
+        pg.wait_for_selector("#voters-table button[data-del]")
+        pg.evaluate("window.confirm = () => true")
+        # Another phone's first vote lands during every attempt.
+        pg.evaluate("""() => { let i = 0; window.__store.beforeCommit(() => {
+            const s = window.__store, n = 'arrival-' + (i++);
+            s.set('polls/p1/votes/' + n, { name: 'Arrival ' + i, slug: n, group: '1', weight: 1, isWriteIn: false,
+              choice: 'favour', sessionIds: ['dev-' + n], submissionCount: 1, flagged: false, firstAt: null, lastAt: null });
+            const p = s.get('polls/p1'); s.set('polls/p1', { ...p, voteCount: (p.voteCount || 0) + 1 });
+        }); }""")
+        target = h.slugify(sorted(h.GROUP1[:3])[0])
+        pg.click(f"#rm-{target}")
+        pg.wait_for_function(f"() => !window.__store.get('polls/p1/votes/{target}')", timeout=5000)
+        pg.evaluate("window.__store.beforeCommit(null)")
+        ballots = [k for k in h.store(pg) if k.startswith("polls/p1/votes/")]
+        self.assertEqual(h.get(pg, "polls/p1")["voteCount"], len(ballots))
+        self.assertNotIn("no connection", pg.inner_text("#toast").lower())
+
+    def test_a_busy_remove_says_busy_not_no_connection(self):
+        """voting-21 (F355): a removal the database gave up on says it was busy,
+        and the row says "Removing..." with its X off until the answer."""
+        pg = self.admin()
+        h.seed_poll(pg, vote_count=2)
+        h.seed_ballots(pg, "p1", h.GROUP1[:2], choice="favour")
+        pg.wait_for_timeout(200)
+        h.tab(pg, "results")
+        pg.wait_for_selector("#voters-table button[data-del]")
+        pg.evaluate("window.confirm = () => true")
+        target = h.slugify(sorted(h.GROUP1[:2])[0])
+        pg.evaluate(f"window.__store.stall('polls/p1/votes/{target}')")
+        pg.click(f"#rm-{target}")
+        pg.wait_for_timeout(150)
+        self.assertTrue(pg.is_disabled(f"#rm-{target}"))
+        self.assertIn("Removing", pg.inner_text("#voters-table"))
+        pg.evaluate(f"window.__store.release('polls/p1/votes/{target}')")
+        pg.wait_for_function(f"() => !window.__store.get('polls/p1/votes/{target}')")
+        # Now the database gives up on the next one.
+        other = h.slugify(sorted(h.GROUP1[:2])[1])
+        pg.wait_for_selector(f"#rm-{other}")
+        pg.evaluate("window.__store.failTx('failed-precondition', 1)")
+        pg.click(f"#rm-{other}")
+        pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('busy')")
+        self.assertEqual(pg.inner_text("#toast"), "Not saved: the database is busy with the room's votes. Try again in a few seconds.")
+        self.assertIsNotNone(h.get(pg, f"polls/p1/votes/{other}"))
+        pg.wait_for_function(f"() => !document.querySelector('#rm-{other}').disabled")
+        self.assertNotIn("Removing", pg.inner_text("#voters-table"))
+
     def test_opening_a_motion_makes_it_visible_to_voters(self):
         """REGRESSION: re-opening an archived motion left it archived, so voters
         saw no open motion while leadership saw it as live."""

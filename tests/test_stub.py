@@ -169,6 +169,28 @@ class TestStub(Base):
         self.assertEqual(r, {"cache": ["a"], "server": ["a", "b"], "listen": ["a", "b"], "tx": True,
                              "other": ["s1"], "after": ["a", "b"]})
 
+    def test_fail_tx_and_before_commit(self):
+        """failTx: the next n transactions fail with that code, then they work.
+        beforeCommit: another device's write lands inside every attempt, so a
+        transaction that read that document is re-run until it gives up."""
+        h.seed(self.page, "x/c", {"n": 0})
+        r = self.fs("""
+            const db = fs.getFirestore();
+            const ref = fs.doc(db, 'x/c');
+            const run = (read) => fs.runTransaction(db, async (t) => { if (read) await t.get(ref); t.update(ref, { n: fs.increment(1) }); })
+              .then(() => 'ok', (e) => e.code);
+            const out = {};
+            window.__store.failTx('aborted', 2);
+            out.failed = [await run(true), await run(true), await run(true)];
+            window.__store.beforeCommit(() => { const d = window.__store.get('x/c'); window.__store.set('x/c', { n: d.n + 100 }); });
+            out.reader = await run(true);
+            out.blind = await run(false);
+            window.__store.beforeCommit(null);
+            out.n = window.__store.get('x/c').n;
+            return out;""")
+        # 1 (third run) + 5 x 100 (the reader's attempts, all stale) + 100 + 1 (the blind one)
+        self.assertEqual(r, {"failed": ["aborted", "aborted", "ok"], "reader": "aborted", "blind": "ok", "n": 602})
+
     def test_closed_ballots_are_refused_to_ed_like_the_rules(self):
         """firestore.rules (voting-14): ED reads a motion's ballots only while it is
         open; the stub refuses the rest so no ED page can come to depend on them."""
