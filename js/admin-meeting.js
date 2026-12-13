@@ -4,29 +4,69 @@
 // Trash. Also fills the "Records of this meeting" card on the Results tab.
 import {
   onScreen, setScreen, onAttendance, addAttendance, removeAttendance, rosterPerson, createMeeting, updateMeeting, startMeeting, endMeeting, setMeetingDeleted, purgeMeeting, currentMeetings,
-  resolvedRoster, todayLocal, clockTime, serverTimestamp,
+  resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp,
 } from "./db.js?v=voting-20";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
 import { slugify } from "./roster.js?v=voting-20";
-import { $, S, R, niceDate, meetingLabel, infoButton, iconBtn } from "./admin-state.js?v=voting-20";
+import { $, S, R, niceDate, meetingLabel, dayOf, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-20";
 import { exportMeeting, printMeeting } from "./records.js?v=voting-20";
 
 const STATUS = { planned: "Planned", open: "Open", closed: "Ended" };
 const live = () => currentMeetings().filter((m) => !m.deleted);
-// The meeting on screen: the one picked on this laptop, else the open one,
-// else the next planned one, else the latest.
+// The meeting on screen: the one picked on this laptop today, else the open
+// one, else a planned one dated today, else the one that ended today, else the
+// next planned one, else the latest by date.
 export function selectedMeeting() {
   const ms = live();
-  const picked = ms.find((m) => m.id === S.meetingId);
+  const pin = pinnedMeetingId();
+  const picked = pin && ms.find((m) => m.id === pin);
   if (picked) return picked;
   const open = ms.find((m) => m.status === "open");
   if (open) return open;
   const today = todayLocal();
-  const next = ms.filter((m) => m.status === "planned" && (m.date || "") >= today).sort((a, b) => a.date.localeCompare(b.date))[0];
+  const planned = ms.filter((m) => m.status === "planned");
+  const todays = planned.find((m) => m.date === today);
+  if (todays) return todays;
+  const ended = ms.filter((m) => m.status === "closed" && localDate(m.endedAt) === today)
+    .sort((a, b) => (tsMillis(b.endedAt) || 0) - (tsMillis(a.endedAt) || 0))[0];
+  if (ended) return ended;
+  const next = planned.filter((m) => (m.date || "") > today).sort((a, b) => a.date.localeCompare(b.date))[0];
   if (next) return next;
   return ms.slice().sort((a, b) => (b.date || "").localeCompare(a.date || ""))[0] || null;
 }
 R.selectedMeeting = selectedMeeting;
+
+// One date check before writing into a meeting: asks when it has ended, when
+// it is planned for another day, or when it is still open from an earlier day.
+// `adding`: a meeting picked on this laptop today and not started yet is being
+// prepared ahead, so adding to it does not ask. Returns true to go on.
+export function confirmMeetingDate(m, what, adding = false) {
+  if (!m) return true;
+  const day = dayOf(m);
+  if (m.status === "closed") return confirm(`${meetingLabel(m)} has ended. ${what} anyway?`);
+  if (m.status === "open") return day !== "past" || confirm(`${meetingLabel(m)} is still open from an earlier day. ${what} anyway?`);
+  if (day === "today" || (adding && pinnedMeetingId() === m.id)) return true;
+  const ok = confirm(`${m.title || "This meeting"} is dated ${niceDate(m.date)}, not today. ${what} anyway?`);
+  // Yes once to adding: it is being prepared, so the next one does not ask today.
+  if (ok && adding) pinMeeting(m.id);
+  return ok;
+}
+R.confirmMeetingDate = confirmMeetingDate;
+// An open meeting dated before today (someone forgot End meeting), if any.
+export function staleOpenMeeting() {
+  return live().find((m) => m.status === "open" && dayOf(m) === "past") || null;
+}
+R.staleOpenMeeting = staleOpenMeeting;
+const STALE_ASK = (m) => `${meetingLabel(m)} is still open from an earlier day. End it and start a meeting for today?`;
+R.staleAsk = STALE_ASK;
+// Today's meeting: a planned one dated today, else a new one. Picked on this laptop.
+export async function todaysMeeting() {
+  const t = live().find((m) => m.status === "planned" && m.date === todayLocal());
+  const id = t ? t.id : await createMeeting("ED department meeting", todayLocal());
+  pinMeeting(id);
+  return id;
+}
+R.todaysMeeting = todaysMeeting;
 
 let newOpen = false;
 let editFor = null;            // meeting whose "Edit details" is open
@@ -49,6 +89,13 @@ export function wireMeeting() {
   // The records card is on the Results tab and follows the motion picked there.
   $("meeting-export").addEventListener("click", () => { const m = R.recordsMeeting(); if (m) exportMeeting(m.id); else toast("Add a meeting first."); });
   $("meeting-print").addEventListener("click", () => { const m = R.recordsMeeting(); if (m) printMeeting(m.id); else toast("Add a meeting first."); });
+  // A console left open overnight: redraw when the day changes (yesterday's pick goes).
+  let day = todayLocal();
+  setInterval(() => {
+    if (todayLocal() === day) return;
+    day = todayLocal();
+    if (!$("console").classList.contains("hide")) renderAll();
+  }, 60000);
 }
 
 export function renderMeeting() {
@@ -78,16 +125,22 @@ export function renderMeeting() {
   const newBtn = newOpen || !ms.length ? "" : `<button type="button" id="meeting-new" class="ed-btn ed-btn-tinted btn-sm">${icon("plus", 18)}New meeting</button>`;
   let details = "";
   if (m) {
-    const when = m.status === "open" ? `Open since ${escapeHtml(clockTime(m.startedAt))}` : m.status === "closed" ? (m.endedAt ? `Ended at ${escapeHtml(clockTime(m.endedAt))}` : "") : "";
+    // The day too, when it was not today ("Open since Fri, Nov 13, 2026 at 7:02 PM").
+    const at = (t) => { const d = localDate(t); return (d && d !== todayLocal() ? `${niceDate(d)} at ` : "") + clockTime(t); };
+    const when = m.status === "open" ? `Open since ${escapeHtml(at(m.startedAt))}` : m.status === "closed" ? (m.endedAt ? `Ended at ${escapeHtml(at(m.endedAt))}` : "") : "";
+    // Left open from an earlier day (End meeting was forgotten).
+    const from = m.status === "open" ? [m.date, localDate(m.startedAt)].filter(Boolean).sort()[0] : null;
+    const stale = from && from < todayLocal() ? `<p class="notice">${icon("alert", 20)}<span>Still open from ${escapeHtml(niceDate(from))}. End it before today's meeting.</span></p>` : "";
     // Collapsed once the meeting has a title (every saved meeting has one).
     const editOpen = editFor === m.id || !m.title;
+    const can = R.canOpenClose() && !flowBusy ? "" : "disabled";
     details = `<div class="meeting-status">
         <span class="ed-pill ${m.status === "open" ? "ed-pill-good" : m.status === "closed" ? "ed-pill-quiet" : "ed-pill-info"}">${m.status === "open" ? '<span class="dot"></span>' : ""}${STATUS[m.status] || m.status}</span>${when ? `<span class="ed-hint">${when}</span>` : ""}
         ${m.status !== "closed" ? infoButton("Start the meeting when it begins: voters then see its title, and this meeting's results. End it at the end: any open motion is closed and its result saved first.", "starting and ending") : ""}
-      </div>
+      </div>${stale}
       <div class="row">
-        ${m.status === "open" ? `<button type="button" id="meeting-end" class="ed-btn ed-btn-filled" ${R.canOpenClose() ? "" : "disabled"}>End meeting</button>`
-          : m.status === "planned" ? `<button type="button" id="meeting-start" class="ed-btn ed-btn-filled" ${R.canOpenClose() ? "" : "disabled"}>Start meeting</button>` : ""}
+        ${m.status === "open" ? `<button type="button" id="meeting-end" class="ed-btn ed-btn-filled" ${can}>End meeting</button>`
+          : m.status === "planned" ? `<button type="button" id="meeting-start" class="ed-btn ed-btn-filled" ${can}>Start meeting</button>` : ""}
         <button type="button" id="meeting-edit" class="ed-btn ed-btn-plain btn-sm" aria-expanded="${editOpen}" aria-controls="meeting-form">${icon("pencil", 18)}Edit details</button>
       </div>
       <form id="meeting-form" class="card-inset stack-sm ${editOpen ? "" : "hide"}">
@@ -110,7 +163,7 @@ export function renderMeeting() {
     if (!open) $("meeting-title").focus();
   });
   const pick = $("meeting-pick");
-  if (pick) pick.addEventListener("change", () => { S.meetingId = pick.value; renderAll(); });
+  if (pick) pick.addEventListener("change", () => { pinMeeting(pick.value); renderAll(); });
   const nb = $("meeting-new"); if (nb) nb.addEventListener("click", () => { newOpen = true; renderMeeting(); $("meeting-new-title").focus(); });
   const nc = $("meeting-new-cancel"); if (nc) nc.addEventListener("click", () => { newOpen = false; renderMeeting(); });
   const nf = $("meeting-new-form");
@@ -118,8 +171,16 @@ export function renderMeeting() {
     e.preventDefault();
     const title = $("meeting-new-title").value.trim() || "ED department meeting";
     const date = $("meeting-new-date").value || todayLocal();
-    try { S.meetingId = await createMeeting(title, date); newOpen = false; toast("Meeting added."); renderAll(); }
-    catch (err) { R.actionFailed(err, "Not allowed: the database refused the meeting."); }
+    try {
+      // While a meeting is open it stays on screen (its agenda is where a
+      // floor motion goes); the new one is picked from the list to prepare it.
+      const openM = live().find((x) => x.status === "open");
+      const id = await createMeeting(title, date);
+      newOpen = false;
+      if (openM) toast("Meeting added. The open meeting stays on screen; pick the new one from the list to prepare it.");
+      else { pinMeeting(id); toast("Meeting added."); }
+      renderAll();
+    } catch (err) { R.actionFailed(err, "Not allowed: the database refused the meeting."); }
   });
   const f = $("meeting-form");
   if (f) f.addEventListener("submit", async (e) => {
@@ -130,12 +191,14 @@ export function renderMeeting() {
     try { await updateMeeting(m.id, patch); editFor = null; toast("Meeting details saved."); renderMeeting(); }
     catch (err) { R.actionFailed(err, "Not allowed: the database refused the change."); }
   });
-  const sb = $("meeting-start"); if (sb) sb.addEventListener("click", () => startFlow(m.id));
-  const eb = $("meeting-end"); if (eb) eb.addEventListener("click", () => endFlow(m.id));
+  // Start and End are off while either runs, so a second tap does nothing.
+  const sb = $("meeting-start"); if (sb) sb.addEventListener("click", () => busyWhile(() => startFlow(m.id)));
+  // End keeps the ended meeting on screen (not next month's, with Start where End was).
+  const eb = $("meeting-end"); if (eb) eb.addEventListener("click", () => { pinMeeting(m.id); busyWhile(() => endFlow(m.id)); });
   const tb = $("meeting-trash-btn");
   if (tb) tb.addEventListener("click", async () => {
     if (!confirm(`Move ${meetingLabel(m)} to Trash? It is hidden from voters and from your lists. You can restore it, or delete it permanently, from the Trash below.`)) return;
-    try { await setMeetingDeleted(m.id, true); S.meetingId = null; toast("Meeting moved to Trash."); renderAll(); }
+    try { await setMeetingDeleted(m.id, true); pinMeeting(null); toast("Meeting moved to Trash."); renderAll(); }
     catch (err) {
       if (err && err.why === "open") toast("Close the open motion first.");
       else R.actionFailed(err, "Not allowed: the database refused the change.");
@@ -174,7 +237,7 @@ function renderAttendance() {
   // Check-in off and nobody checked in: nothing to show, except while the
   // meeting is open (someone may still need adding by hand).
   el.classList.toggle("hide", m.status !== "open" && m.checkIn === false && a.loaded && !a.list.length && !addOpen && !a.failed);
-  const head = `<div class="card-head"><h2>Attendance</h2>${infoButton("A check-in is what someone said on a phone (one tap; never needed to vote). Anyone who votes is listed as present in the meeting's Excel file even without one.", "attendance")}</div>`;
+  const head = `<div class="card-head"><h2>Attendance: ${escapeHtml(meetingLabel(m))}</h2>${infoButton("A check-in is what someone said on a phone (one tap; never needed to vote). Anyone who votes is listed as present in the meeting's Excel file even without one.", "attendance")}</div>`;
   if (a.failed) {
     el.innerHTML = `${head}<p class="notice">${icon("alert", 20)}<span>${a.failed.code && String(a.failed.code).includes("permission") ? "This page needs a database update that has not been published yet. Attendance shows once it is." : "Could not load attendance. Check your connection."}</span></p>`;
     return;
@@ -201,6 +264,7 @@ function renderAttendance() {
     if (name.length < 3) { toast("Type the name first."); return; }
     const slug = slugify(name);
     const p = rosterPerson(slug);
+    if (m.status === "planned" && !confirm(`${meetingLabel(m)} has not started. Add ${p ? p.name : name} to its attendance anyway?`)) return;
     try {
       await addAttendance(m.id, { name: p ? p.name : name, slug }, f.querySelector("input[name=att-mode]:checked").value, $("att-note").value.trim());
       addOpen = false; toast("Added to attendance."); renderAttendance();
@@ -237,14 +301,22 @@ function renderMeetingTrash() {
   }));
 }
 
-// Only one meeting is open at a time.
+let flowBusy = false;          // Start or End is running: both buttons are off
+async function busyWhile(fn) {
+  if (flowBusy) return;
+  flowBusy = true; renderMeeting();
+  try { await fn(); } finally { flowBusy = false; renderMeeting(); }
+}
+// Only one meeting is open at a time. A meeting dated another day asks first.
 async function startFlow(id) {
-  const other = currentMeetings().find((m) => m.status === "open" && !m.deleted && m.id !== id);
+  const m = live().find((x) => x.id === id);
+  if (m && dayOf(m) !== "today" && !confirmMeetingDate(m, "Start it today")) return;
+  const other = currentMeetings().find((x) => x.status === "open" && !x.deleted && x.id !== id);
   if (other) {
-    if (!confirm(`${meetingLabel(other)} is still open. End the other meeting first?`)) return;
+    if (!confirm(`${meetingLabel(other)} is still open. End it first? Any open vote in it is closed and its result saved.`)) return;
     if (!(await endFlow(other.id))) return;
   }
-  try { await startMeeting(id); toast("Meeting started."); }
+  try { await startMeeting(id); pinMeeting(id); toast("Meeting started."); }
   catch (e) { R.actionFailed(e, "Not allowed: the database refused the change."); }
 }
 // End: any open motion is closed (both steps), saves are waited for, then the
@@ -263,15 +335,32 @@ async function endFlow(id) {
 }
 R.endFlow = endFlow;
 
-// A motion needs a meeting: the one on screen, else today's (made now).
+// A motion needs a meeting. The one on screen when it is open or dated today,
+// or when it was picked on this laptop to prepare it; today's meeting (made
+// now) when there is none or the one on screen ended on an earlier day; a
+// meeting left open from an earlier day is ended first, if the chair says so.
+// Anything else asks, naming the meeting. Returns null when nothing should be added.
 export async function meetingForNewMotion() {
   const m = selectedMeeting();
-  if (m) return m.id;
-  const id = await createMeeting("ED department meeting", todayLocal());
-  S.meetingId = id;
-  return id;
+  if (!m) return todaysMeeting();
+  if (m.status === "open" && dayOf(m) === "past") {
+    if (!confirm(STALE_ASK(m))) { toast("Not added. Choose the meeting on the Meeting tab."); return null; }
+    if (!(await endFlow(m.id))) return null;
+    return todaysMeeting();
+  }
+  if (m.status === "closed" && dayOf(m) === "past" && pinnedMeetingId() !== m.id) return todaysMeeting();
+  if (!confirmMeetingDate(m, "Add this motion to it", true)) { toast("Not added. Choose the meeting on the Meeting tab."); return null; }
+  return m.id;
 }
 R.meetingForNewMotion = meetingForNewMotion;
+// What the Add form says it adds to (the same choice as meetingForNewMotion).
+export function addTarget() {
+  const m = selectedMeeting();
+  if (!m || (m.status === "closed" && dayOf(m) === "past" && pinnedMeetingId() !== m.id)) return "Adds to a new meeting for today.";
+  if (m.status === "open" && dayOf(m) === "past") return `${meetingLabel(m)} is still open from an earlier day: you are asked before anything is added.`;
+  return `Adds to ${meetingLabel(m)}.`;
+}
+R.addTarget = addTarget;
 
 function renderAll() { renderMeeting(); R.motions(); R.results(); R.voters(); }
 R.meeting = renderMeeting;

@@ -93,8 +93,15 @@ the record.
 
 ## Running the meeting
 1. **Before the meeting:** Meeting tab → **New meeting** (title and date), or just add a
-   motion and today's meeting is made for you. On the Motions tab, add the motions, or
+   motion and today's meeting is made for you (when there is none for today, and last
+   meeting has ended). The Add form says which meeting a motion goes into. On the
+   Motions tab, add the motions, or
    **Paste an agenda** (one per line; lines starting "Amendment" become amendments).
+   To prepare a later meeting, pick it in the Meeting tab's list first; a pick lasts
+   until the end of the day. The console asks before it adds to, opens in or starts a
+   meeting that has ended or is dated another day, and before it adds attendance to a
+   meeting that has not started. A motion filed under the wrong meeting: its **More**
+   menu → **Move to a meeting** (not while its vote is open; a saved result never changes).
    Use **Up** and **Down** to reorder; **Add amendment** on a motion; **Details** for the
    mover, seconder and notes (editable any time, even after the vote).
 2. **At the start:** Meeting tab → **Start meeting**. On the computer connected to the
@@ -144,7 +151,9 @@ the record.
    so a tap meant for the last one does not land on it.
 7. **At the end:** Meeting tab → **End meeting** (it closes any open motion first), then
    **Download this meeting (Excel)** for the record, or **Print this meeting** (minutes,
-   without names).
+   without names). The ended meeting stays on screen for the rest of the day. If End was
+   forgotten, the Meeting tab says "Still open from" that day; adding a motion then asks
+   to end it and start a meeting for today.
 8. A test meeting: move it to the Trash (Meeting tab), then **Delete meeting permanently**
    from the Trash. A few lines stay in the change history, which is intended.
 

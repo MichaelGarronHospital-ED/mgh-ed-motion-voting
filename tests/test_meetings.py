@@ -5,6 +5,7 @@ voters see the open (or last ended) meeting's title and results. Old motions
 stay under "Earlier motions". A meeting can be exported (five sheets), and a
 trashed meeting deleted permanently with a record kept in the change history.
 """
+import datetime
 import io
 import time
 import unittest
@@ -18,7 +19,9 @@ from test_voter_board import seed_closed_saved, build_board
 TODAY = time.strftime("%Y-%m-%d")
 
 
-def seed_meeting(pg, mid="m1", title="ED department meeting", date="2026-11-20", status="planned", **extra):
+def seed_meeting(pg, mid="m1", title="ED department meeting", date=None, status="planned", **extra):
+    """A meeting dated today unless said otherwise (the console asks about any other day)."""
+    date = date or TODAY
     d = {"title": title, "date": date, "status": status, "chair": "", "notes": "", "checkIn": True,
          "archived": False, "deleted": False, "createdAt": h.ts(NOW - 99999)}
     d.update(extra)
@@ -192,7 +195,7 @@ class TestMeetings(Console):
 
     def test_meeting_export_has_five_sheets_and_saved_results(self):
         def seed(pg):
-            seed_meeting(pg, chair="Kyle Vojdani")
+            seed_meeting(pg, chair="Kyle Vojdani", date="2026-11-20")
             seed_closed_saved(pg, "c1", NOW - 60000, meetingId="m1", ballots=3, text="Approve the schedule", mover="Kyle Vojdani")
             h.seed(pg, "meetings/m1/attendance/alvin-yang", {"name": "Alvin Yang", "slug": "alvin-yang", "mode": "room", "by": "leadership", "at": h.ts(NOW)})
         pg = self.console(seed)
@@ -235,9 +238,9 @@ class TestMeetings(Console):
 
     def test_new_planned_meeting_after_last_months_ended_one(self):
         def seed(pg):
-            seed_meeting(pg, "m0", title="Last month", date="2026-09-20", status="closed", endedAt=h.ts(NOW - 30 * 86400000))
+            seed_meeting(pg, "m0", title="Last month", date=day(-30), status="closed", endedAt=h.ts(NOW - 30 * 86400000))
             seed_closed_saved(pg, "c0", NOW - 30 * 86400000, meetingId="m0")
-            seed_meeting(pg, "m1", title="This month", date="2026-10-20")
+            seed_meeting(pg, "m1", title="This month", date=TODAY)
             seed_motion(pg, "n1", "A new motion")
         pg = self.console(seed)
         self.assertEqual(h.get(pg, "config/live")["meeting"]["id"], "m0")   # the last one ended, until this one starts
@@ -321,6 +324,291 @@ class TestMeetings(Console):
         pg.click("#revote-go")
         pg.wait_for_function("() => window.__store.get('polls/c0').supersededBy")
         self.assertEqual(h.get(pg, "polls/" + h.get(pg, "polls/c0")["supersededBy"])["meetingId"], "m1")
+
+
+def day(n):
+    """The local date n days from today, YYYY-MM-DD (so these tests work any day)."""
+    return (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+
+
+DAY_MS = 86400000
+
+
+class TestMeetingByDate(Console):
+    """The meeting on screen, and every write into a meeting, follow the date:
+    a meeting left open, last month's ended one, next month's prepared one."""
+
+    def dialogs(self, pg, answers=()):
+        """Record every dialog; answer them in turn (True = OK), then Cancel."""
+        msgs, left = [], list(answers)
+        pg.on("dialog", lambda d: (msgs.append(d.message), d.accept() if (left.pop(0) if left else False) else d.dismiss()))
+        return msgs
+
+    def label(self, pg, mid):
+        return pg.evaluate("""async (id) => { const s = await import('./js/admin-state.js?v=' + window.__V);
+            const m = window.__store.get('meetings/' + id); return s.meetingLabel(m); }""", mid)
+
+    def nice(self, pg, d):
+        return pg.evaluate("async (d) => (await import('./js/admin-state.js?v=' + window.__V)).niceDate(d)", d)
+
+    def meetings(self, pg):
+        return {k.split("/")[1]: v for k, v in h.store(pg).items() if k.count("/") == 1 and k.startswith("meetings/")}
+
+    def add_motion(self, pg, text="Motion to approve the winter schedule."):
+        h.tab(pg, "motions")
+        h.open_add_motion(pg)
+        pg.fill("#new-motion", text)
+        pg.click("#add-motion")
+
+    # F16
+    def test_meeting_left_open_from_an_earlier_day_is_flagged(self):
+        pg = self.console(lambda pg: seed_meeting(pg, "old", title="November meeting", date=day(-30), status="open",
+                                                  startedAt=h.ts(NOW - 30 * DAY_MS)))
+        h.tab(pg, "meeting")
+        old_date = self.nice(pg, day(-30))
+        card = pg.inner_text("#meeting-card")
+        self.assertIn(f"Still open from {old_date}. End it before today's meeting.", card)
+        self.assertIn(old_date, card.split("Open since")[1])       # the day it started, not only a time
+        msgs = self.dialogs(pg, [True])
+        self.add_motion(pg)
+        pg.wait_for_function("() => window.__store.get('meetings/old').status === 'closed'")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.text === 'Motion to approve the winter schedule.')")
+        self.assertEqual(len(msgs), 1)
+        self.assertIn(self.label(pg, "old"), msgs[0])
+        self.assertIn("End it and start a meeting for today?", msgs[0])
+        today = [k for k, v in self.meetings(pg).items() if v["date"] == TODAY]
+        self.assertEqual(len(today), 1)
+        p = [v for k, v in h.store(pg).items() if k.startswith("polls/") and v.get("text") == "Motion to approve the winter schedule."][0]
+        self.assertEqual(p["meetingId"], today[0])
+
+    def test_meeting_left_open_cancel_adds_nothing(self):
+        pg = self.console(lambda pg: seed_meeting(pg, "old", date=day(-30), status="open", startedAt=h.ts(NOW - 30 * DAY_MS)))
+        msgs = self.dialogs(pg)
+        self.add_motion(pg)
+        pg.wait_for_selector("text=Not added.")
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(h.get(pg, "meetings/old")["status"], "open")
+        self.assertFalse([k for k in h.store(pg) if k.startswith("polls/")])
+
+    def test_opening_a_draft_in_a_meeting_left_open_moves_it_to_today(self):
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-30), status="open", startedAt=h.ts(NOW - 30 * DAY_MS))
+            seed_motion(pg, "d1", "Tabled last month", meeting="old")
+            seed_motion(pg, "d1a", "Amendment to it", meeting="old", amends="d1")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg, [True, True])
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+        self.assertIn("End it and start a meeting for today?", msgs[-1])
+        new = h.get(pg, "polls/d1")["meetingId"]
+        self.assertNotEqual(new, "old")
+        self.assertEqual((h.get(pg, f"meetings/{new}")["date"], h.get(pg, f"meetings/{new}")["status"]), (TODAY, "open"))
+        self.assertEqual(h.get(pg, "polls/d1a")["meetingId"], new)       # its amendment goes with it
+        self.assertEqual(h.get(pg, "meetings/old")["status"], "closed")
+
+    def test_agenda_row_can_move_to_another_meeting(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", date=TODAY, status="open", startedAt=h.ts(NOW - 60000))
+            seed_meeting(pg, "m2", title="Next month", date=day(30))
+            seed_closed_saved(pg, "c1", NOW - 30000, meetingId="m1", ballots=3)
+        pg = self.console(seed)
+        before = h.get(pg, "polls/c1")["result"]
+        h.tab(pg, "motions")
+        h.motion_act(pg, "move-pick", "c1")
+        pg.select_option('#motion-list select[data-move-target="c1"]', "m2")
+        pg.click('#motion-list button[data-act="move-to"][data-id="c1"]')
+        pg.wait_for_function("() => window.__store.get('polls/c1').meetingId === 'm2'")
+        self.assertEqual(h.get(pg, "polls/c1")["result"], before)
+        self.assertTrue([l for l in self.logs(pg, "move") if l.get("pollId") == "c1"])
+
+    # F88
+    def test_new_motion_after_last_months_ended_meeting_makes_todays_meeting(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Last month", date=day(-30), status="closed", endedAt=h.ts(NOW - 30 * DAY_MS))
+            seed_closed_saved(pg, "c0", NOW - 30 * DAY_MS, meetingId="m1")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "motions")
+        h.open_add_motion(pg)
+        self.assertIn("Adds to a new meeting for today", pg.inner_text("#add-motion-card"))
+        self.add_motion(pg)
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.text === 'Motion to approve the winter schedule.')")
+        self.assertEqual(msgs, [])
+        today = [k for k, v in self.meetings(pg).items() if v["date"] == TODAY]
+        self.assertEqual(len(today), 1)
+        p = [v for k, v in h.store(pg).items() if k.startswith("polls/") and v.get("text") == "Motion to approve the winter schedule."][0]
+        self.assertEqual(p["meetingId"], today[0])
+
+    def test_adding_to_a_meeting_on_another_day_asks_once(self):
+        """Next month's meeting on screen, nothing for today: Cancel adds nothing;
+        OK adds, and the next motion or pasted agenda does not ask again today."""
+        pg = self.console(lambda pg: seed_meeting(pg, "m2", title="Next month", date=day(30)))
+        msgs = self.dialogs(pg, [False, True])
+        self.add_motion(pg, "First try at a motion")
+        pg.wait_for_selector("text=Not added.")
+        self.assertFalse([k for k in h.store(pg) if k.startswith("polls/")])
+        self.assertIn("is dated " + self.nice(pg, day(30)) + ", not today", msgs[0])
+        pg.click("#add-motion")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.text === 'First try at a motion' && v.meetingId === 'm2')")
+        pg.wait_for_timeout(200)
+        h.open_add_motion(pg)
+        pg.click("#agenda-fold summary")
+        pg.fill("#agenda-text", "Approve the minutes")
+        pg.click("#agenda-preview")
+        pg.click("#agenda-add")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.text === 'Approve the minutes' && v.meetingId === 'm2')")
+        self.assertEqual(len(msgs), 2)
+
+    def test_add_form_names_the_meeting(self):
+        pg = self.console(lambda pg: seed_meeting(pg, "m1", title="December meeting", date=TODAY))
+        h.tab(pg, "motions")
+        h.open_add_motion(pg)
+        self.assertIn("Adds to " + self.label(pg, "m1"), pg.inner_text("#add-motion-card"))
+
+    def test_opening_into_an_ended_meeting_asks_first(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", date=day(-30), status="closed", endedAt=h.ts(NOW - 30 * DAY_MS))
+            seed_motion(pg, "d1", "Left over", meeting="m1")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "meeting")
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_timeout(300)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("has ended", msgs[0])
+        self.assertEqual(h.get(pg, "polls/d1")["status"], "draft")
+
+    def test_start_asks_when_meeting_is_not_dated_today(self):
+        pg = self.console(lambda pg: seed_meeting(pg, "m1", date=day(-7)))
+        msgs = self.dialogs(pg)
+        h.tab(pg, "meeting")
+        pg.click("#meeting-start")
+        pg.wait_for_timeout(300)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn(self.nice(pg, day(-7)), msgs[0])
+        self.assertIn("not today", msgs[0])
+        self.assertEqual(h.get(pg, "meetings/m1")["status"], "planned")
+
+    # F167
+    def test_new_meeting_during_an_open_meeting_keeps_it_on_screen(self):
+        def seed(pg):
+            seed_meeting(pg, "m0", title="Today's meeting", date=TODAY, status="open", startedAt=h.ts(NOW - 60000))
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        pg.click("#meeting-new")
+        pg.fill("#meeting-new-title", "Next month's meeting")
+        pg.fill("#meeting-new-date", day(30))
+        pg.click("#meeting-new-form button[type=submit]")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.title === \"Next month's meeting\")")
+        pg.wait_for_selector("text=pick the new one from the list")
+        h.tab(pg, "motions")
+        self.assertIn("Today's meeting", pg.inner_text("#agenda-header"))
+
+    def test_open_in_another_meeting_names_both_dates_and_the_live_vote(self):
+        def seed(pg):
+            seed_meeting(pg, "m0", title="Today's meeting", date=TODAY, status="open", startedAt=h.ts(NOW - 60000))
+            seed_open(pg, "d2", ballots=h.GROUP1[:3], meetingId="m0", order=1)
+            seed_meeting(pg, "m1", title="Next month", date=day(30))
+            seed_motion(pg, "n1", "Floor motion", meeting="m1")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "meeting")
+        pg.select_option("#meeting-pick", "m1")
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="n1"]')
+        pg.wait_for_timeout(300)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn(self.label(pg, "m0"), msgs[0])
+        self.assertIn(self.label(pg, "m1"), msgs[0])
+        self.assertIn("closes that vote", msgs[0])
+        self.assertIn("not today", msgs[0])
+        self.assertEqual(h.get(pg, "meetings/m0")["status"], "open")
+        self.assertEqual(h.get(pg, "polls/d2")["status"], "open")
+        self.assertEqual(h.get(pg, "meetings/m1")["status"], "planned")
+
+    def test_pin_from_an_earlier_day_is_dropped(self):
+        def seed(pg):
+            seed_meeting(pg, "m0", title="Picked yesterday", date=TODAY, status="closed", endedAt=h.ts(NOW - 60000))
+            seed_meeting(pg, "m1", title="Running tomorrow", date=day(1), status="open", startedAt=h.ts(NOW - 30000))
+        pg = self.console(seed, clock=True)
+        h.tab(pg, "meeting")
+        pg.select_option("#meeting-pick", "m0")
+        h.tab(pg, "motions")
+        self.assertIn("Picked yesterday", pg.inner_text("#agenda-header"))
+        pg.clock.fast_forward("24:00:00")
+        h.tab(pg, "meeting")
+        h.tab(pg, "motions")
+        pg.wait_for_timeout(200)
+        self.assertIn("Running tomorrow", pg.inner_text("#agenda-header"))
+
+    # F244
+    def test_revote_after_end_stays_in_its_meeting(self):
+        def seed(pg):
+            seed_meeting(pg, "m0", title="Today", date=TODAY, status="closed", endedAt=h.ts(NOW - 30000))
+            seed_closed_saved(pg, "c0", NOW - 60000, meetingId="m0")
+            seed_meeting(pg, "m2", title="Next month", date=day(30))
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "results")
+        pg.select_option("#results-selector select", "c0")
+        pg.wait_for_timeout(200)
+        pg.click("#r-revote")
+        pg.fill("#revote-reason", "Quorum was disputed.")
+        pg.click("#revote-go")
+        pg.wait_for_function("() => window.__store.get('polls/c0').supersededBy")
+        new = h.get(pg, "polls/c0")["supersededBy"]
+        self.assertEqual(h.get(pg, f"polls/{new}")["meetingId"], "m0")
+        pg.click("#revote-open")
+        pg.wait_for_timeout(300)
+        self.assertTrue(msgs and "has ended" in msgs[-1])
+        self.assertEqual(h.get(pg, f"polls/{new}")["status"], "draft")
+        self.assertEqual(h.get(pg, "meetings/m2")["status"], "planned")
+
+    # F264
+    def test_end_meeting_keeps_the_ended_meeting_on_screen(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", date=TODAY, status="open", startedAt=h.ts(NOW - 60000))
+            seed_meeting(pg, "m2", title="Next month", date=day(30))
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "meeting")
+        pg.dblclick("#meeting-end")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'closed'")
+        pg.wait_for_timeout(400)
+        self.assertEqual(h.get(pg, "meetings/m2")["status"], "planned")
+        self.assertEqual(pg.locator("#meeting-start").count(), 0)
+        card = pg.inner_text("#meeting-card")
+        self.assertIn("Ended", card)
+        self.assertIn("Today", pg.eval_on_selector("#meeting-pick", "s => s.selectedOptions[0].textContent"))
+        self.assertEqual(msgs, [])
+
+    def test_meeting_ended_today_is_shown_before_next_months(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", date=TODAY, status="closed", endedAt=h.ts(NOW - 60000))
+            seed_meeting(pg, "m2", title="Next month", date=day(30))
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        self.assertIn("Today", pg.inner_text("#agenda-header"))
+        self.assertNotIn("Next month", pg.inner_text("#agenda-header"))
+
+    # F428
+    def test_attendance_names_the_meeting_and_asks_for_one_not_started(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Yesterday", date=day(-1), status="closed", endedAt=h.ts(NOW - DAY_MS))
+            seed_meeting(pg, "m2", title="Next month", date=day(30))
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "meeting")
+        self.assertIn("Attendance: " + self.label(pg, "m2"), pg.inner_text("#attendance-card h2"))
+        pg.click("#att-add")
+        pg.fill("#att-name", "Pat Example")
+        pg.click("#att-form button[type=submit]")
+        pg.wait_for_timeout(300)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("has not started", msgs[0])
+        self.assertFalse([k for k in h.store(pg) if k.startswith("meetings/m2/attendance/")])
 
 
 class TestHistoryPurge(Console):
@@ -462,7 +750,7 @@ class TestAgenda(Console):
 class TestVoterMeeting(Base):
     def test_voter_sees_the_meeting_and_the_amendment(self):
         pg = self.voter()
-        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000), date="2026-11-20")
         seed_motion(pg, "m", "Approve the summer schedule as circulated.", status="closed",
                     closedAt=h.ts(NOW - 30000), result=None)
         seed_motion(pg, "a", "Amendment: add Dec 24.", amends="m", status="open", openedAt=h.ts(NOW - 1000))

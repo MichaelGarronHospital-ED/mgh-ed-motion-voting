@@ -5,6 +5,7 @@
 //  other through R, so no module imports another (no import cycles).
 // ============================================================================
 import { escapeHtml, icon } from "./util.js?v=voting-20";
+import { todayLocal } from "./count.js?v=voting-20";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -50,6 +51,18 @@ export function niceDate(d, withYear = true) {
   return new Date(y, m - 1, day).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", ...(withYear ? { year: "numeric" } : {}) });
 }
 export function meetingLabel(m) { return m ? `${m.title || "Meeting"}, ${niceDate(m.date)}` : ""; }
+// "today", "past" or "future": a meeting's date against today's (both local text).
+export function dayOf(m) {
+  const t = todayLocal(), d = (m && m.date) || "";
+  return d === t ? "today" : d < t ? "past" : "future";
+}
+// The meeting this laptop picked, kept for the rest of the day only: a tab
+// left open since last month stops pointing at last month's meeting.
+export function pinMeeting(id) {
+  S.meetingId = id || null;
+  S.meetingPinnedOn = id ? todayLocal() : null;
+}
+export function pinnedMeetingId() { return S.meetingPinnedOn === todayLocal() ? S.meetingId : null; }
 
 // ----------------------------------------------------------------- small controls
 // The (i) info button: one per explanation, next to the thing it explains. The

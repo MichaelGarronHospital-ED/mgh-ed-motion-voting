@@ -12,6 +12,7 @@ import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn }
 
 let editingId = null;          // motion currently being edited (only allowed before first vote)
 let amendingId = null;         // motion getting a new amendment
+let movingId = null;           // agenda motion whose "Move to a meeting" choice is shown
 const expanded = { agenda: true, arch: false, trash: false };   // others: folded unless opened
 let pendingFocus = null;       // [act, id] to focus after a redraw (Move up / down)
 let addOpen = null;            // the Add form: null = open only when the agenda is empty
@@ -35,6 +36,7 @@ export function wireMotions() {
     }
     try {
       const meetingId = await R.meetingForNewMotion();
+      if (!meetingId) return;        // the chair said no (it says why)
       const threshold = choice ? (choice.seats === 1 ? $("new-winner").value : "plurality") : $("new-threshold").value;
       await addPoll(text, threshold, meetingId, null, choice);
       $("new-motion").value = ""; $("new-options").value = ""; $("new-seats").value = "1";
@@ -111,6 +113,8 @@ function syncAddForm(empty) {
   $("add-motion-toggle").parentElement.classList.toggle("hide", open && addOpen === null);
   // Cancel only when there is a list to go back to.
   $("add-motion-cancel").classList.toggle("hide", addOpen === null);
+  // Which meeting a new motion goes into.
+  if (R.addTarget) $("add-motion-target").textContent = R.addTarget();
 }
 let lastEmpty = true;
 let lastSelId;                 // the meeting the Add form's open state belongs to
@@ -229,7 +233,10 @@ function motionRow(p, agenda) {
   const amendPassed = S.polls.some((a) => a.amends === p.id && a.result && a.result.outcome === "pass") && p.status === "draft";
   const times = [p.openedAt && `Opened ${clockTime(p.openedAt)}`, p.status === "closed" && p.closedAt && `closed ${clockTime(p.closedAt)}`].filter(Boolean).join(", ");
   const meetings = currentMeetings().filter((m) => !m.deleted && m.id !== p.meetingId);
-  const move = !agenda && !p.amends && meetings.length ? `<span class="row move-to">
+  // On an agenda, a main motion that is not open can be moved (a motion filed
+  // under the wrong meeting): "Move to a meeting" in More shows the choice.
+  const canMove = !p.amends && meetings.length && (!agenda || p.status !== "open");
+  const move = canMove && (!agenda || movingId === p.id) ? `<span class="row move-to">
       <label class="sr" for="move-${id}">Meeting to move ${escapeHtml(label)} to</label>
       <select class="ed-field btn-sm" id="move-${id}" data-move-target="${id}">${meetings.sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(meetingLabel(m))}</option>`).join("")}</select>
       <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="move-to" data-id="${id}">Move to a meeting</button></span>` : "";
@@ -258,6 +265,7 @@ function motionRow(p, agenda) {
     p.status === "closed" ? `<button type="button" class="menu-item" data-act="reopen" data-id="${id}" ${dis}>Re-open</button>` : "",
     p.status === "closed" && p.result && !p.supersededBy ? `<button type="button" class="menu-item" data-act="revote" data-id="${id}" ${dis}>Re-vote</button>` : "",
     canAmend ? `<button type="button" class="menu-item" data-act="amend" data-id="${id}">Add amendment</button>` : "",
+    canMove && agenda ? `<button type="button" class="menu-item" data-act="move-pick" data-id="${id}">Move to a meeting</button>` : "",
     p.status !== "open" ? `<button type="button" class="menu-item" data-act="archive" data-id="${id}">Archive</button>` : "",
     canDelete ? `<button type="button" class="menu-item danger" data-act="del" data-id="${id}">Delete</button>` : "",
   ].filter(Boolean).join("");
@@ -358,12 +366,15 @@ export async function motionAction(act, id) {
     const t = document.getElementById("amend-" + id); if (t) t.focus();
   } else if (act === "amend-cancel") {
     amendingId = null; renderMotions();
+  } else if (act === "move-pick") {
+    movingId = movingId === id ? null : id; renderMotions();
+    const s = document.getElementById("move-" + id); if (s) s.focus();
   } else if (act === "move-to") {
     const sel = document.querySelector(`select[data-move-target="${CSS.escape(id)}"]`);
     if (!sel) return;
     const m = currentMeetings().find((x) => x.id === sel.value);
     if (!m) return;
-    await guard(moveToMeeting(id, m.id), `Moved to ${meetingLabel(m)}.`);
+    if (await guard(moveToMeeting(id, m.id), `Moved to ${meetingLabel(m)}.`)) movingId = null;
   } else if (act === "archive") {
     await guard(setArchived(id, true), "Motion archived.");
   } else if (act === "unarchive") {
@@ -416,6 +427,7 @@ function previewAgenda() {
 async function addAgenda() {
   const m = R.selectedMeeting();
   if (!m || !agendaRows) return;
+  if (!R.confirmMeetingDate(m, "Add these motions to it", true)) return;
   // Keep only good rows whose parents are also kept; re-point parents.
   const keep = [];
   const map = {};
