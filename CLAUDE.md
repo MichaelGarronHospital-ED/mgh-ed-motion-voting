@@ -281,8 +281,12 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `sending` and `aria-busy`, with "Sending your vote... keep this page open." The tiles
   stay live, so a correction works. **Last tap wins**: every tap is numbered and
   `castVote(..., { isLatest })` makes an older send give up ("superseded") before and after
-  its read and on every retry, and the newest retries once if the rules refused it because
-  an older one landed first (`rules.sending`). The receipt follows the newest tap the server
+  its read and on every retry. A send the rules refused tries up to twice more from a fresh
+  read, because an older send, or the same name on another device, changed the ballot first
+  (`rules.sending`, `rules.contention`); a closed motion refuses every time. A database that
+  gave up under the room's votes ("aborted", "failed-precondition": `isBusy` in db.js) says
+  "Not sent: many people are voting at once. Wait a few seconds and tap again.", never "No
+  connection"; the console's `actionFailed` says the database is busy. The receipt follows the newest tap the server
   confirmed; only the newest tap shows a message or toast. No answer in 15 s and no
   answer to the check: "Not confirmed yet" (never "not sent": the send keeps trying, and if
   it lands it counts, receipt and lock included). **Messages belong to a motion**
@@ -408,7 +412,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `open` but `archived` is invisible to voters; don't reintroduce that state.
 - **`voteCount` is the distinct-voter counter**, not a ballot log: it drives the
   edit lock and the purge confirmation, so anything that removes a ballot must
-  bring it down too (`clearVote` does this transactionally, floored at 0).
+  bring it down too. `clearVote` takes the count down with `increment(-1)`, reading only
+  the ballot, so the room's votes never block a removal (voting-21); the floor at 0 comes
+  from the console's copy of the motion (`knownPolls`), and a motion it has not heard of
+  is read as before. Remove shows "Removing…" with its X off until the answer.
 - **Names are keyed by `slugify(name)`**, so two people whose names slugify
   identically would share one ballot. Checked clean today across all 75 names;
   the console's Add refuses a name whose slug is already listed.
