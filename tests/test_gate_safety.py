@@ -91,9 +91,9 @@ class TestGateSafety(Base):
         gate = pg.inner_text("#app")
         self.assertIn("This phone's sign-in was not accepted. Enter the ED password again.", gate)
         self.assertNotIn("Please enter the ED password again.", gate)
-        # refused again (on ed@ too): the database is being updated, tell the chair
+        # refused again (on ed@ too): the database needs an update (the console says so too), tell the chair
         self.refused_sign_in(pg)
-        self.assertIn("The voting database is being updated. Tell the chair, then enter the ED password again.", pg.inner_text("#app"))
+        self.assertIn("The voting database needs an update. Tell the chair, then enter the ED password again.", pg.inner_text("#app"))
         self.assertNotEqual(pg.evaluate("localStorage.getItem('mv_ed_slot')"), "0")
         # accepted: the count starts again
         pg.fill("#edpw", "test-ed-password")
