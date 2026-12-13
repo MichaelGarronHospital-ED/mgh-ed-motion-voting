@@ -132,6 +132,20 @@ describe("motions (the real page code)", () => {
     assert.ok(back.closedAt instanceof Timestamp);
     assert.deepEqual((await logsFor("q1")).map((e) => e.action).sort(), ["restore", "trash"]);
   });
+  it("restorePoll: a draft whose old place would renumber a voted motion comes back last, in one write the rules accept (fix round 7)", async () => {
+    await seed("polls/t0", draft("Withdrawn", -1, { deleted: true }));
+    await seed("polls/qt", draft("Voted, then trashed", -2, { deleted: true, status: "closed" }));
+    const { a, refresh } = await console_();
+    await assert.rejects(a.restorePoll("qt"), (e) => e.why === "renumber" && e.poll.id === "q1");
+    assert.equal((await readRaw("polls/qt")).deleted, true);
+    await assertSucceeds(a.restorePoll("t0"));
+    const t0 = await readRaw("polls/t0");
+    assert.deepEqual([t0.deleted, t0.order], [false, 3]);
+    assert.equal((await readRaw("config/live")).results.q1.number, "3", "the voted motion keeps its number");
+    await refresh();
+    assert.deepEqual((await logsFor("t0")).map((e) => e.action), ["restore"]);
+    assert.deepEqual(await logsFor("qt"), []);
+  });
   it("openPoll on an archived draft opens it and unarchives it, so voters see it", async () => {
     await seed("polls/d3", draft("Archived draft", 3, { archived: true }));
     const { a } = await console_();

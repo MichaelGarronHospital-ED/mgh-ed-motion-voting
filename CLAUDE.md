@@ -344,9 +344,14 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   reorderRenumbers`, fix round 5): no voted motion moves, no draft moves past one, and no
   draft holding a voted amendment moves. A re-vote or run-off copy goes right after the
   original unless a motion voted after it would change number, then last (`revoteOrder`);
-  into another meeting, last (`agendaEnd`). Trash and Restore refuse the same way
-  (`admin-motions.js`, fix round 6): either would move a voted motion after it a number;
-  Archive keeps the place. The console's agenda numbers count archived motions, as phones,
+  into another meeting, last (`agendaEnd`). Trash refuses the same way
+  (`admin-motions.js`, fix round 6): it would move a voted motion after it a number;
+  Archive keeps the place. Restore (`restorePoll`, `count.js restorePlace`, fix round 7)
+  puts a draft back in its old place, or last at its level when that would renumber a
+  voted motion, and says so; it refuses a voted motion that would renumber one (its
+  number is in the records) and a draft whose amendment was voted on its own meanwhile.
+  Console toasts stay up as long as it takes to read them (`util.js toastMs`: about 2 s
+  for a short one, up to 12 s). The console's agenda numbers count archived motions, as phones,
   the projector, the saved `number` and the records do. **"Still open from an earlier
   day"** goes by when the meeting started, never by its date (`admin-state.js
   leftOpenFrom`): started before today and more than 8 hours ago. A meeting dated

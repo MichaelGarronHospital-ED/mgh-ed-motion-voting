@@ -76,15 +76,20 @@ export function csv(s) {
   return `"${String(s).replace(/"/g, '""')}"`;
 }
 
-// Brief toast notification (expects a #toast element on the page).
+// Brief toast notification (expects a #toast element on the page). It stays
+// up as long as it takes to read (fix round 7): about 2 seconds for a short
+// one, up to 12 for a long refusal that says what to do instead.
 let toastT;
+export function toastMs(msg) {
+  return Math.min(12000, Math.max(2200, 1000 + String(msg).length * 55));
+}
 export function toast(msg) {
   const el = document.getElementById("toast");
   if (!el) return;
   el.textContent = msg;
   el.classList.remove("hide");
   clearTimeout(toastT);
-  toastT = setTimeout(() => el.classList.add("hide"), 2200);
+  toastT = setTimeout(() => el.classList.add("hide"), toastMs(msg));
 }
 
 // Ranked bars for a question or election result (options sorted by points):

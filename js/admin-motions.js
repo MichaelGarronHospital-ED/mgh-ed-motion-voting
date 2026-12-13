@@ -5,7 +5,7 @@
 // Trash. Each row shows only the actions needed now; the rest are under More.
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
-  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, renumbers, groupIds, reorderRenumbers,
+  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, renumbers, groupIds, restorePlace,
 } from "./db.js?v=voting-20";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
 import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-20";
@@ -451,12 +451,18 @@ export async function motionAction(act, id) {
       for (const k of kids) await guard(trashPoll(k.id), "Moved to Trash.");
     }
   } else if (act === "restore") {
-    // Back in its old place: refused if a voted motion after it would change number.
-    const p = polls.find((x) => x.id === id);
-    const here = p && p.meetingId ? polls.filter((x) => x.meetingId === p.meetingId) : [];
-    const hit = here.length ? reorderRenumbers(here, { [id]: { deleted: false } })[0] : null;
-    if (hit) { toast(`Not restored: ${votedName(hit, nums)} comes after it on this agenda and was already voted. Restoring this one would change that number in the meeting's records.`); return; }
-    await guard(restorePoll(id), "Motion restored.");
+    // Back in its old place; a draft whose old place would change a voted
+    // motion's number goes last instead (fix round 7); else refused.
+    const p = polls.find((x) => x.id === id) || {};
+    const { refused, last } = restorePlace(polls, id);
+    if (refused) {
+      toast(`Not restored: ${votedName(refused, nums)} was already voted, and restoring this motion would change that number in the meeting's records. ${p.status && p.status !== "draft" ? "It stays in the Trash with its saved result." : "Add it again instead: a new motion goes last."}`);
+      return;
+    }
+    const underMotion = p.amends && polls.some((x) => x.id === p.amends && !x.deleted);
+    await guard(restorePoll(id), last
+      ? `Restored at the end of ${underMotion ? "its motion's amendments" : "the agenda"}, so ${votedName(last, nums)}, already voted, keeps its number.`
+      : "Motion restored.");
   } else if (act === "purge") {
     const poll = polls.find((p) => p.id === id);
     const n = poll && poll.voteCount ? poll.voteCount : 0;

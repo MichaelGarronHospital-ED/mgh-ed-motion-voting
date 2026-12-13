@@ -16,7 +16,7 @@ import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
 } from "./count.js?v=voting-20";
 import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-20";
-import { agendaOrder, agendaNumbers, draftsToMove, renumbers, reorderRenumbers, agendaEnd, revoteOrder } from "./count.js?v=voting-20";
+import { agendaOrder, agendaNumbers, draftsToMove, renumbers, reorderRenumbers, agendaEnd, revoteOrder, restorePlace } from "./count.js?v=voting-20";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -1046,8 +1046,13 @@ export async function setArchived(pollId, archived) {
 export async function trashPoll(pollId) {
   await updateWithBoard(pollId, { deleted: true }, { action: "trash", pollId, text: textOf(pollId) });
 }
+// Back in its old place, or last on the agenda when its old place would change
+// a voted motion's number (count.js restorePlace, fix round 7). Refuses (why
+// "renumber", poll: the voted motion) when no place keeps every voted number.
 export async function restorePoll(pollId) {
-  await updateWithBoard(pollId, { deleted: false }, { action: "restore", pollId, text: textOf(pollId) });
+  const { patch, refused } = restorePlace(knownPolls, pollId);
+  if (refused) throw Object.assign(new Error("a voted motion would be renumbered"), { code: "failed-precondition", why: "renumber", poll: refused });
+  await updateWithBoard(pollId, patch, { action: "restore", pollId, text: textOf(pollId) });
 }
 // Permanent delete (from the Trash). One batch writes a "purge" log entry that
 // keeps the saved result, and deletes the motion; its ballots go after it (the

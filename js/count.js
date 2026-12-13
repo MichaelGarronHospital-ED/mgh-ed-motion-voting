@@ -450,6 +450,24 @@ export function agendaEnd(polls, meetingId, amends) {
     : here.filter((p) => !p.amends || !shown.has(p.amends));
   return level.reduce((mx, p) => Math.max(mx, Number(p.order) || 0), -1);
 }
+// Where a motion in the Trash goes back on its meeting's agenda (fix round 7):
+// its old place, unless that would change the number of a motion already
+// voted; then a draft goes last at its level, as a move or a re-vote does
+// (`last` names the voted motion that keeps its number). Refused (`refused`:
+// the voted motion whose number would change) for a voted motion, whose number
+// is in the records, and when even last would change one (its own amendment,
+// voted on its own while it was in the Trash). Returns { patch } to save.
+export function restorePlace(polls, id) {
+  const p = polls.find((x) => x.id === id);
+  const here = p && p.meetingId ? polls.filter((x) => x.meetingId === p.meetingId) : [];
+  const back = { deleted: false };
+  const hit = here.length ? reorderRenumbers(here, { [id]: back })[0] : null;
+  if (!hit) return { patch: back };
+  if (p.status && p.status !== "draft") return { refused: hit };
+  const end = { deleted: false, order: agendaEnd(here, p.meetingId, p.amends || null) + 1 };
+  const still = reorderRenumbers(here, { [id]: end })[0];
+  return still ? { refused: still } : { patch: end, last: hit };
+}
 // Where a re-vote or run-off copy goes on its meeting's agenda (fix round 4):
 // right after the original, unless that would change the number of a motion
 // already voted after it (the records and earlier results keep the number the
