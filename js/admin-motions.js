@@ -434,22 +434,34 @@ export async function motionAction(act, id) {
     if (th && poll.status === "draft") patch.threshold = th.value;
     if (await guard(updatePoll(id, patch), "Motion updated.", "Not allowed: voting has started, so the wording is locked.")) { editingId = null; renderMotions(); }
   } else if (act === "del") {
-    const kids = polls.filter((p) => !p.deleted && p.amends === id);
-    // A voted motion after it keeps the number the room voted it under (fix
-    // round 6): the Trash takes a motion off the agenda, so every number after
-    // it would move up. Checked at each step (the motion, then each amendment).
-    const voted = (ids) => ids.map((_, i) => renumbers(polls, ids.slice(0, i + 1))[0]).find(Boolean);
-    const all = [id, ...kids.map((k) => k.id)];
-    const refuse = (hit) => toast(`Not moved to Trash: ${votedName(hit, nums)} comes after it on this agenda and was already voted. Archive it instead: it is hidden from voters and keeps its place, so no number changes.`);
-    const hitAlone = voted([id]);
-    if (hitAlone && (!kids.length || voted(all))) { refuse(hitAlone); return; }
+    // Its amendments (and theirs), deepest first: they go before the motion,
+    // so no amendment ever stands alone on the agenda, numbered as a motion
+    // (fix round 8).
+    const shown = polls.filter((p) => !p.deleted);
+    const kids = groupIds(shown, id).slice(1).reverse();
+    const pollOf = (k) => polls.find((p) => p.id === k) || {};
+    // A voted motion in a meeting never goes (round 8): its number and saved
+    // result are in the meeting's records, and the Trash would free its number
+    // for the next motion. Nor does a step that changes a voted motion's
+    // number (round 6). Each step is checked in the order it is written.
+    const blocked = (ids) => {
+      const own = ids.map(pollOf).find((p) => p.meetingId && p.status && p.status !== "draft");
+      if (own) return { hit: own, own: true };
+      const hit = ids.map((_, i) => renumbers(polls, ids.slice(0, i + 1))[0]).find(Boolean);
+      return hit ? { hit } : null;
+    };
+    const all = [...kids, id];
+    const refuse = (b, hint) => toast(b.own
+      ? `Not moved to Trash: ${votedName(b.hit, nums)} was already voted, and its number and result belong to this meeting's records. Archive it instead: it is hidden from voters and keeps its place.`
+      : `Not moved to Trash: ${votedName(b.hit, nums)} was already voted, and moving this to the Trash would change that number in the meeting's records. ${hint || "Archive it instead: it is hidden from voters and keeps its place, so no number changes."}`);
+    const alone = blocked([id]);
+    if (alone && (!kids.length || blocked(all))) { refuse(alone); return; }
     if (!confirm("Move this motion to Trash? It's hidden from voters but you can restore it from the Trash section below.")) return;
-    const withKids = kids.length && confirm(`Also move its ${kids.length} amendment${kids.length === 1 ? "" : "s"} to Trash?`);
-    const hit = voted(withKids ? all : [id]);
-    if (hit) { refuse(hit); return; }
-    if (await guard(trashPoll(id), "Moved to Trash.") && withKids) {
-      for (const k of kids) await guard(trashPoll(k.id), "Moved to Trash.");
-    }
+    const withKids = kids.length > 0 && confirm(`Also move its ${kids.length} amendment${kids.length === 1 ? "" : "s"} to Trash?`);
+    const b = blocked(withKids ? all : [id]);
+    if (b) { refuse(b, withKids ? "" : "Move its amendments to the Trash with it, or archive it instead: it is hidden from voters and keeps its place."); return; }
+    for (const k of withKids ? kids : []) if (!(await guard(trashPoll(k), "Moved to Trash."))) return;
+    await guard(trashPoll(id), "Moved to Trash.");
   } else if (act === "restore") {
     // Back in its old place; a draft whose old place would change a voted
     // motion's number goes last instead (fix round 7); else refused.

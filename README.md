@@ -83,12 +83,13 @@ forced, register the old name again at once as an empty placeholder org or accou
 local tests instead (`tests/README.md`): they need no Firebase at all. To try the
 real site, never during a meeting:
 
-Open `admin-9f4k2x7q.html`, enter the Admin password → **Motions** → add a motion
-named clearly, e.g. "TEST, please ignore" → **Open**. Open `index.html` in another
-tab/phone, enter the ED password, pick a name, vote. Confirm the tally and quorum
-meter update live in the admin **Live results** tab. Then **Close** the test motion,
-**Delete** it, and **Delete permanently** from the Trash, so no test ballot is left in
-the record.
+Open `admin-9f4k2x7q.html`, enter the Admin password → **Meeting** → add a meeting
+named clearly, e.g. "TEST, please ignore" → **Motions** → add a motion → **Open**. Open
+`index.html` in another tab/phone, enter the ED password, pick a name, vote. Confirm the
+tally and quorum meter update live in the admin **Live results** tab. Then **Close** the
+test motion, end the test meeting, move it to the Trash (Meeting tab) and **Delete meeting
+permanently**, so no test ballot is left in the record. A voted motion cannot go to the
+Trash on its own: its number and result belong to its meeting's records.
 
 ---
 

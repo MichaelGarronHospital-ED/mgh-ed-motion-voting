@@ -346,7 +346,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   original unless a motion voted after it would change number, then last (`revoteOrder`);
   into another meeting, last (`agendaEnd`). Trash refuses the same way
   (`admin-motions.js`, fix round 6): it would move a voted motion after it a number;
-  Archive keeps the place. Restore (`restorePoll`, `count.js restorePlace`, fix round 7)
+  Archive keeps the place. Trash never takes a voted motion in a meeting (fix round 8):
+  its number and result are in the records, and a trashed number would go to the next
+  motion; a test motion goes with its test meeting. Amendments go to the Trash before
+  their motion, deepest first, so none stands alone as a motion on the way. Restore (`restorePoll`, `count.js restorePlace`, fix round 7)
   puts a draft back in its old place, or last at its level when that would renumber a
   voted motion, and says so; it refuses a voted motion that would renumber one (its
   number is in the records) and a draft whose amendment was voted on its own meanwhile.
