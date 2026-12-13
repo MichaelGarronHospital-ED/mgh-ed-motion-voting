@@ -419,15 +419,22 @@ async function closeFlow(id) {
   const seen = { openedAt: p.openedAt === undefined ? null : p.openedAt,
     votes: S.activePoll && S.activePoll.id === id ? S.activeVotes : [] };
   S.busy += 1;
+  let released = false;   // this Close no longer holds the page (it ended, or the chair reloads)
+  const unbusy = () => { if (!released) { released = true; S.busy -= 1; } };
   const waiting = "Closing... waiting for the connection. Voting is still open until this finishes.";
   sheet.open("Closing the vote", S.offline ? waiting : "Closing... Voting is still open until this finishes.", IOS_HINT);
-  let stuckT;
+  let stuckT, turns = 0;
   const slowT = setTimeout(() => sheet.status(waiting), 3000);
+  // From the second "Still waiting" on, a reload is offered too: a Close is
+  // all or nothing, and the console reads what the server holds when it loads.
   const stuck = () => {
     stuckT = setTimeout(() => {
+      turns += 1;
       sheet.status("Still waiting for the connection.");
-      sheet.hint("If it does not come back, close the vote from another device.");
-      sheet.actions([["Keep waiting", () => { sheet.status(waiting); sheet.hint(IOS_HINT); sheet.actions([]); stuck(); }]]);
+      sheet.hint(turns > 1 ? "If it does not come back, reload this page and close it again, or close the vote from another device."
+        : "If it does not come back, close the vote from another device.");
+      const keep = ["Keep waiting", () => { sheet.status(waiting); sheet.hint(IOS_HINT); sheet.actions([]); stuck(); }];
+      sheet.actions(turns > 1 ? [keep, ["Reload this page", () => { unbusy(); location.reload(); }]] : [keep]);
     }, 20000);
   };
   stuck();
@@ -435,7 +442,7 @@ async function closeFlow(id) {
     await closeMotion(id, seen);
   } catch (e) {
     clearTimeout(slowT); clearTimeout(stuckT);
-    S.busy -= 1;
+    unbusy();
     if (isLimit(e)) {
       sheet.status(LIMIT_MSG);
       sheet.hint(""); sheet.actions([["OK", () => sheet.close()]]);
@@ -460,7 +467,7 @@ async function closeFlow(id) {
     return false;
   }
   clearTimeout(slowT); clearTimeout(stuckT);
-  S.busy -= 1;
+  unbusy();
   await saveFlow(id);
   return true;
 }

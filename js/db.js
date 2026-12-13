@@ -216,8 +216,23 @@ export function withTimeout(p, ms) {
   const timer = new Promise((_, rej) => { t = setTimeout(() => { const e = new Error("timeout"); e.code = "timeout"; rej(e); }, ms); });
   return Promise.race([p, timer]).finally(() => clearTimeout(t));
 }
+// Every transaction checks the sign-in first (voting-21). A phone or laptop
+// waking after its hourly sign-in token ran out, before its Wi-Fi is back,
+// could start a transaction that Firebase (SDK 12.19.0) then never finishes:
+// the vote, or the chair's Close, just waited. The token is refreshed here
+// first; a fresh one lasts about an hour, so that cannot start. If it cannot
+// be refreshed within 8 s, nothing is sent and the action fails as "no
+// connection", which is then true. A transaction is never queued.
+async function runTx(fn) {
+  const u = auth.currentUser;
+  if (u && typeof u.getIdToken === "function") {
+    try { await withTimeout(u.getIdToken(), 8000); }
+    catch (e) { throw Object.assign(new Error("No connection: the sign-in could not be refreshed."), { code: "unavailable", cause: e }); }
+  }
+  return runTransaction(db, fn);
+}
 export const DB_UPDATE_MSG = "This page needs a database update that has not been published yet. Voting still works; Open and Close do not.";
-const notFound = (what) => Object.assign(new Error(what + " not found"), { code: "not-found" });
+const notFound =(what) => Object.assign(new Error(what + " not found"), { code: "not-found" });
 // After a refusal: are the live rules older than this page? The change log is
 // readable by leadership from the step-1 rules on, so a refused read of it
 // means the rules this page needs are not published yet. One read.
@@ -774,7 +789,7 @@ export function onAttendance(meetingId, cb, onError) {
 // queued, so "Not sent" on the phone is true (a plain write would be sent later).
 export async function checkIn(meetingId, person, mode, sessionId) {
   const ref = doc(db, "meetings", meetingId, "attendance", person.slug);
-  await runTransaction(db, async (tx) => {
+  await runTx(async (tx) => {
     await tx.get(ref);
     tx.set(ref, { name: String(person.name).slice(0, 200), slug: person.slug, mode, sessionId, at: serverTimestamp() });
   });
@@ -850,12 +865,24 @@ export async function countOnce(pollId, pollData) {
 // question's option order, so the same picks in another order is not a new
 // submission); its choice is "pick" or "abstain". A motion ballot never has picks.
 // Returns the ballot's submission count.
-export async function castVote({ pollId, name, slug, group, weight, isWriteIn, choice, sessionId, picks }) {
+//
+// Last tap wins (voting-21): opts.isLatest() says whether this send is still
+// the phone's newest tap. An older one stops with code "superseded" and writes
+// nothing, checked before and after its read, and again on every retry, so it
+// can never land after a newer tap. Two of the phone's own sends that overlap
+// can also see the rules refuse the one whose read was overtaken: the newest
+// then tries once more, reading what is stored now. Without isLatest a vote
+// works as before.
+export async function castVote({ pollId, name, slug, group, weight, isWriteIn, choice, sessionId, picks }, opts = {}) {
+  const isLatest = typeof opts.isLatest === "function" ? opts.isLatest : null;
+  const superseded = () => Object.assign(new Error("A newer vote from this phone replaces this one."), { code: "superseded" });
   const ref = doc(db, "polls", pollId, "votes", slug);
   const pRef = pollRef(pollId);
   const hasPicks = Array.isArray(picks);
-  return runTransaction(db, async (tx) => {
+  const once = () => runTx(async (tx) => {
+    if (isLatest && !isLatest()) throw superseded();
     const snap = await tx.get(ref);
+    if (isLatest && !isLatest()) throw superseded();
     if (!snap.exists()) {
       const b = {
         name, slug, group, weight, isWriteIn: !!isWriteIn, choice,
@@ -878,6 +905,14 @@ export async function castVote({ pollId, name, slug, group, weight, isWriteIn, c
     tx.update(ref, u);
     return count;
   });
+  for (let attempt = 1; ; attempt++) {
+    try { return await once(); }
+    catch (e) {
+      if (!isLatest || (e && e.code === "superseded")) throw e;
+      if (!isLatest()) throw superseded();
+      if (attempt >= 2 || classify(e) !== "refused") throw e;
+    }
+  }
 }
 
 // ---- change log (log/{id}) -----------------------------------------------------
@@ -1049,7 +1084,7 @@ export async function openPoll(pollId) {
   }
   // A transaction that reads the meeting: it is started (with its time and log
   // entry) only if it is still planned, so two laptops never start it twice.
-  await withBoard(() => runTransaction(db, async (tx) => {
+  await withBoard(() => runTx(async (tx) => {
     const ms = await tx.get(meetingRef(m.id));
     const stillPlanned = ms.exists() && ms.data().status === "planned";
     tx.update(pollRef(pollId), patch);
@@ -1078,7 +1113,7 @@ export async function closeMotion(pollId, seen) {
   // close too, so a close that waited offline cannot land on a closed motion.
   if (p.status === "closed") throw Object.assign(new Error("already closed"), { code: "failed-precondition", why: "closed" });
   const lockedGroups = snapshotGroupsFor(seen && seen.votes);
-  return withBoard(() => runTransaction(db, async (tx) => {
+  return withBoard(() => runTx(async (tx) => {
     const ls = await tx.get(liveRef());
     if (!ls.exists()) throw notFound("board");
     const cur = ls.data();
@@ -1135,7 +1170,7 @@ export async function saveResult(pollId, opts = {}) {
 // before counting. Catch-up never adds any, so what an old motion shows today
 // is exactly what is saved.
 function commitResult(pollId, votes, b0, opts) {
-  return runTransaction(db, async (tx) => {
+  return runTx(async (tx) => {
     const snap = await tx.get(pollRef(pollId));
     const ls = await tx.get(liveRef());
     if (!snap.exists()) return "skipped";
@@ -1218,7 +1253,7 @@ export async function saveMissingResults(polls) {
 export async function reopenMotion(pollId, reason) {
   const cur = await getDocFromServer(pollRef(pollId));
   if (cur.exists() && cur.data().status === "closed" && !cur.data().result) await saveResult(pollId);
-  return withBoard(() => runTransaction(db, async (tx) => {
+  return withBoard(() => runTx(async (tx) => {
     const snap = await tx.get(pollRef(pollId));
     const ls = await tx.get(liveRef());
     if (!snap.exists()) throw Object.assign(new Error("gone"), { code: "not-found", notBoard: true });
@@ -1411,7 +1446,7 @@ export async function whyCloseRefused(pollId, openedAtSeen) {
 // what it said) in the same transaction; the voter's phone sees the ballot go.
 export async function clearVote(pollId, voteId, name) {
   const pRef = pollRef(pollId);
-  await runTransaction(db, async (tx) => {
+  await runTx(async (tx) => {
     const snap = await tx.get(doc(db, "polls", pollId, "votes", voteId));
     if (!snap.exists()) return;                       // already gone
     const poll = await tx.get(pRef);

@@ -136,7 +136,12 @@ the record.
    itself if its vote was removed, changed from another device, or also used by another
    phone. **Removing a vote** (Who voted, the x on a row) names the person in its confirm,
    is kept in the change history ("Vote removed"), and that person's phone asks them to
-   vote again.
+   vote again. A phone says "Sending your vote..." until the vote is saved; the last tap
+   is the one that counts, so a quick correction is safe. If a vote reached the server
+   after Close, or the phone could not confirm it before Close, that motion's result on the
+   phone says so: the voter can ask you to check under their name (Who voted). When the
+   next motion opens right after another, its buttons wait 1.5 seconds under "New motion",
+   so a tap meant for the last one does not land on it.
 7. **At the end:** Meeting tab → **End meeting** (it closes any open motion first), then
    **Download this meeting (Excel)** for the record, or **Print this meeting** (minutes,
    without names).

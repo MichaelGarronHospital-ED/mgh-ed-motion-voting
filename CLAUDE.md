@@ -229,6 +229,25 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   own: if it is out of date for 10 s it shows "Fix it". Never put a server time inside an
   array (Firestore refuses it): `results` is a map keyed by motion id. Phones have no
   fallback: until the console first creates `config/live`, nothing is open for them.
+- **Sending a vote (voting-21, `vote.js` submit).** A tap shows at once: the tile gets
+  `sending` and `aria-busy`, with "Sending your vote... keep this page open." The tiles
+  stay live, so a correction works. **Last tap wins**: every tap is numbered and
+  `castVote(..., { isLatest })` makes an older send give up ("superseded") before and after
+  its read and on every retry, and the newest retries once if the rules refused it because
+  an older one landed first (`rules.sending`). The receipt follows the newest tap the server
+  confirmed; only the newest tap shows a message or toast. No answer in 15 s and no
+  answer to the check: "Not confirmed yet" (never "not sent": the send keeps trying, and if
+  it lands it counts, receipt and lock included). **Messages belong to a motion**
+  (`voteMsg.pollId`): under another motion they name theirs ("Motion 1 closed before your
+  vote reached it..."). `ed_attempts` (pollId -> late or unknown, last 50) keeps the outcome
+  for that motion's result card; a receipt replaces it; "unknown" also sets `ed_bound`. A
+  new motion drawn where another's tiles were (within 5 s) holds its tiles 1.5 s under "New
+  motion"; toasts and the "Recorded" line name the motion. The voter toast sits at the top
+  (`toast-top`) and no toast takes taps (`pointer-events: none`). **The sign-in token is
+  checked before every transaction** (`runTx` in `db.js`, 8 s): Firebase SDK 12.19.0 can
+  hang a transaction for good if the token refresh fails inside it (a device waking with no
+  Wi-Fi yet), so the action fails as "no connection" instead. A Close still waiting after
+  the second "Still waiting" also offers "Reload this page".
 - **Re-vote** is the normal way to contest a saved result: a draft copy linked both
   ways (`revoteOf`, `supersededBy`), with a reason voters see. Re-open is for "closed by
   mistake".

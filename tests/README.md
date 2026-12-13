@@ -152,6 +152,12 @@ guess, not what Google will do.
   checks what was stored. Its last test fails when an exported `db.js` function
   that writes is not called by name in any `rules/` file, so a new write needs
   an emulator test before it can ship.
+- **Two of one phone's sends at once, and the sign-in token.** The stub runs one
+  transaction at a time, so a quick correction racing the first tap is tested in
+  `rules/rules.sending.test.mjs` (the real `castVote` on the emulator, 30 rounds;
+  last tap wins). Both auth stand-ins have `currentUser.getIdToken()`, which
+  `db.js` calls before every transaction: `window.__tokenFail = true` (browser) or
+  `globalThis.__tokenFail = "network"` or `"hang"` (rules tests) makes it fail.
 - **The real password check.** `harness.open_admin` gets past the Admin
   password screen through the auth watcher, and the stub accepts any ED password.
   The passwords are not in the repo at all: each is the password of a Firebase
