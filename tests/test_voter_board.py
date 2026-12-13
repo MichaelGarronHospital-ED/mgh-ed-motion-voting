@@ -1355,7 +1355,8 @@ class TestVoterRedraw(Base):
         pg.wait_for_selector("text=Voting as")
 
     def double_tap_yes(self, width, height):
-        """Pick a name, then tap "Yes, that's me" twice, 120 ms apart, at one spot."""
+        """Pick a name, read the question, then tap "Yes, that's me" twice,
+        120 ms apart, at one spot."""
         pg = self.page
         pg.set_viewport_size({"width": width, "height": height})
         h.open_voter(pg, self.base)
@@ -1364,6 +1365,7 @@ class TestVoterRedraw(Base):
         name = h.GROUP1[2]
         pg.fill("#search", name.split()[0])
         pg.click(f'#namelist li[data-slug="{h.slugify(name)}"]')
+        pg.wait_for_selector("#name-yes:not([aria-disabled])")       # Yes waits half a second (voting-21)
         pg.locator("#name-yes").scroll_into_view_if_needed()
         box = pg.locator("#name-yes").bounding_box()
         x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -1388,6 +1390,51 @@ class TestVoterRedraw(Base):
 
     def test_double_tap_on_yes_never_casts_a_vote_320(self):
         self.double_tap_yes(320, 568)
+
+    def double_tap_name(self, width, height):
+        """A list of two names; double tap the second, 120 ms apart, at one
+        spot. The "Vote as" card drawn above the list pushes "Yes, that's me"
+        under the finger: the second tap must not set the name."""
+        pg = self.page
+        pg.set_viewport_size({"width": width, "height": height})
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[], text="Motion to approve the revised summer call schedule for the full-time staff.")
+        build_board(pg)
+        pg.wait_for_selector("#namelist li[data-slug]")
+        # A search that two names share, as a shared first name would be.
+        q = pg.evaluate("""() => {
+            const all = [...document.querySelectorAll('#namelist li[data-slug] button')].map((x) => x.textContent.toLowerCase());
+            for (const n of all) for (let i = 0; i + 3 <= n.length; i++) {
+              const s = n.slice(i, i + 3);
+              if (!s.includes(' ') && all.filter((m) => m.includes(s)).length === 2) return s;
+            }
+            return null; }""")
+        self.assertTrue(q)
+        pg.fill("#search", q)
+        names = pg.locator("#namelist li[data-slug]")
+        self.assertEqual(names.count(), 2)
+        second = names.nth(1)
+        second.scroll_into_view_if_needed()
+        box = second.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(120)
+        under = pg.evaluate("([x, y]) => (document.elementFromPoint(x, y) || {}).id || ''", [x, y])
+        pg.mouse.click(x, y)
+        pg.wait_for_timeout(300)
+        self.assertIsNone(pg.evaluate("localStorage.getItem('ed_voter')"), f"second tap landed on #{under}")
+        self.assertTrue(pg.locator("#name-yes").is_visible())
+        # A moment later "Yes, that's me" takes a tap as usual.
+        pg.wait_for_timeout(400)
+        pg.click("#name-yes")
+        pg.wait_for_selector("text=Voting as")
+        return under
+
+    def test_double_tap_on_a_name_never_skips_the_question_390(self):
+        self.double_tap_name(390, 844)
+
+    def test_double_tap_on_a_name_never_skips_the_question_375(self):
+        self.double_tap_name(375, 667)
 
     def test_focus_stays_in_the_page_after_submitting_several_picks(self):
         """Submit vote is off while sending and once recorded: focus goes to

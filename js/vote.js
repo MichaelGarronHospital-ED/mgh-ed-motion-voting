@@ -625,6 +625,7 @@ function wirePicker() {
 // A tap on a name asks first, in large type: the name next to yours is one
 // slip away, and a vote under it counts for that person (voting-21). Only
 // "Yes, that's me" sets the name; "Pick again" goes back to the list.
+const YES_WAIT_MS = 500;
 function askName(v, fromSlug) {
   const box = document.getElementById("name-confirm");
   if (!box) return;
@@ -632,7 +633,13 @@ function askName(v, fromSlug) {
     <div class="row"><button type="button" id="name-yes" class="ed-btn ed-btn-filled">Yes, that's me</button>
       <button type="button" id="name-back" class="ed-btn ed-btn-plain">Pick again</button></div>`;
   box.classList.remove("hide");
-  document.getElementById("name-yes").addEventListener("click", () => setVoter(v));
+  // The card pushes the list down, so "Yes, that's me" can land where the
+  // tapped name was: the second tap of a double tap must not answer for the
+  // voter. Yes waits half a second (aria-disabled: it still takes the focus).
+  const yes = document.getElementById("name-yes");
+  yes.setAttribute("aria-disabled", "true");
+  setTimeout(() => yes.removeAttribute("aria-disabled"), YES_WAIT_MS);
+  yes.addEventListener("click", () => { if (yes.getAttribute("aria-disabled") !== "true") setVoter(v); });
   document.getElementById("name-back").addEventListener("click", () => {
     box.classList.add("hide"); box.innerHTML = "";
     const li = fromSlug ? document.querySelector(`#namelist li[data-slug="${CSS.escape(fromSlug)}"] button`) : null;

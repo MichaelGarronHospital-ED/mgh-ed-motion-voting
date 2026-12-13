@@ -154,7 +154,8 @@ the record.
    phone says so: the voter can ask you to check under their name (Who voted). When the
    next motion opens right after another, its buttons wait 1.5 seconds under "New motion",
    so a tap meant for the last one does not land on it; after "Yes, that's me" they wait a
-   moment too, so a double tap does not vote.
+   moment too, so a double tap does not vote, and "Yes, that's me" itself waits half a
+   second, so a double tap on a name does not answer the question.
 7. **At the end:** Meeting tab → **End meeting** (it closes any open motion first), then
    **Download this meeting (Excel)** for the record, or **Print this meeting** (minutes,
    without names). The ended meeting stays on screen for the rest of the day. If End was

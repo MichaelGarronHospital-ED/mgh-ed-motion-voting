@@ -272,6 +272,11 @@ class TestCastingAVote(Base):
         pg.wait_for_selector("#name-yes")
         self.assertEqual(pg.evaluate("document.activeElement.id"), "name-yes")
         self.assertIsNone(self.voter_name())
+        pg.keyboard.press("Enter")                              # a doubled Enter does not answer either
+        pg.wait_for_timeout(100)
+        self.assertIsNone(self.voter_name())
+        pg.wait_for_selector("#name-yes:not([aria-disabled])")  # half a second later Yes works
+        self.assertEqual(pg.evaluate("document.activeElement.id"), "name-yes")
         pg.keyboard.press("Enter")
         pg.wait_for_selector('button[data-c="favour"]')
         self.assertEqual(self.voter_name(), h.slugify(name))
