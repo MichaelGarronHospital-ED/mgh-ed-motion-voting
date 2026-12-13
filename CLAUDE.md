@@ -111,8 +111,8 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   stress-test loader refuse any other version, and CI asks gstatic that it exists.
 - **Accounts:** repo owned by the `MichaelGarronHospital-ED` org (department login
   `MGH-ED-Admin`). Firebase project `ed-motion-voting-99b96` is owned by the Google
-  account on MGHEmergencyDepartmentAdministration@tehn.ca (second Owner: dralvinyang@gmail.com,
-  until another ED person is added). Free Spark plan. Publish rules with the Firebase tool
+  account on MGHEmergencyDepartmentAdministration@tehn.ca (and a second Owner, named in the
+  private mgh-ed-ops README, until another ED person is added). Free Spark plan. Publish rules with the Firebase tool
   pinned by `tests/rules/package-lock.json` (`cd tests/rules && npm install` first), from the
   repo root: `./tests/rules/node_modules/.bin/firebase deploy --only firestore:rules`
   (department login; `login` the same way). Never through `npx`: that runs whatever
@@ -128,8 +128,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   existing sign-in and never signs in over it (one sign-in per browser for every tab);
   signed out, it asks for the ED password only. Controls are in the console's Meeting
   tab and live in `config/screen`.
-- `admin-9f4k2x7q.html` → the Admin console (loads `js/admin.js`). Admin-password-gated (Firebase sign-in) +
-  unguessable filename; keep the filename obscure if it's ever rotated.
+- `admin-9f4k2x7q.html` → the Admin console (loads `js/admin.js`). Admin-password-gated (Firebase sign-in).
+  Its address is public (the dashboard, README and the repo's file list link it): the
+  Admin password and the uid checks in `firestore.rules` are the only fences. Never
+  rename the file to hide it: that hides nothing and breaks the chair's bookmarks and
+  the dashboard link. All three pages carry `<meta name="robots" content="noindex">`.
   Its header ends with **Log out** (words, the ED tools' standard since voting-15; it was
   a lock icon): "Logging out…", waits for a save, asks first while a meeting is open
   (one sign-in per browser: the projector and voting pages go too), then the gate says
@@ -146,6 +149,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - `js/roster.js` → the starting roster and GROUP1 / GROUP2 / COURTESY weight assignments.
   Changes made in the Admin console live in Firestore `config/roster` (`groups`, `added`, `removed`);
   `currentRoster()` in db.js is the list in use (roster.js + added − removed).
+  The file is public (repo and site): names and lists only, never a reason for a
+  category (shifts, status) or notes copied from a staff sheet. Tests never type a name
+  from it: browser tests use `harness.GROUP1` etc., rules tests `rosterPerson` or made-up
+  names (`tests/test_public_surface.py` checks, with no tracked spreadsheets or documents,
+  no personal mail address, and the noindex tags).
 - `js/db.js` → Firestore + Auth wiring and who is in which category. `js/count.js` → the
   counting itself (pure, no Firebase; re-exported by db.js). `js/board.js` → builds the
   voters' board and past results from the motions, and the field-path patch between two
