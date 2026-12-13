@@ -240,6 +240,14 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   motion with its result first. "Delete meeting permanently" works only from the Trash:
   motions first, the meeting last, so running it again finishes a half-done delete.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
+  **The console's meeting on screen follows the date** (voting-21, `selectedMeeting`):
+  this laptop's pick (`pinMeeting`, kept for that day only), else the open one, else a
+  planned one dated today, else one that ended today, else the next planned one, else the
+  latest. New meeting does not pick itself while another is open; End keeps the ended
+  meeting on screen. Every write into a meeting asks first through `confirmMeetingDate`
+  (ended, planned for another day, or still open from an earlier day); a new motion after
+  an ended earlier meeting goes into today's meeting (made for it). Agenda rows that are
+  not open can be moved to another meeting (More menu).
 - **Questions and elections** (`kind: "choice"`, `style` question or election, `options`
   [{id, label}], `optionIds`, `seats`, `threshold` plurality or majority). A ballot has
   `choice` "pick" (with `picks`, in option order) or "abstain" (empty picks); a motion
