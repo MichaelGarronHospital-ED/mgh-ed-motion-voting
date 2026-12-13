@@ -35,6 +35,56 @@ class TestStub(Base):
             catch (e) { return e.code; }""")
         self.assertEqual(r, "invalid-argument")
 
+    def test_a_missing_value_is_refused_like_the_real_sdk(self):
+        """Real Firestore (js/db.js uses a plain getFirestore, no
+        ignoreUndefinedProperties) refuses a write holding undefined anywhere,
+        at once (the call itself throws, before anything is sent), and a batch
+        or transaction holding one such write changes nothing. The stub used to
+        drop the key and store the rest, so a page bug that only fails live
+        passed every test."""
+        h.seed(self.page, "x/keep", {"a": 1})
+        r = self.fs("""
+            const db = fs.getFirestore();
+            const ref = fs.doc(db, 'x/keep');
+            const out = {};
+            const tryIt = async (name, f) => {
+              let sync = true, code = 'ok';
+              try { const p = f(); sync = false; await p; } catch (e) { code = e.code + (sync ? ' (at once)' : ''); }
+              out[name] = code;
+            };
+            await tryIt('top', () => fs.setDoc(ref, { a: undefined }));
+            await tryIt('nested', () => fs.setDoc(ref, { m: { x: undefined } }));
+            await tryIt('arrayOfMaps', () => fs.setDoc(ref, { entries: [{ id: 'p1', result: undefined }] }));
+            await tryIt('array', () => fs.setDoc(ref, { list: [1, undefined] }));
+            await tryIt('merge', () => fs.setDoc(ref, { m: { x: undefined } }, { merge: true }));
+            await tryIt('update', () => fs.updateDoc(ref, { a: undefined }));
+            await tryIt('updatePair', () => fs.updateDoc(ref, new fs.FieldPath('m', 'y'), { z: undefined }));
+            await tryIt('addDoc', () => fs.addDoc(fs.collection(db, 'x'), { a: undefined }));
+            await tryIt('batch', () => {
+              const b = fs.writeBatch(db);
+              b.set(fs.doc(db, 'x/other'), { ok: 1 });
+              b.set(ref, { a: 2, bad: undefined });
+              return b.commit();
+            });
+            await tryIt('tx', () => fs.runTransaction(db, async (t) => {
+              await t.get(ref);
+              t.set(fs.doc(db, 'x/other'), { ok: 1 });
+              t.update(ref, { a: undefined });
+            }));
+            await new Promise((r) => setTimeout(r, 20));
+            out.store = { keep: window.__store.get('x/keep'), other: window.__store.get('x/other'),
+                          added: window.__store.dump() };
+            out.store.added = Object.keys(out.store.added).filter((p) => p.startsWith('x/') && p !== 'x/keep');
+            out.fine = await fs.setDoc(ref, { a: 3, n: null }).then(() => 'ok', (e) => e.code);
+            return out;""")
+        at_once = "invalid-argument (at once)"
+        for k in ("top", "nested", "arrayOfMaps", "array", "merge", "update", "updatePair", "addDoc", "batch"):
+            self.assertEqual(r[k], at_once, k)
+        self.assertEqual(r["tx"], "invalid-argument")     # thrown inside the transaction: it rejects
+        self.assertEqual(r["store"], {"keep": {"a": 1}, "other": None, "added": []})
+        self.assertEqual(r["fine"], "ok")                 # null is a real value
+        self.assertEqual(h.get(self.page, "x/keep"), {"a": 3, "n": None})
+
     def test_field_path_update_and_delete_field(self):
         h.seed(self.page, "config/live", {"results": {"a-b.c": {"pos": 0}, "z": {"pos": 1}}})
         self.fs("""

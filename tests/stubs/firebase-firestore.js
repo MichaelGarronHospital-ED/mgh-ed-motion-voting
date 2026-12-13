@@ -9,6 +9,10 @@
 //    it reads as null; it becomes a real time only when the write commits, as
 //    in real Firestore. A server time inside an array is refused, as real
 //    Firestore refuses it.
+//  - A value of undefined anywhere in a write is refused at once
+//    (invalid-argument, thrown by the call), as the real SDK refuses it.
+//    Write RULES are not checked here: tests/rules runs the page's writes
+//    against the real rules.
 //  - The FIRST snapshot of every listener is asynchronous, so a page renders
 //    once with no data before any arrives (where "empty shown as a real
 //    result" bugs live).
@@ -132,12 +136,27 @@ function applyOp(map, op, mode) {
   }
 }
 function cloneMap(m) { const out = new Map(); for (const [k, v] of m) out.set(k, clone(v)); return out; }
-function checkOps(ops) {
-  for (const op of ops) {
-    if (op.type === "set") resolve(op.data, undefined, "local");
-    if (op.type === "update") op.fields.forEach(([, v]) => resolve(v, undefined, "local"));
+// A value of undefined anywhere in a write (a map at any depth, an array, a
+// map inside an array) is refused, as the real SDK refuses it: js/db.js uses a
+// plain getFirestore (no ignoreUndefinedProperties).
+function noUndefined(value, path, fn, docPath) {
+  if (value === undefined) {
+    throw err("invalid-argument", `Function ${fn}() called with invalid data. Unsupported field value: undefined (found in field ${path} in document ${docPath})`);
   }
+  if (Array.isArray(value)) value.forEach((v, i) => noUndefined(v, `${path}.${i}`, fn, docPath));
+  else if (plainObj(value)) Object.keys(value).forEach((k) => noUndefined(value[k], path ? `${path}.${k}` : k, fn, docPath));
 }
+// Check one write the moment the page makes it. Like the real SDK, a bad value
+// throws from the call itself (setDoc, batch.set, tx.update, ...), so a batch
+// or transaction holding it never commits and nothing changes.
+function checkOp(op, fn) {
+  if (op.type === "set") { noUndefined(op.data, "", fn, op.path); resolve(op.data, undefined, "local"); }
+  if (op.type === "update") {
+    op.fields.forEach(([segs, v]) => { noUndefined(v, segs.join("."), fn, op.path); resolve(v, undefined, "local"); });
+  }
+  return op;
+}
+function checkOps(ops) { ops.forEach((op) => checkOp(op, "commit")); }
 
 function under(path, prefix) { return path === prefix || path.startsWith(prefix + "/"); }
 function failFor(path, kind) {
@@ -417,16 +436,20 @@ export async function getDocsFromServer(ref) {
 // ---- writes ------------------------------------------------------------------
 function setOp(ref, data, opts) { return { type: "set", path: ref.__path, data, merge: !!(opts && opts.merge) }; }
 function updOp(ref, args) { return { type: "update", path: ref.__path, fields: fieldPairs(args) }; }
-export function setDoc(ref, data, opts) { return enqueue([setOp(ref, data, opts)]); }
-export function updateDoc(ref, ...args) { return enqueue([updOp(ref, args)]); }
+// A bad value throws from the call itself, before any promise (checkOp).
+export function setDoc(ref, data, opts) { return enqueue([checkOp(setOp(ref, data, opts), "setDoc")]); }
+export function updateDoc(ref, ...args) { return enqueue([checkOp(updOp(ref, args), "updateDoc")]); }
 export function deleteDoc(ref) { return enqueue([{ type: "delete", path: ref.__path }]); }
-export async function addDoc(colRef, data) { const ref = doc(colRef); await setDoc(ref, data); return ref; }
+export function addDoc(colRef, data) {
+  const ref = doc(colRef);
+  return enqueue([checkOp(setOp(ref, data), "addDoc")]).then(() => ref);
+}
 
 export function writeBatch() {
   const ops = [];
   const b = {
-    set: (ref, data, opts) => { ops.push(setOp(ref, data, opts)); return b; },
-    update: (ref, ...args) => { ops.push(updOp(ref, args)); return b; },
+    set: (ref, data, opts) => { ops.push(checkOp(setOp(ref, data, opts), "WriteBatch.set")); return b; },
+    update: (ref, ...args) => { ops.push(checkOp(updOp(ref, args), "WriteBatch.update")); return b; },
     delete: (ref) => { ops.push({ type: "delete", path: ref.__path }); return b; },
     commit: () => enqueue(ops),
   };
@@ -449,8 +472,8 @@ export async function runTransaction(db, fn) {
         READS.push(ref.__path);
         return docSnap(SERVER, ref.__path, { fromCache: false, hasPendingWrites: false });
       },
-      set: (ref, data, opts) => { ops.push(setOp(ref, data, opts)); return tx; },
-      update: (ref, ...args) => { ops.push(updOp(ref, args)); return tx; },
+      set: (ref, data, opts) => { ops.push(checkOp(setOp(ref, data, opts), "Transaction.set")); return tx; },
+      update: (ref, ...args) => { ops.push(checkOp(updOp(ref, args), "Transaction.update")); return tx; },
       delete: (ref) => { ops.push({ type: "delete", path: ref.__path }); return tx; },
     };
     const r = await fn(tx);
