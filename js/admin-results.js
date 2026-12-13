@@ -337,9 +337,10 @@ const ACTION_WORDS = {
   "history-purge": "Old history deleted", "remove-vote": "Vote removed",
 };
 R.logAction = (a) => ACTION_WORDS[a] || a;
+// Every line carries the year: the history is kept for years (voting-22).
 export function logLine(e) {
   const ms = tsMillis(e.at);
-  const when = ms === null ? "" : new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const when = ms === null ? "" : new Date(ms).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   let s = `${when}. ${ACTION_WORDS[e.action] || e.action}${e.by ? ` by ${e.by}` : ""}.`;
   if (e.text) s += ` ${e.text}`;
   if (e.reason && e.action !== "catch-up") s += ` Reason: ${e.reason}`;

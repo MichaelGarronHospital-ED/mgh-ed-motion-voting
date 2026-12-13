@@ -56,6 +56,14 @@ Each group maps to a promise the tool makes to someone in a meeting room.
 
 A console error in any test is a failure, even when the assertions pass.
 
+**Time zone.** The tests and the browser run in the ED's zone, America/Toronto
+(`harness.py` sets `TZ` and `LAUNCH`; every `chromium.launch` passes `**h.LAUNCH`),
+so a test's "today" is the page's on any machine, including GitHub's, which runs in
+UTC. Tests about dates (`TestDatesInAnyZone` in `test_voter_board.py`, the records
+file name in `test_meetings.py`, the year in `test_settings_roster.py`) open pages in
+other zones (`timezone_id`) at fixed evening times and never rely on the clock, so a
+date taken in UTC or in the device's own zone fails wherever they run.
+
 ## Why the stubs exist
 
 `../js/db.js` imports Firestore straight from `gstatic.com`. `stubs/` provides

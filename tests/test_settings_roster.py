@@ -168,6 +168,28 @@ class TestSettings(Base):
         h.tab(pg, "motions")
         self.assertEqual(pg.input_value("#new-threshold"), "twoThirds")
 
+    def test_change_history_lines_show_the_year(self):
+        """voting-22: the change history is kept for years, so every line (and
+        every "Sign-in problems" line) carries the year. Two entries at the
+        same time of day a year apart read differently."""
+        pg = self.admin()
+        this_year, last_year = 1797093360000, 1765557360000      # Dec 12 2026 and Dec 12 2025, 16:36 UTC
+        for i, ms in enumerate((this_year, last_year)):
+            h.seed(pg, f"log/r{i}", {"at": h.ts(ms), "action": "reopen", "by": "Chair", "pollId": "p1", "reason": "Closed by mistake."})
+            h.seed(pg, f"signins/s{i}", {"at": h.ts(ms), "acct": "ed", "lines": "2026-12-11T15:58:02.000Z vote auth/invalid-credential",
+                                         "device": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)"})
+        pg.click("#open-settings")
+        pg.click("#history-load")
+        pg.wait_for_selector("#history-list li:not(.ed-muted)")
+        pg.click("#signins-load")
+        pg.wait_for_selector("#signins-list li:not(.ed-muted)")
+        for box in ("#history-list", "#signins-list"):
+            lines = pg.eval_on_selector_all(f"{box} li", "els => els.map((e) => e.innerText)")
+            self.assertEqual(len(lines), 2, lines)
+            self.assertNotEqual(lines[0], lines[1])
+            self.assertIn("Dec 12, 2026", lines[0])
+            self.assertIn("Dec 12, 2025", lines[1])
+
     def test_settings_screen_refuses_invalid_values(self):
         pg = self.admin()
         pg.wait_for_timeout(200)
