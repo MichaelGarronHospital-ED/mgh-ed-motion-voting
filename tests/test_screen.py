@@ -89,6 +89,34 @@ class Screen(Base):
         self.assertIn("10 pts", text)
         self.assertNotIn("Counting votes...", text)
 
+    def test_no_count_before_the_roster(self):
+        """F40: the ballots can arrive before the list of who votes. Until the
+        list has arrived from the server the projector counts nothing (the
+        built-in list would give a wrong turnout and quorum)."""
+        pg = self.page
+        # The list is held back from the moment the page's database starts.
+        pg.add_init_script("""Object.defineProperty(window, '__store', { configurable: true,
+            get() { return this.__s; }, set(v) { this.__s = v; v.stall('config/roster'); } });""")
+        pg.add_init_script(h.auth_init(h.ED_EMAIL))
+        h.open_screen(pg, self.base)
+        h.seed(pg, "config/screen", {"showQr": True, "showTally": True, "timer": None})
+        h.seed_roster(pg, groups={h.slugify(n): "courtesy" for n in h.GROUP1[:12]})   # 12 people moved to No vote
+        seed_open(pg, ballots=h.GROUP1[12:24])
+        build_board(pg)
+        pg.wait_for_selector(".screen-motion")
+        pg.wait_for_timeout(300)
+        text = pg.inner_text("#screen")
+        self.assertIn("Counting votes...", text)
+        self.assertNotIn("eligible voters have voted", text)
+        self.assertNotIn("Quorum", text)
+        self.assertEqual(pg.locator(".screen-tally").count(), 0)
+        pg.evaluate("window.__store.release('config/roster')")
+        pg.wait_for_selector(".screen-count")
+        eligible = h.ELIGIBLE - 12
+        text = pg.inner_text("#screen")
+        self.assertIn(f"of {eligible} eligible voters have voted", text)
+        self.assertIn(f"Quorum: {eligible // 2 + eligible % 2} needed.", text)
+
     def test_screen_shows_turnout_and_quorum_progress(self):
         pg = self.screen()
         seed_open(pg, ballots=h.GROUP1[:17] + h.COURTESY[:3])

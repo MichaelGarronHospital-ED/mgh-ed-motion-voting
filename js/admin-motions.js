@@ -5,7 +5,7 @@
 // Trash. Each row shows only the actions needed now; the rest are under More.
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
-  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, groupIds, groupOpened,
+  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, groupIds, groupOpened, gateIsOpen,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
 import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-21";
@@ -55,6 +55,7 @@ export function wireMotions() {
     if (R.motionsStale && !$("motion-list").contains(document.activeElement)) renderMotions();
   }, 0));
   syncDefaultThreshold();
+  syncAddForm();
 }
 let newKind = "motion";
 function syncKind() {
@@ -110,10 +111,18 @@ function archivedName(p, nums) {
   return r ? `${p.amends ? "Amendment" : "Motion"} ${r.number}` : `"${p.text}"`;
 }
 
-// The Add form is open by default only while the meeting on screen has no motions.
+// The Add form is open by default only while the meeting on screen has no
+// motions, and never before the meetings and motions have arrived: an empty
+// list then only means "not loaded yet" (voting-22). Adding waits for the
+// console's data too.
 function syncAddForm(empty) {
   if (empty !== undefined) lastEmpty = empty;
-  const open = addOpen === null ? lastEmpty : addOpen;
+  const open = addOpen === null ? lastEmpty && gateIsOpen() : addOpen;
+  $("add-motion").disabled = !S.ready;
+  // A previewed agenda waits too; it is let go once (never while its own add is on its way).
+  const ag = $("agenda-add");
+  if (ag && !S.ready) { ag.disabled = true; ag.dataset.waiting = "1"; }
+  else if (ag && ag.dataset.waiting) { delete ag.dataset.waiting; ag.disabled = !(agendaRows && agendaRows.some((r) => !r.problem) && R.selectedMeeting()); }
   $("add-motion-card").classList.toggle("hide", !open);
   $("add-motion-toggle").setAttribute("aria-expanded", String(open));
   $("add-motion-toggle").parentElement.classList.toggle("hide", open && addOpen === null);
@@ -503,7 +512,7 @@ function previewAgenda() {
   const good = rows.filter((r) => !r.problem);
   $("agenda-result").innerHTML = (tooMany ? `<p class="notice">Only the first 50 lines are read.</p>` : "")
     + `<ul class="plain-list agenda-preview">${rows.map((r) => `<li class="depth-${r.depth}">${r.problem ? `<span class="ed-pill ed-pill-warn">${escapeHtml(r.problem)}</span> ` : `<span class="agenda-num">${escapeHtml(r.number)}</span> `}${escapeHtml(r.text)}</li>`).join("") || `<li class="ed-muted">Nothing to add.</li>`}</ul>`
-    + `<div class="row"><button type="button" id="agenda-add" class="ed-btn ed-btn-filled btn-sm" ${good.length && m ? "" : "disabled"}>Add ${good.length} motion${good.length === 1 ? "" : "s"} to ${escapeHtml(m ? meetingLabel(m) : "the meeting")}</button>
+    + `<div class="row"><button type="button" id="agenda-add" class="ed-btn ed-btn-filled btn-sm" ${good.length && m && S.ready ? "" : "disabled"} ${S.ready ? "" : 'data-waiting="1"'}>Add ${good.length} motion${good.length === 1 ? "" : "s"} to ${escapeHtml(m ? meetingLabel(m) : "the meeting")}</button>
       ${rows.length > good.length ? `<span class="ed-hint">Lines with a problem are left out, with anything that amends them.</span>` : ""}</div>`;
   $("agenda-add").addEventListener("click", addAgenda);
 }

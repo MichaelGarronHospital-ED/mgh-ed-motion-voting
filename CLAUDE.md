@@ -425,9 +425,21 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the live count", and never a verdict before the result is saved (or, with an Admin
   sign-in only, counted once after 30 s; with the ED password it waits). Its timer never
   closes a vote.
-- **The console waits for its data (the load gate).** Nothing that saves a result, and no
-  Open or Close, runs until roster, settings and motions have each arrived from the
-  server. Every wait has a plain message for refused, offline and timeout (no bare
+- **The console waits for its data (the load gate).** No change in the console runs
+  until roster, settings, motions and meetings have each arrived from the server: not
+  only saving a result, Open and Close, but every meeting action (Save details, Trash,
+  Restore, Delete permanently, Add meeting) and every new motion or pasted agenda
+  (voting-22; before it, a Restore in the first seconds rebuilt the voters' screen from
+  an empty list). Their buttons stay off until then, and `assertLoaded()` in `db.js`
+  (called by `withBoard`, `healBoard`, `writeHistory`, `purgeMeeting`, `createMeeting`,
+  `addPoll`, `addPolls`) refuses with `why: "loading"` on a page that declared a gate;
+  the voter page, the projector and the rules tests declare none, so it does nothing
+  there. The Meeting card says "Loading meetings and motions…" (never "Add your first
+  meeting" before the server has said there are none), and an unsaved count (Results,
+  Who voted, the projector) says "Counting votes" until the list of who votes has
+  arrived (`R.rosterKnown`, `db.js rosterKnown`). After 15 s the banner says the
+  connection is slow, or "No connection" only when the browser reports being offline.
+  Every wait has a plain message for refused, offline and timeout (no bare
   "Loading"). A page newer than the published rules says it "needs a database update"
   (`DB_UPDATE_MSG`): on load, and after any refusal, `rulesNeedUpdate()` reads the change
   log and gets `rulesVersion/<RULES_NEEDED>` (`js/config.js`); the rules answer that only
