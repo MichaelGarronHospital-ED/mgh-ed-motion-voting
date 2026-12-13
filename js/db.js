@@ -332,8 +332,10 @@ export function onSettings(cb, opts = {}) {
 // Nothing is ever deleted: a removed physician keeps their category, so
 // restoring them puts them back exactly as they were.
 let overrideGroups = {}, addedPeople = {}, removedSlugs = {}, writeinsSeen = {};
+// opts: { gate, onError, meta }. meta (voting-21, the voter page): also hear the
+// moment the list comes from the server when its content did not change.
 export function onRosterOverrides(cb, opts = {}) {
-  return onSnapshot(rosterRef(), { includeMetadataChanges: !!opts.gate }, (snap) => {
+  return onSnapshot(rosterRef(), { includeMetadataChanges: !!opts.gate || !!opts.meta }, (snap) => {
     if (opts.gate) gated(opts.gate, snap);
     const d = (snap.exists() && snap.data()) || {};
     overrideGroups = d.groups || {};

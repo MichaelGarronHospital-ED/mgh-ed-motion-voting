@@ -760,6 +760,158 @@ class TestAddRemovePhysicians(Base):
         pg.wait_for_timeout(300)
         self.assertIn("0 pts", pg.inner_text("#results-body"))
 
+
+class TestSavedVoterName(Base):
+    """voting-21 (F6, F74): the phone keeps its name for months. It checks that
+    name against the list from the server, and the name list waits for it."""
+
+    WRITE_IN = {"name": "Jon Smith", "slug": "jon-smith", "group": "writein", "weight": 0, "isWriteIn": True}
+
+    @staticmethod
+    def listed(name):
+        return {"name": name, "slug": h.slugify(name), "group": "1", "weight": 1, "isWriteIn": False}
+
+    def start(self, voter=None, bound=None, roster=None, stall=False, poll=True):
+        """Load the voter page with a name saved on the phone, seed the server,
+        then enter the ED password (so the first roster snapshot already has it)."""
+        pg = self.page
+        if voter:
+            pg.add_init_script("""(() => { if (sessionStorage.getItem('seeded')) return;
+                sessionStorage.setItem('seeded', '1');
+                localStorage.setItem('ed_voter', %s);
+                %s })()""" % (json.dumps(json.dumps(voter)),
+                              f"localStorage.setItem('ed_bound', {json.dumps(bound)});" if bound else ""))
+        pg.goto(f"{self.base}/index.html")
+        pg.wait_for_function("() => window.__store !== undefined")
+        pg.wait_for_selector("#edpw")
+        if stall:
+            pg.evaluate("window.__store.stall('config/roster')")
+        if roster:
+            h.seed_roster(pg, **roster)
+        if poll:
+            h.seed_poll(pg)
+            h.build_board(pg)
+        pg.fill("#edpw", "test-ed-password")
+        pg.click("#edgo")
+        pg.wait_for_selector("#search, #app .tabs")
+        return pg
+
+    def stored(self, key):
+        v = self.page.evaluate("k => localStorage.getItem(k)", key)
+        return json.loads(v) if key == "ed_voter" and v else v
+
+    def test_name_list_waits_for_the_roster(self):
+        """F74: before config/roster arrives the list was roster.js alone: a
+        removed name could be picked and an added one was missing."""
+        gone = h.GROUP1[0]
+        pg = self.start(stall=True, roster={"added": {"zed-newdoc": {"name": "Zed Newdoc"}},
+                                            "groups": {"zed-newdoc": "1"}, "removed": {h.slugify(gone): True}})
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.locator("#namelist li[data-slug]").count(), 0)
+        self.assertIn("Loading the list", pg.inner_text("#namelist"))
+        self.assertTrue(pg.is_disabled("#writein-confirm"))
+        pg.evaluate("window.__store.release('config/roster')")
+        pg.fill("#search", "Zed")
+        pg.wait_for_selector('#namelist li[data-slug="zed-newdoc"]', timeout=3000)
+        pg.fill("#search", gone.split()[0])
+        self.assertIsNone(pg.query_selector(f'#namelist li[data-slug="{h.slugify(gone)}"]'))
+        self.assertFalse(pg.is_disabled("#writein-confirm"))
+
+    def test_name_list_says_when_the_roster_is_slow(self):
+        pg = self.page
+        pg.clock.install()
+        self.start(stall=True)
+        self.assertIn("Loading the list", pg.inner_text("#namelist"))
+        pg.clock.run_for(16000)
+        pg.wait_for_selector("#namelist >> text=The list has not loaded yet. Check your connection.", timeout=3000)
+        pg.evaluate("window.__store.release('config/roster')")
+        pg.fill("#search", h.GROUP1[1].split()[0])
+        pg.wait_for_selector(f'#namelist li[data-slug="{h.slugify(h.GROUP1[1])}"]', timeout=3000)
+
+    def vote_as(self, pg, name):
+        h.pick_voter(pg, name)
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_function("s => !!window.__store.get('polls/p1/votes/' + s)", arg=h.slugify(name), timeout=3000)
+        self.assertNotIn("This device has already voted.", pg.inner_text("body"))
+        return h.get(pg, f"polls/p1/votes/{h.slugify(name)}")
+
+    def test_a_removed_name_on_the_phone_asks_again(self):
+        """F6: the phone kept a removed name for months; every vote counted 0."""
+        gone, other = h.GROUP1[0], h.GROUP1[1]
+        pg = self.start(voter=self.listed(gone), bound=h.slugify(gone),
+                        roster={"removed": {h.slugify(gone): True}})
+        pg.wait_for_selector("#app >> text=Please find your name again", timeout=3000)
+        self.assertIsNotNone(pg.query_selector("#search"))
+        self.assertIsNone(self.stored("ed_voter"))
+        self.assertIsNone(self.stored("ed_bound"))
+        v = self.vote_as(pg, other)
+        self.assertEqual((v["group"], v["isWriteIn"]), ("1", False))
+        self.assertIsNone(h.get(pg, f"polls/p1/votes/{h.slugify(gone)}"))
+
+    def test_a_name_removed_while_the_ballot_shows_asks_again(self):
+        gone = h.GROUP1[0]
+        pg = self.start(voter=self.listed(gone), bound=h.slugify(gone))
+        pg.wait_for_selector(f"#app >> text=Voting as {gone}")
+        pg.wait_for_timeout(200)
+        self.assertEqual(self.stored("ed_bound"), h.slugify(gone))
+        h.seed_roster(pg, removed={h.slugify(gone): True})
+        pg.wait_for_selector("#app >> text=Please find your name again", timeout=3000)
+        self.assertIsNone(self.stored("ed_voter"))
+        self.assertIsNone(self.stored("ed_bound"))
+
+    def test_another_names_lock_stays_when_the_saved_name_goes(self):
+        """Only the removed name's lock goes: a lock to another name stays."""
+        gone, kept = h.GROUP1[0], h.GROUP1[1]
+        pg = self.start(voter=self.listed(gone), bound=h.slugify(kept),
+                        roster={"removed": {h.slugify(gone): True}})
+        pg.wait_for_selector("#app >> text=Please find your name again", timeout=3000)
+        self.assertIsNone(self.stored("ed_voter"))
+        self.assertEqual(self.stored("ed_bound"), h.slugify(kept))
+
+    def test_a_dismissed_write_in_is_told_and_can_find_their_name(self):
+        pg = self.start(voter=self.WRITE_IN, bound="jon-smith",
+                        roster={"writeins": {"jon-smith": {"name": "Jon Smith", "status": "dismissed"}}})
+        pg.wait_for_selector("#app >> text=Your name is not on the physicians list", timeout=3000)
+        self.assertIn("Voting as Jon Smith", pg.inner_text("#app"))   # not cleared: a real non-physician keeps it
+        self.assertEqual(self.stored("ed_bound"), "jon-smith")
+        pg.click("#find-name")
+        pg.wait_for_selector("#search")
+        self.assertIsNone(self.stored("ed_voter"))
+        self.assertIsNone(self.stored("ed_bound"))
+        v = self.vote_as(pg, h.GROUP1[1])
+        self.assertEqual((v["group"], v["isWriteIn"]), ("1", False))
+
+    def test_a_write_in_added_to_the_list_votes_as_listed(self):
+        me = {**self.WRITE_IN, "name": "Zed Newdoc", "slug": "zed-newdoc"}
+        pg = self.start(voter=me, bound="zed-newdoc",
+                        roster={"added": {"zed-newdoc": {"name": "Zed Newdoc"}}, "groups": {"zed-newdoc": "1"}})
+        pg.wait_for_function("() => JSON.parse(localStorage.getItem('ed_voter')).isWriteIn === false", timeout=3000)
+        self.assertEqual(self.stored("ed_voter")["group"], "1")
+        self.assertEqual(self.stored("ed_bound"), "zed-newdoc")
+        self.assertNotIn("find your name", pg.inner_text("#app"))
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_function("() => !!window.__store.get('polls/p1/votes/zed-newdoc')", timeout=3000)
+        v = h.get(pg, "polls/p1/votes/zed-newdoc")
+        self.assertEqual((v["group"], v["weight"], v["isWriteIn"]), ("1", 1, False))
+
+    def test_a_new_write_in_sees_the_review_line(self):
+        pg = self.start(voter=self.WRITE_IN,
+                        roster={"writeins": {"jon-smith": {"name": "Jon Smith", "status": "new"}}})
+        pg.wait_for_selector("#app >> text=Your name is new to the list. ED leadership will review it.", timeout=3000)
+        self.assertNotIn("point", pg.inner_text("#app").lower())
+        self.assertIsNotNone(self.stored("ed_voter"))
+
+    def test_a_listed_name_is_left_alone(self):
+        name = h.GROUP1[1]
+        pg = self.start(voter=self.listed(name), bound=h.slugify(name))
+        pg.wait_for_selector(f"#app >> text=Voting as {name}")
+        pg.wait_for_timeout(300)
+        self.assertNotIn("find your name", pg.inner_text("#app").lower())
+        self.assertNotIn("new to the list", pg.inner_text("#app"))
+        self.assertEqual(self.stored("ed_voter")["slug"], h.slugify(name))
+
+
 class TestSignIn(Base):
     """One sign-in is shared by every tab of the site, so the voter page must
     never replace a leadership session, otherwise the console in the next tab

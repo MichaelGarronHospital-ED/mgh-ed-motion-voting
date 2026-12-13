@@ -16,7 +16,7 @@ import {
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
-  leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState,
+  leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState, rosterWriteins,
 } from "./db.js?v=voting-20";
 import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-20";
@@ -49,6 +49,13 @@ const ls = {
 let me = null;                  // {name,slug,group,weight,isWriteIn}
 function storedVoter() { try { return JSON.parse(ls.get("ed_voter") || "null"); } catch (e) { return null; } }
 me = storedVoter();
+// The name list from the server (voting-21). Until config/roster has come from
+// the server the picker shows no names: the built-in list alone may still hold a
+// name Admin removed and miss one Admin added. Then the saved name is checked
+// against it on every redraw (checkMe).
+let rosterReady = false;        // config/roster has come from the server
+let rosterSlow = false;         // ...not within 15 s
+let nameNote = "";              // why the picker is back, said above it
 let voterTab = "vote";          // "vote" | "results"
 let board;                      // undefined: not known yet; null: not created yet; else config/live
 let boardFromCache = false;     // the last board came from the phone's cache (no connection)
@@ -129,11 +136,12 @@ function startData() {
   // Keep current categories loaded (names for the picker; a late result is
   // counted with them). Not while the name picker is up: re-rendering it would
   // wipe what they are part-way through typing, so only its list is redrawn.
-  onRosterOverrides(() => {
+  const rosterT = setTimeout(() => { if (!rosterReady) { rosterSlow = true; namesChanged(); } }, 15000);
+  onRosterOverrides((groups, snap) => {
+    if (!(snap && snap.metadata && snap.metadata.fromCache)) { rosterReady = true; rosterSlow = false; clearTimeout(rosterT); }
     if (me) { render(); return; }
-    const search = document.getElementById("search");
-    renderNames(search ? search.value : "");
-  });
+    namesChanged();
+  }, { meta: true });
   const slowT = setTimeout(() => { if (board === undefined || boardFromCache) { boardSlow = true; render(); } }, 15000);
   onLive((data, snap) => {
     liveSeq++;
@@ -361,6 +369,7 @@ function watchSilence() {
   silentT = setTimeout(async () => { if (await siteAnswers() && silentT) { dbSilent = true; render(); } }, 60000);
 }
 function render() {
+  checkMe();
   watchSilence();
   watchOwn();
   if (!authKnown || !member || !me) trackShown(null);
@@ -444,7 +453,8 @@ function wireGate() {
 
 // ---- name picker -----------------------------------------------------------
 function pickerHTML() {
-  return `<div class="card stack">
+  return `<div class="card stack">${nameNote ? `
+    <p class="notice name-note" role="status">${icon("alert", 20)}<span>${escapeHtml(nameNote)}</span></p>` : ""}
     <p class="notice">${icon("warn", 20)}<span>Choose <strong>your own name only</strong> and vote once. Votes are linked to your name and device and checked for duplicates.</span></p>
     <label class="ed-label" for="search">Find your name
       <input class="ed-field" id="search" type="text" placeholder="Start typing your name" autocomplete="off" />
@@ -456,7 +466,7 @@ function pickerHTML() {
       <label class="ed-label" for="writein">Type your full name
         <input class="ed-field" id="writein" type="text" placeholder="First Last" autocomplete="off" />
       </label>
-      <button id="writein-confirm" type="button" class="ed-btn ed-btn-filled">Continue</button>
+      <button id="writein-confirm" type="button" class="ed-btn ed-btn-filled"${rosterReady ? "" : " disabled"}>Continue</button>
       <p class="ed-hint">New names are added to the record for leadership to review.</p>
     </div>
   </div>`;
@@ -464,11 +474,23 @@ function pickerHTML() {
 function renderNames(filter = "") {
   const el = document.getElementById("namelist");
   if (!el) return;
+  if (!rosterReady) {
+    el.innerHTML = `<li class="none" role="option" aria-disabled="true" aria-selected="false">${rosterSlow
+      ? "The list has not loaded yet. Check your connection." : "Loading the list of names..."}</li>`;
+    return;
+  }
   const f = filter.trim().toLowerCase();
   const list = currentRoster().filter((p) => p.name.toLowerCase().includes(f));
   el.innerHTML = list.length
     ? list.map((p) => `<li data-slug="${escapeHtml(p.slug)}" tabindex="0" role="option" aria-selected="false">${escapeHtml(p.name)}</li>`).join("")
     : `<li class="none" role="option" aria-disabled="true" aria-selected="false">No match. Use “My name isn't listed” below.</li>`;
+}
+// The list (or the roster's arrival) changed while the picker is up.
+function namesChanged() {
+  const search = document.getElementById("search");
+  renderNames(search ? search.value : "");
+  const go = document.getElementById("writein-confirm");
+  if (go) go.disabled = !rosterReady;
 }
 function wirePicker() {
   renderNames();
@@ -489,6 +511,7 @@ function wirePicker() {
     if (open) document.getElementById("writein").focus();
   });
   document.getElementById("writein-confirm").addEventListener("click", () => {
+    if (!rosterReady) return;
     const name = document.getElementById("writein").value.trim();
     if (name.length < 3) { toast("Please type your full name."); return; }
     const slug = slugify(name);
@@ -529,9 +552,46 @@ function setVoter(v) {
 // are not this person's.
 function nameChanged() {
   voteMsg = null; checkInMsg = ""; checkInAgain = false; checks.clear();
-  voterTab = "vote"; clearDraft();
+  voterTab = "vote"; clearDraft(); nameNote = "";
 }
 function deviceBound() { return ls.get("ed_bound"); }
+
+// ---- the saved name against the list (voting-21) --------------------------------
+// A phone keeps its name for months. Once the list has come from the server:
+// a listed name that is no longer listed (Admin removed it, or re-spelled it)
+// is cleared and the picker asks again. Its lock goes too: a removed name has no
+// vote, so the lock protects nothing. ed_session_id stays, so Admin still sees
+// one phone used for two names. A write-in Admin has since added under the same
+// spelling becomes the listed name. A write-in is never cleared (a real
+// non-physician would only type it again): voteBody says where it stands.
+// Not while a vote is on its way: its lock and receipt follow it.
+function checkMe() {
+  if (!me || !me.slug || !rosterReady || sending || sendingTap) return;
+  const p = rosterPerson(me.slug);
+  if (p && me.isWriteIn) {
+    me = { name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false };
+    ls.set("ed_voter", JSON.stringify(me));
+  } else if (!p && !me.isWriteIn) {
+    dropName("Your name was changed on the list. Please find your name again.");
+  }
+}
+// Back to the picker: the name goes, and the lock if it is this name's.
+function dropName(note) {
+  if (deviceBound() === me.slug) ls.del("ed_bound");
+  ls.del("ed_voter"); me = null;
+  nameChanged(); nameNote = note;
+}
+// Under "Voting as", for a write-in: marked "Not a physician" (with a way back
+// to the list), or still new. Points are never mentioned to voters.
+function writeinNote() {
+  if (!rosterReady || !me.isWriteIn || rosterPerson(me.slug)) return "";
+  const wi = rosterWriteins();
+  if (own1(wi, me.slug) && wi[me.slug] && wi[me.slug].status === "dismissed") {
+    return `<div class="notice writein-note" role="status">${icon("alert", 20)}<span>Your name is not on the physicians list. If you are on it under another spelling, tap Find my name.
+      <button type="button" id="find-name" class="ed-btn ed-btn-tinted btn-sm">Find my name</button></span></div>`;
+  }
+  return `<p class="ed-hint writein-note">Your name is new to the list. ED leadership will review it.</p>`;
+}
 
 // ---- every tab on the phone follows the phone's name (voting-21) ----------------
 // Each QR scan can open a new tab. A name changed in one tab (Not you?, Switch
@@ -575,7 +635,7 @@ function voteBody() {
   const bound = deviceBound();
   const head = `<div class="voter-line"><span class="ed-muted">Voting as <strong>${escapeHtml(me.name)}</strong></span>
     ${bound ? `<button type="button" id="switch-voter" class="ed-btn ed-btn-plain linkbtn">Switch voter</button>`
-            : `<button type="button" id="change-name" class="ed-btn ed-btn-plain linkbtn">Not you?</button>`}</div>`;
+            : `<button type="button" id="change-name" class="ed-btn ed-btn-plain linkbtn">Not you?</button>`}</div>${writeinNote()}`;
   if (board === undefined && !boardSlow) return head + `<p class="ed-hint">Connecting...</p>`;
   const ci = checkInHTML();
   if (board === undefined) return head + `<p class="notice">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects."}</span></p>`;
@@ -979,6 +1039,11 @@ function wireVoter() {
     if (ci && (ci.mode === "room" || ci.mode === "remote")
       && !confirm(`You checked in as ${me.name}. That check-in stays. Tell the chair so Admin can remove it.\n\nPick another name?`)) return;
     ls.del("ed_voter"); me = null; nameChanged(); render();
+  });
+  const fn = document.getElementById("find-name");
+  if (fn) fn.addEventListener("click", () => {
+    if (stillSending()) return;
+    dropName(""); render();
   });
   const sv = document.getElementById("switch-voter");
   if (sv) sv.addEventListener("click", (e) => {

@@ -165,7 +165,9 @@ the record.
   and how long the change history is kept (7 years at least). A change applies only to
   motions opened afterwards; closed motions keep their results.
 - **Physicians** tab → **Write-ins to review**: people who typed their own name. Add them
-  with a category, or mark "Not a physician" (their votes stay at 0 points).
+  with a category, or mark "Not a physician" (their votes stay at 0 points). That phone
+  then says the name is not on the list, with a **Find my name** button. A phone whose
+  name you remove asks its owner to find their name again.
 - **Physicians** tab → **Update the list by pasting**: paste the voting sheet from Excel
   (name and category columns), check the preview, then **Apply changes**. Nobody is removed
   unless you tick the box.
