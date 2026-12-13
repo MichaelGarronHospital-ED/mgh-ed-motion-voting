@@ -184,6 +184,59 @@ class TestVersions(unittest.TestCase):
                 self.assertEqual(sorted(set(names) - set(have)), [], f"{mod} no longer exports these")
             b.close()
 
+    def test_live_pages_work_with_this_release_js(self):
+        """For up to 10 minutes after a deploy a browser may hold the live
+        release's page (HTML) and fetch this release's scripts (Pages ignores
+        ?v=). The live pages must still work: the console opens a draft, the
+        voter page reaches the name picker, the projector draws. Each says it
+        is a mix (util.js sayIfMixedPage) when the page's version differs."""
+        from playwright.sync_api import sync_playwright
+        if h.BASE_URL:
+            self.skipTest("checks this folder's scripts, not a deployed site")
+        with h.serve() as base, sync_playwright() as p:
+            b = p.chromium.launch()
+
+            def with_live_page(name, signed_in=None):
+                pg = b.new_page()
+                errs = []
+                h.wire(pg, errs)
+                if signed_in:
+                    pg.add_init_script(h.auth_init(signed_in))
+                html = live(name)
+                pg.route(f"**/{name}", lambda r: r.fulfill(status=200, content_type="text/html", body=html))
+                pg.on("dialog", lambda d: d.accept())
+                return pg, errs
+
+            mixed = any(f'<meta name="mv-version" content="{version()}"' not in live(n) for n in PAGES)
+            pg, errs = with_live_page("admin-9f4k2x7q.html")
+            h.load_admin(pg, base)
+            pg.evaluate("""() => window.__store.set('polls/d1', { text: 'Approve the schedule', order: 0, status: 'draft',
+                voteCount: 0, archived: false, deleted: false, threshold: 'majority' })""")
+            h.unlock_admin(pg)
+            pg.wait_for_selector("#console:not(.hide)")
+            h.tab(pg, "motions")
+            self.assertTrue(pg.is_visible("#tab-motions"))
+            pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+            pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+            self.assertEqual(pg.is_visible(".mix-note"), mixed)
+            self.assertEqual(errs, [], "the live console page with this release's scripts")
+            pg.close()
+
+            pg, errs = with_live_page("index.html")
+            h.open_voter(pg, base)
+            pg.wait_for_selector("#search")
+            self.assertEqual(pg.is_visible(".mix-note"), mixed)
+            self.assertEqual(errs, [], "the live voter page with this release's scripts")
+            pg.close()
+
+            pg, errs = with_live_page("screen.html", h.ED_EMAIL)
+            h.open_screen(pg, base)
+            pg.wait_for_selector(".screen-head")
+            self.assertEqual(pg.is_visible(".mix-note"), mixed)
+            self.assertEqual(errs, [], "the live projector page with this release's scripts")
+            pg.close()
+            b.close()
+
     def test_the_tests_refuse_another_firebase_version(self):
         """The stubs answer only the pinned version (tests/base.py, the same as
         js/db.js), so a page asking for another one fails here too."""

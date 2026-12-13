@@ -15,10 +15,10 @@ import {
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
   isLeader, DB_SILENT_MSG, leaveRefusedAccount, edRefusals, edAccepted,
 } from "./db.js?v=voting-20";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers } from "./util.js?v=voting-20";
-import { watchVersion } from "./version.js?v=voting-20";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-20";
 
+sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "screen");   // fewer wrong passwords reach Google (signin-guard.js)
 
 document.title = ORG_NAME + " · Meeting screen";
@@ -30,8 +30,8 @@ let board, controls = null, votes = [], votesFor = null, votesLoaded = false, vo
 let offline = false, slow = false;
 let timer = null;               // { pollId, endsAt (this screen's clock), seconds }
 let lastTimerKey = null, firstControls = true;
-let newer = false;              // a newer version is on the site
-watchVersion(() => { newer = true; render(); });
+let newer = false;              // another version is on the site (util.js watchRelease)
+watchRelease(() => { newer = true; render(); });
 const lateCount = new Map();    // motion id -> { result, state }
 
 watchMember((u) => {
