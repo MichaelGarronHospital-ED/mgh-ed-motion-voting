@@ -10,7 +10,7 @@ import {
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
-  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
+  isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove, renumbers, groupIds,
 } from "./db.js?v=voting-20";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-20";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
@@ -546,6 +546,17 @@ function votedWith(id) {
   }
   return null;
 }
+// The voted motion after a draft on its agenda that keeps it in its meeting
+// (draftsToMove, round 3): taking the draft, or a draft above it, out would
+// change that motion's number.
+function votedAfter(id) {
+  const byId = (x) => S.polls.find((q) => q.id === x);
+  for (let a = byId(id); a && a.status === "draft"; a = a.amends ? byId(a.amends) : null) {
+    const v = renumbers(S.polls, groupIds(S.polls, a.id))[0];
+    if (v) return v;
+  }
+  return null;
+}
 
 // Open a draft motion (closing any other open motion first, with its result).
 async function openFlow(id) {
@@ -565,9 +576,15 @@ async function openFlow(id) {
   while (top.amends) top = S.polls.find((x) => x.id === top.amends) || { id: top.id };
   const stale = m && m.status === "open" && R.staleOpenMeeting() && R.staleOpenMeeting().id === m.id;
   if (stale && !draftsToMove(S.polls, top.id).includes(id)) {
-    const v = votedWith(id);
-    const what = v && n(v.id) ? `${v.amends ? "amendment" : "motion"} ${n(v.id)}` : "an amendment to it";
-    if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and ${what} was voted in it. This motion stays in that meeting with it, so that day's records keep them together. Open it there?`)) return;
+    const v = votedWith(id), after = v ? null : votedAfter(id);
+    const name = (x) => `${x.amends ? "amendment" : "motion"} ${n(x.id)}`;
+    if (after || !v) {
+      const what = after && n(after.id) ? name(after) : "a motion";
+      if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and ${what}, after this one on its agenda, was voted in it. This motion stays in that meeting, so that day's records keep the numbers they were voted under. Open it there?`)) return;
+    } else {
+      const what = n(v.id) ? name(v) : "an amendment to it";
+      if (!confirm(`${meetingLabel(m)} is still open from an earlier day, and ${what} was voted in it. This motion stays in that meeting with it, so that day's records keep them together. Open it there?`)) return;
+    }
   } else if (stale) {
     if (!confirm(`${R.staleAsk(m)} This motion moves to today's meeting.`)) return;
     if (!(await R.endFlow(m.id))) return;

@@ -380,7 +380,9 @@ export function agendaOrder(polls) {
 // it, so a voted amendment is never cut off from its motion (agendaOrder would
 // then number it as a motion of its own and renumber the saved results). A
 // draft goes with its parent, or by itself when its parent was voted; a draft
-// under a draft that stays stays too. Returns ids, top first.
+// under a draft that stays stays too. A draft placed before a voted motion on
+// the agenda stays as well (round 3): taking it out would move that voted
+// motion up a number in the day's records (renumbers). Returns ids, top first.
 export function draftsToMove(polls, topId) {
   const kids = (id) => polls.filter((p) => p.amends === id);
   const byId = Object.fromEntries(polls.map((p) => [p.id, p]));
@@ -389,12 +391,35 @@ export function draftsToMove(polls, topId) {
   const walk = (id, parentStays) => {
     const p = byId[id];
     if (!p) return;
-    const moves = p.status === "draft" && !parentStays && !votedBelow(id);
+    const moves = p.status === "draft" && !parentStays && !votedBelow(id) && !renumbers(polls, groupIds(polls, id)).length;
     if (moves) out.push(id);
     // Below a voted motion, each draft starts afresh; below a draft, it follows.
     kids(id).forEach((k) => walk(k.id, p.status === "draft" && !moves));
   };
   walk(topId, false);
+  return renumbers(polls, out).length ? [] : out;
+}
+// A motion and every amendment below it: ids, top first.
+export function groupIds(polls, id) {
+  const ids = [id];
+  for (let i = 0; i < ids.length; i++) polls.filter((p) => p.amends === ids[i] && !ids.includes(p.id)).forEach((p) => ids.push(p.id));
+  return ids;
+}
+// The voted motions (open or closed) left in a meeting whose agenda number
+// would change if the motions `ids` left it (voting-21, round 3). The records
+// and the voters' earlier results number a meeting's motions from its agenda,
+// so a voted motion must keep the number the room voted it under.
+export function renumbers(polls, ids) {
+  const gone = new Set(ids);
+  const mids = new Set(polls.filter((p) => gone.has(p.id) && p.meetingId).map((p) => p.meetingId));
+  const out = [];
+  mids.forEach((mid) => {
+    const here = polls.filter((p) => p.meetingId === mid);
+    const before = agendaNumbers(here), after = agendaNumbers(here.filter((p) => !gone.has(p.id)));
+    here.forEach((p) => {
+      if (!gone.has(p.id) && !p.deleted && p.status && p.status !== "draft" && before[p.id] !== after[p.id]) out.push(p);
+    });
+  });
   return out;
 }
 export function agendaNumbers(polls) {

@@ -484,6 +484,112 @@ class TestMeetingByDate(Console):
         self.assertEqual(h.get(pg, "meetings/old")["status"], "open")
         self.assertEqual(len(self.meetings(pg)), 1)
 
+    def test_opening_a_draft_placed_before_a_voted_motion_keeps_yesterdays_numbers(self):
+        """Voting-21, round 3. Yesterday: motion 1 tabled (a draft), motion 2
+        voted, End meeting forgotten. Today the chair opens motion 1. It stays
+        in yesterday's meeting (asked first): moved out, it would make
+        yesterday's motion 2 into motion 1 in the records and earlier results."""
+        same = h.ts(NOW - DAY_MS)
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-1), status="open", startedAt=h.ts(NOW - DAY_MS))
+            seed_motion(pg, "aa1", "Tabled yesterday", order=0, meeting="old", createdAt=same)
+            seed_closed_saved(pg, "bb2", NOW - DAY_MS + 60000, meetingId="old", ballots=3, order=1, createdAt=same)
+        pg = self.console(seed)
+        before = self.numbers_in(pg, "old")
+        self.assertEqual(before, {"aa1": "1", "bb2": "2"})
+        msgs = self.dialogs(pg, [True])
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="aa1"]')
+        pg.wait_for_function("() => window.__store.get('polls/aa1').status === 'open'")
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("motion 2, after this one on its agenda, was voted in it", msgs[0])
+        self.assertEqual(h.get(pg, "polls/aa1")["meetingId"], "old")
+        self.assertEqual(self.numbers_in(pg, "old"), before)
+        self.assertEqual(self.logs(pg, "move"), [])
+
+    def test_opening_a_draft_amendment_placed_before_a_voted_one_keeps_its_number(self):
+        """The same one level down: under voted motion 1, draft amendment 1a
+        and voted amendment 1b. Opening 1a keeps it in yesterday's meeting, so
+        1b is still 1b there."""
+        same = h.ts(NOW - DAY_MS)
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-1), status="open", startedAt=h.ts(NOW - DAY_MS))
+            seed_closed_saved(pg, "c1", NOW - DAY_MS + 30000, meetingId="old", ballots=3, order=0, createdAt=same)
+            seed_motion(pg, "d1a", "Amendment tabled yesterday", order=0, meeting="old", amends="c1", createdAt=same)
+            seed_closed_saved(pg, "c1b", NOW - DAY_MS + 60000, meetingId="old", ballots=3, order=1, amends="c1", createdAt=same)
+        pg = self.console(seed)
+        before = self.numbers_in(pg, "old")
+        self.assertEqual(before, {"c1": "1", "d1a": "1a", "c1b": "1b"})
+        msgs = self.dialogs(pg, [True, True])
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1a"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1a').status === 'open'")
+        self.assertIn("amendment 1b, after this one on its agenda, was voted in it", msgs[-1])
+        self.assertEqual(h.get(pg, "polls/d1a")["meetingId"], "old")
+        self.assertEqual(self.numbers_in(pg, "old"), before)
+        self.assertEqual(self.logs(pg, "move"), [])
+
+    def test_amendment_moved_on_to_today_names_the_meeting_of_its_motion(self):
+        """Yesterday's motion 1 was voted; its amendment 1b, not voted yet,
+        moves on to today's meeting and is item 1 there. Phones and the
+        projector say which meeting its motion 1 was in, not "Motion 1,
+        Amendment to motion 1"; so do today's records."""
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-1), status="open", startedAt=h.ts(NOW - DAY_MS))
+            seed_closed_saved(pg, "c1", NOW - DAY_MS + 60000, meetingId="old", ballots=3)
+            seed_motion(pg, "d1b", "Second amendment, not voted yet", order=1, meeting="old", amends="c1")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg, [True, True])
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1b"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1b').status === 'open'")
+        d = datetime.date.today() - datetime.timedelta(days=1)
+        words = f"1 of the meeting on {d.strftime('%B')} {d.day}, {d.year}"
+        pg.wait_for_function("(w) => ((window.__store.get('config/live') || {}).open || {}).amendsNumber === w", arg=words)
+        self.assertEqual(h.get(pg, "config/live")["open"]["number"], "1")
+        h.tab(pg, "results")
+        with pg.expect_download() as dl:
+            pg.click("#meeting-export")
+        z = zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes()))
+        rows = h.sheet_rows(z, 2)
+        col = rows[0].index("Amendment of")
+        self.assertEqual([r[col] for r in rows[1:]], [words])
+
+    def test_add_motion_in_a_meeting_left_open_names_the_open_vote(self):
+        """A vote is open in a meeting left open from an earlier day. Add
+        motion asks to end that meeting, and says first that this closes the
+        vote and saves its result. Cancel changes nothing."""
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-1), status="open", startedAt=h.ts(NOW - DAY_MS))
+            seed_open(pg, "o1", text="Being voted on", meetingId="old", order=0)
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "meeting")
+        self.add_motion(pg, "A motion from the floor")
+        pg.wait_for_selector("text=Not added.")
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("its vote on item 1 is open", msgs[0])
+        self.assertIn("closes that vote and saves its result", msgs[0])
+        self.assertEqual(h.get(pg, "polls/o1")["status"], "open")
+        self.assertEqual(h.get(pg, "meetings/old")["status"], "open")
+
+    def test_opening_in_a_meeting_left_open_names_its_open_vote(self):
+        """The same question when the chair opens a draft there that moves on
+        to today: the open vote it closes is named."""
+        def seed(pg):
+            seed_meeting(pg, "old", date=day(-1), status="open", startedAt=h.ts(NOW - DAY_MS))
+            seed_open(pg, "o1", text="Being voted on", meetingId="old", order=0)
+            seed_motion(pg, "d2", "Not voted yet", order=1, meeting="old")
+        pg = self.console(seed)
+        msgs = self.dialogs(pg)
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d2"]')
+        pg.wait_for_timeout(400)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("its vote on item 1 is open", msgs[0])
+        self.assertIn("This motion moves to today's meeting.", msgs[0])
+        self.assertEqual(h.get(pg, "polls/o1")["status"], "open")
+
     def test_meeting_started_today_but_dated_earlier_is_not_left_open(self):
         """A planned meeting dated yesterday, started today after the 'not
         today' question: it is today's live meeting. Open and Add motion work
@@ -591,6 +697,33 @@ class TestMeetingByDate(Console):
         self.assertEqual(why, "open")
         self.assertEqual((h.get(pg, "polls/d1")["meetingId"], h.get(pg, "polls/o1a")["meetingId"]), ("m1", "m1"))
         self.assertEqual(self.logs(pg, "move"), [])
+
+    def test_move_that_would_renumber_a_voted_motion_is_refused(self):
+        """Today: motion 1 deferred (a draft), motion 2 voted. Moving motion 1
+        to next month's meeting would make the voted motion 2 into motion 1 in
+        today's records: refused, saying why. A draft after it moves."""
+        same = h.ts(NOW - 60000)
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", date=TODAY, status="open", startedAt=h.ts(NOW - 60000))
+            seed_meeting(pg, "m2", title="Next month", date=day(30))
+            seed_motion(pg, "d1", "Deferred", order=0, meeting="m1", createdAt=same)
+            seed_closed_saved(pg, "c2", NOW - 30000, meetingId="m1", ballots=3, order=1, createdAt=same)
+            seed_motion(pg, "d3", "Also deferred", order=2, meeting="m1", createdAt=same)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        h.motion_act(pg, "move-pick", "d1")
+        pg.select_option('#motion-list select[data-move-target="d1"]', "m2")
+        pg.click('#motion-list button[data-act="move-to"][data-id="d1"]')
+        pg.wait_for_selector("text=Not moved: Motion 2 comes after it on this agenda and was already voted.")
+        self.assertEqual(h.get(pg, "polls/d1")["meetingId"], "m1")
+        why = pg.evaluate("""async () => { const d = await import('./js/db.js?v=' + window.__V);
+            try { await d.moveToMeeting('d1', 'm2'); return 'moved'; } catch (e) { return e.why || String(e); } }""")
+        self.assertEqual(why, "renumber")
+        self.assertEqual(self.logs(pg, "move"), [])
+        h.motion_act(pg, "move-pick", "d3")
+        pg.select_option('#motion-list select[data-move-target="d3"]', "m2")
+        pg.click('#motion-list button[data-act="move-to"][data-id="d3"]')
+        pg.wait_for_function("() => window.__store.get('polls/d3').meetingId === 'm2'")
 
     # F88
     def test_new_motion_after_last_months_ended_meeting_makes_todays_meeting(self):

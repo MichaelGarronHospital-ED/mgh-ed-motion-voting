@@ -92,6 +92,25 @@ function numbersFor(polls) {
   return { nums, rows };
 }
 
+// "December 12, 2026" from a stored YYYY-MM-DD date. Fixed English words, so
+// every console builds the same board whatever its language settings.
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export function longDate(d) {
+  const [y, m, day] = String(d || "").split("-").map(Number);
+  return y && m >= 1 && m <= 12 && day ? `${MONTHS[m - 1]} ${day}, ${y}` : "";
+}
+// The number an amendment's motion goes by, for "Amendment to motion ...".
+// A motion in another meeting (an amendment moved on from a meeting left open
+// from an earlier day, voting-21) is named with that meeting's date: its
+// number belongs to that day's agenda, not this one.
+export function amendsNumber(main, amendment, number, meetings) {
+  const num = number ?? main.number;
+  if (num === undefined || num === null || (main.meetingId || null) === (amendment.meetingId || null)) return num;
+  const m = (meetings || []).find((x) => x.id === main.meetingId);
+  const day = m ? longDate(m.date) : "";
+  return `${num} of ${day ? `the meeting on ${day}` : "another meeting"}`;
+}
+
 // The board. With meetings: that meeting's closed motions, by agenda position.
 // Without any meeting (motions made before meetings existed): the closed
 // motions that closed on the same day as the latest one (older ones are in
@@ -118,7 +137,7 @@ export function buildBoard(polls, meetings, opts = {}) {
   }
   const results = {};
   onBoard.forEach((p, i) => { results[p.id] = resultEntry(p, i, nums[p.id]); });
-  const main = open && open.amends && byId[open.amends] ? { number: nums[open.amends] ?? byId[open.amends].number, text: byId[open.amends].text } : null;
+  const main = open && open.amends && byId[open.amends] ? { number: amendsNumber(byId[open.amends], open, nums[open.amends], ms), text: byId[open.amends].text } : null;
   const board = {
     v: 2,
     meeting: m ? { id: m.id, title: m.title || "", date: m.date || "", status: m.status || "planned", checkIn: m.checkIn === true } : null,

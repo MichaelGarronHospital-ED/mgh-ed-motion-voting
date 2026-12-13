@@ -12,6 +12,7 @@ import {
 } from "./db.js?v=voting-20";
 import { escapeHtml, labelOf, fmt, toast, voteWords } from "./util.js?v=voting-20";
 import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-20";
+import { amendsNumber } from "./board.js?v=voting-20";
 import { $, S, R, catLabel, groupLabel, download, meetingLabel, niceDate } from "./admin-state.js?v=voting-20";
 
 export function wireRecords() {
@@ -161,6 +162,14 @@ function meetingTables({ m, recs, log, attendance = [] }) {
   const att = Object.fromEntries(attendance.map((a) => [a.slug, a]));
   const same = samePhone(recs, attendance);
   const numOf = Object.fromEntries(recs.map((r) => [r.poll.id, r.number]));
+  // A motion in another meeting (an amendment moved on to today): its number
+  // there, with that meeting's date (board.js amendsNumber).
+  const amendsOf = (p) => {
+    if (numOf[p.amends]) return numOf[p.amends];
+    const main = S.polls.find((x) => x.id === p.amends);
+    const r = main && R.numbers ? R.numbers()[main.id] : null;
+    return main ? amendsNumber(main, p, r ? r.number : undefined, currentMeetings()) || "" : "";
+  };
   const people = new Map();   // slug -> { name, group, motions }
   recs.forEach((r) => r.votes.forEach((v) => {
     const e = people.get(v.slug) || { name: v.name, group: v.isWriteIn ? "writein" : groupForVote(v, r.poll), motions: [] };
@@ -184,7 +193,7 @@ function meetingTables({ m, recs, log, attendance = [] }) {
     if (p.revoteOf) notes.push(`Re-vote. Reason: ${p.revoteReason || ""}`);
     if (p.supersededBy) notes.push("Replaced by a re-vote");
     if ((p.priorResults || []).length) notes.push(`Re-opened ${p.priorResults.length} time(s); earlier count: ${outcomeWords(p.priorResults[p.priorResults.length - 1], "record")}`);
-    motions.push([r.number, p.text, p.amends ? (numOf[p.amends] || "") : "", p.amends ? "Amendment" : "Motion", p.mover || "", p.seconder || "",
+    motions.push([r.number, p.text, p.amends ? amendsOf(p) : "", p.amends ? "Amendment" : "Motion", p.mover || "", p.seconder || "",
       when(p.openedAt), p.status === "closed" ? when(p.closedAt) : "", ruleWords(t.rule), r.result,
       t.weight.favour, t.weight.against, t.weight.abstain, t.count.favour, t.count.against, t.count.abstain,
       `${t.quorumCount} of ${t.quorumNeeded}`, notes.join("; "), p.notes || "", optionsText(t)]);

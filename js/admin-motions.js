@@ -5,7 +5,7 @@
 // Trash. Each row shows only the actions needed now; the rest are under More.
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
-  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis,
+  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, renumbers, groupIds,
 } from "./db.js?v=voting-20";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-20";
 import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-20";
@@ -385,6 +385,13 @@ export async function motionAction(act, id) {
     const m = currentMeetings().find((x) => x.id === sel.value);
     if (!m) return;
     if (groupOpen(id)) { toast("Not moved: a vote on this motion is open. Close it first."); movingId = null; renderMotions(); return; }
+    // A voted motion after it on the agenda keeps the number it was voted under.
+    const later = renumbers(polls, groupIds(polls, id))[0];
+    if (later) {
+      const w = nums[later.id] ? `${later.amends ? "Amendment" : "Motion"} ${nums[later.id].number}` : "A motion";
+      toast(`Not moved: ${w} comes after it on this agenda and was already voted. Moving this one would change that number in the meeting's records.`);
+      movingId = null; renderMotions(); return;
+    }
     if (await guard(moveToMeeting(id, m.id), `Moved to ${meetingLabel(m)}.`)) movingId = null;
   } else if (act === "archive") {
     await guard(setArchived(id, true), "Motion archived.");

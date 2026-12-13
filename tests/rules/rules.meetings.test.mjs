@@ -122,6 +122,27 @@ describe("meetings", () => {
     for (const id of ["d2", "c2a", "d3", "o3a"]) assert.equal((await readRaw(`polls/${id}`)).meetingId, "m1");
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
+  it("the real move (voting-21, round 3): a draft before a voted motion stays, so the voted motion keeps its number", async () => {
+    const a = await app();
+    as(leader());
+    const result = { v: 1, kind: "motion", outcome: "pass", totalVotes: 1, quorumCount: 1, quorumNeeded: 1, eligible: 1, rule: {}, savedAt: past(), weight: { favour: 1, against: 0, abstain: 0 }, count: { favour: 1, against: 0, abstain: 0 } };
+    await seed("polls/e1", { text: "Tabled motion", order: 0, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m5" });
+    await seed("polls/f2", { text: "Voted motion", order: 1, status: "closed", voteCount: 1, archived: false, deleted: false, meetingId: "m5", result });
+    await seed("polls/g3", { text: "Last motion", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false, meetingId: "m5" });
+    await seed("meetings/m5", { title: "Earlier", date: "2026-11-20", status: "open", deleted: false });
+    await seed("meetings/m6", { title: "Today", date: "2026-11-21", status: "planned", deleted: false });
+    const polls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+    const meetings = async () => (await getDocs(collection(leader(), "meetings"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+    a.forgetBoard();
+    a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings());
+    await a.ensureBoard();
+    assert.equal(await a.moveToMeeting("e1", "m6", { draftsOnly: true }), 0);
+    await assert.rejects(a.moveToMeeting("e1", "m6"), (e) => e.why === "renumber");
+    assert.equal((await readRaw("polls/e1")).meetingId, "m5");
+    assert.equal(await a.moveToMeeting("g3", "m6", { draftsOnly: true }), 1);   // nothing voted after it
+    assert.equal((await readRaw("polls/g3")).meetingId, "m6");
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
 });
 
 describe("change-log retention", () => {

@@ -16,7 +16,7 @@ import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
 } from "./count.js?v=voting-20";
 import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-20";
-import { agendaOrder, agendaNumbers, draftsToMove } from "./count.js?v=voting-20";
+import { agendaOrder, agendaNumbers, draftsToMove, renumbers } from "./count.js?v=voting-20";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
@@ -484,12 +484,17 @@ export async function purgeMeeting(id) {
 // records keep it, and a draft with a voted amendment stays with it. A moved
 // draft whose parent stays goes to the end of the new agenda by itself.
 // A group with an open vote never moves: its result belongs to the meeting it
-// is voted in. Returns how many motions moved.
+// is voted in. Nor one that would change the number of a voted motion left
+// behind (count.js renumbers): that meeting's records keep the numbers the
+// room voted under. Returns how many motions moved.
 export async function moveToMeeting(pollId, meetingId, opts = {}) {
   const all = [pollId];
   for (let i = 0; i < all.length; i++) knownPolls.filter((p) => p.amends === all[i]).forEach((p) => all.push(p.id));
   if (!opts.draftsOnly && all.some((id) => (knownPolls.find((p) => p.id === id) || {}).status === "open")) {
     throw Object.assign(new Error("a motion is open"), { code: "failed-precondition", why: "open" });
+  }
+  if (!opts.draftsOnly && renumbers(knownPolls, all).length) {
+    throw Object.assign(new Error("a voted motion would be renumbered"), { code: "failed-precondition", why: "renumber" });
   }
   const group = opts.draftsOnly ? draftsToMove(knownPolls, pollId) : all;
   if (!group.length) return 0;

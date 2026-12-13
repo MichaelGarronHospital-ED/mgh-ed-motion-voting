@@ -97,6 +97,33 @@ class TestCountingRules(Base):
             return ['m', 'c', 'd'].map((t) => c.draftsToMove(polls, t).sort());""")
         self.assertEqual(got, [[], ["cb", "cb1", "cc1"], ["d", "da"]])
 
+    def test_a_draft_before_a_voted_motion_stays_so_its_number_holds(self):
+        """Voting-21, round 3: a draft placed before a voted motion on a
+        meeting's agenda stays in that meeting. Taking it out would move the
+        voted motion up a number in that day's records and earlier results."""
+        got = self.unit("""
+            const P = (id, status, order, amends) => ({ id, status, order, meetingId: 'old', ...(amends ? { amends } : {}) });
+            const polls = [
+              P('aa1', 'draft', 0), P('bb2', 'closed', 1),
+              P('aa2a', 'draft', 0, 'bb2'), P('bb2b', 'closed', 1, 'bb2'), P('cc2c', 'draft', 2, 'bb2'),
+              P('dd3', 'draft', 2), P('dd3a', 'draft', 0, 'dd3')];
+            return {
+              first: c.draftsToMove(polls, 'aa1'),
+              under: c.draftsToMove(polls, 'bb2').sort(),
+              last: c.draftsToMove(polls, 'dd3'),
+              hit: c.renumbers(polls, ['aa1']).map((p) => p.id).sort(),
+              hitAmend: c.renumbers(polls, ['aa2a']).map((p) => p.id),
+              none: c.renumbers(polls, ['dd3', 'dd3a']),
+              group: c.groupIds(polls, 'bb2'),
+            };""")
+        self.assertEqual(got["first"], [])                  # motion 2 was voted after it
+        self.assertEqual(got["under"], ["cc2c"])            # 2a stays (2b was voted after it); 2c may go
+        self.assertEqual(got["last"], ["dd3", "dd3a"])      # nothing voted after it
+        self.assertEqual(got["hit"], ["bb2", "bb2b"])
+        self.assertEqual(got["hitAmend"], ["bb2b"])
+        self.assertEqual(got["none"], [])
+        self.assertEqual(got["group"], ["bb2", "aa2a", "bb2b", "cc2c"])
+
     def test_own_ballot_state(self):
         """What a phone says about its own ballot (voting-21): gone, changed
         elsewhere, also used by another phone, or as sent."""

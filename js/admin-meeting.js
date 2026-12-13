@@ -58,7 +58,16 @@ export function staleOpenMeeting() {
   return live().find((m) => leftOpenFrom(m)) || null;
 }
 R.staleOpenMeeting = staleOpenMeeting;
-const STALE_ASK = (m) => `${meetingLabel(m)} is still open from an earlier day. End it and start a meeting for today?`;
+// Ending it closes any open vote and saves its result (endFlow): say so first.
+const STALE_ASK = (m) => {
+  const vote = S.polls.find((x) => x.status === "open" && x.meetingId === m.id && !x.deleted)
+    || S.polls.find((x) => x.status === "open" && !x.deleted);
+  const nums = R.numbers ? R.numbers() : {};
+  const item = vote && nums[vote.id] ? `item ${nums[vote.id].number}` : "a motion";
+  return vote
+    ? `${meetingLabel(m)} is still open from an earlier day, and ${vote.meetingId === m.id ? "its" : "a"} vote on ${item} is open. Ending it closes that vote and saves its result. End it and start a meeting for today?`
+    : `${meetingLabel(m)} is still open from an earlier day. End it and start a meeting for today?`;
+};
 R.staleAsk = STALE_ASK;
 // Today's meeting: a planned one dated today, else a new one. Picked on this laptop.
 export async function todaysMeeting() {
