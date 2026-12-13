@@ -244,6 +244,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the Physicians tab's "Write-ins to review" card survives a reload. "Update the list by
   pasting" previews every change (`count.js parseRoster`) and removes nobody unless
   ticked. Every roster change writes a `roster`, `roster-bulk` or `writein` log entry.
+  A phone's saved name is checked against the list from the server (`checkMe` in
+  `vote.js`, voting-21): a write-in Admin has since added becomes the listed name; one
+  marked "Not a physician" is told so, with a "Find my name" button (never cleared: a real
+  non-physician would only type it again); a new one sees "ED leadership will review it".
 - **Results are saved once, at close, and never change** (`polls/{id}.result`). Close
   has two steps: `closeMotion` freezes the motion (the rules then refuse every ballot
   write), then `saveResult` counts the ballots read from the server and saves inside a
@@ -415,4 +419,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Closed results never move.** Closing freezes every category into the motion
   (`lockedGroups`), including write-ins who were given a category (they count toward
   quorum while it is open), and saves the result. Removing hides a physician (no vote on
-  open or future motions); it never deletes.
+  open or future motions); it never deletes. A phone whose saved name is no longer listed
+  is asked to pick again, and loses its lock if it was that name's (voting-21). The voter's
+  name list waits for `config/roster` from the server (`onRosterOverrides` `meta`): the
+  built-in list alone may hold a removed name and miss an added one.
