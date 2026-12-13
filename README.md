@@ -116,9 +116,11 @@ the record.
    when the connection is back; "needs a database update" means the matching rules have
    not been published yet (see below), and Open and Close stay off until they are.
    **Check-in:** when a meeting is open, phones ask "In the room or Remote?" (one tap,
-   optional, never needed to vote; turn it off in Settings or for one meeting). The
+   optional, never needed to vote; turn it off in Settings or for one meeting). While a
+   motion is open the question sits under the vote buttons. A phone can change its answer,
+   or check in after Skip, but only Admin can take a name off. The
    Meeting tab's **Attendance** card lists who checked in; **Add someone** for a person
-   without a phone, **Remove** for a mistake. After each vote a phone shows a short
+   without a phone, **Remove** for a mistake or when someone asks to come off. After each vote a phone shows a short
    **receipt** code; Results → **Who voted** shows the same code (hover over the vote), and
    a voter can tap **Check my recorded vote** while the motion is open. Once it closes,
    only Admin can read the ballots (names and choices; everyone sees the saved result), so
