@@ -288,8 +288,27 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Both documents are built from the motions alone (`board.js`), patched
   by field path inside every action that changes them (`boardPatch`), and written whole
   only by `healBoard` (on console load, "Save result now", and "Fix it"; never while
-  writes are pending; at most every 30 s). A console never rewrites the board on its
-  own: if it is out of date for 10 s it shows "Fix it". Never put a server time inside an
+  writes are pending; at most every 30 s). Since voting-22 `healBoard` builds from the
+  motions and meetings read from the server just then (never this laptop's list, which
+  may be a step behind another laptop's Open) and writes, in a transaction, only if the
+  board's `changedAt` did not move while it read; otherwise it writes nothing and returns
+  "moved" ("The board changed on another laptop. Check again in a moment."). A console
+  never rewrites the board on its own: if it is out of date for 10 s it shows "Fix it".
+  **A laptop a step behind never undoes another's change (voting-22, G13).** Open,
+  Re-open, Archive and Trash are transactions that read the server first (`db.js
+  boardTx`): the motion must still have the status this console saw (why `changed`), and
+  Open and Re-open refuse while the board names another motion still open on the server
+  (why `other-open`; a board naming a motion already closed is no reason). Offline they
+  fail at once instead of waiting to land later, and of two laptops pressing Open at
+  once only one wins. The rules back this: an open motion is never archived, nor moved to
+  the Trash once it has a vote, and a draft or closed motion opens only while the board,
+  as it was before the write, names no other motion still open (`noOtherOpen`). The
+  console says "No connection" whenever its motions come from the cache after loading.
+  Settings' Save is a transaction that refuses (why `settings-moved`) when the saved
+  rules changed since the form was filled (its `updatedAt`), and says "Still loading"
+  before they arrive. Wording edits, Unarchive, Restore, agenda moves, meetings, re-vote
+  and run-off stay batches. Phones and the projector skip a results entry with no
+  `text` (a part-entry a laptop a step behind can leave). Never put a server time inside an
   array (Firestore refuses it): `results` is a map keyed by motion id. Phones have no
   fallback: until the console first creates `config/live`, nothing is open for them.
 - **Sending a vote (voting-21, `vote.js` submit).** A tap shows at once: the tile gets
@@ -461,7 +480,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   voting-14 (closed ballots Admin only): a rule that takes a read away goes the other way,
   page first, because an older projector page treated the refusal as a sign-out.
   A release whose page needs a rules change raises the number in the rules'
-  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 21 since voting-21),
+  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 22 since voting-22),
   the rules first.
 - **All asset paths are relative**: never hardcode `/mgh-ed-motion-voting/`, so
   the app keeps working wherever it's served.

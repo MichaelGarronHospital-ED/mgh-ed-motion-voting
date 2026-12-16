@@ -156,18 +156,23 @@ class TestClosing(Base):
         self.assertIsNotNone(p["openedAt"])
         self.assertTrue(any(v["action"] == "open" for k, v in h.store(pg).items() if k.startswith("log/")))
 
-    def test_close_waits_for_the_opening_to_be_confirmed(self):
+    def test_an_open_pressed_offline_leaves_no_unconfirmed_opening_to_close(self):
+        """Until voting-22 an Open pressed offline waited to be sent, and Close
+        stayed off until the server confirmed it. Since voting-22 an Open is a
+        transaction: offline it fails at once and nothing waits, so there is
+        never an unconfirmed opening to close (test_second_laptop.py)."""
         pg = self.admin()
         h.seed_poll(pg, pid="pd", status="draft", text="A new motion")
         pg.wait_for_timeout(300)
         pg.evaluate("window.__store.offline(true)")
         h.tab(pg, "motions")
         pg.click('#motion-list button[data-act="open"][data-id="pd"]')
-        pg.wait_for_timeout(200)
-        # the open is still waiting for the server: Close is not offered yet
-        self.assertTrue(pg.is_disabled('#motion-list button[data-act="close"][data-id="pd"]'))
+        pg.wait_for_function("() => document.querySelector('#toast').textContent.includes('no connection')")
+        self.assertEqual(pg.evaluate("window.__store.pending()"), 0)
+        self.assertEqual(pg.locator('#motion-list button[data-act="close"][data-id="pd"]').count(), 0)
         pg.evaluate("window.__store.offline(false)")
-        pg.wait_for_function("() => !document.querySelector('#motion-list button[data-act=\"close\"][data-id=\"pd\"]').disabled")
+        pg.wait_for_timeout(300)
+        self.assertEqual(h.get(pg, "polls/pd")["status"], "draft")
 
 
 class TestCatchUp(Base):

@@ -139,7 +139,8 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    has the change history and your name for it.
 6. If the console says "The voters' screen is out of date", tap **Fix it**.
    If the console shows a yellow line at the top, read it: "No connection" fixes itself
-   when the connection is back; "needs a database update" means the live rules are older
+   when the connection is back (until then Open, Re-open, Archive, Trash and Save in
+   Settings say "no connection" at once and save nothing, so nothing lands later); "needs a database update" means the live rules are older
    than the page (not published yet, or rolled back; see below): some phones may not be
    able to vote, and Open and Close stay off until the right rules are published.
    **Check-in:** when a meeting is open, phones ask "In the room or Remote?" (one tap,
@@ -183,7 +184,9 @@ Trash on its own keeps its number reserved there until it is deleted permanently
 - **Settings** (top right of the console) → **Voting rules**: points per vote for each
   category, quorum percent, the default pass rule for new motions, how a tie is shown,
   and how long the change history is kept (7 years at least). A change applies only to
-  motions opened afterwards; closed motions keep their results.
+  motions opened afterwards; closed motions keep their results. If another laptop saved
+  the rules after your form was filled in, Save says so, shows their values and saves
+  nothing: make your change again.
 - **Physicians** tab → **Write-ins to review**: people who typed their own name. Add them
   with a category, or mark "Not a physician" (their votes stay at 0 points). That phone
   then says the name is not on the list, with a **Find my name** button. A phone whose

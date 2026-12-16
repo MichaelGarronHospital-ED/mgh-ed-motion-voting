@@ -213,7 +213,10 @@ function boot() {
     S.polls = p;
     setKnownPolls(p);
     S.offline = !!snap.metadata.fromCache;
-    if (!S.offline && gateIsOpen()) { setBanner("conn", null); }
+    // Offline after loading (voting-22): say so, as Open, Re-open, Archive,
+    // Trash, Fix it and Save in Settings now fail at once instead of waiting.
+    if (S.ready && S.offline) setBanner("conn", NO_CONN);
+    else if (!S.offline && gateIsOpen()) setBanner("conn", null);
     // Same filter the voter page uses (js/vote.js): an archived motion is
     // hidden from voters, so leadership must not treat one as the live motion.
     const open = S.polls.find((x) => x.status === "open" && !x.archived && !x.deleted) || null;
@@ -312,10 +315,14 @@ $("banners").addEventListener("click", async (e) => {
   if (b.dataset.fix === "history") { await flushHistory(); return; }
   const r = await fixBoard();
   if (r === "wait") toast("Just fixed. Try again in a moment if it is still out of date.");
+  if (r === "moved" && b.isConnected) b.disabled = false;     // nothing written: it can be pressed again
 });
 async function fixBoard() {
   try {
     const r = await healBoard({ pending: S.pending });
+    // Another laptop changed the board while this one read (voting-22):
+    // nothing written; the banner comes back if it is still out of date.
+    if (r === "moved") { toast("The board changed on another laptop. Check again in a moment."); return r; }
     if (r !== "wait" && r !== "pending") { S.historyFailed = false; setBanner("board", null); setBanner("history", null); }
     return r;
   } catch (e) { await actionFailed(e, "Not allowed: the database refused the voters' screen."); return "failed"; }
@@ -563,6 +570,9 @@ async function actionFailed(e, refusedText) {
   console.warn(e);
   // Pressed before the console's data arrived (db.js assertLoaded, voting-22).
   if (e && e.why === "loading") { toast(LOADING_MSG); return; }
+  // The server held something this laptop had not heard of yet (voting-22).
+  if (e && e.why === "other-open") { toast("Not opened: another laptop has a motion open. Close it first."); return; }
+  if (e && e.why === "changed") { toast("Not done: another laptop changed this motion a moment ago."); return; }
   if (isLimit(e)) { toast(LIMIT_MSG); return; }
   // The database gave up under the room's votes (voting-21): not the Wi-Fi.
   if (isBusy(e)) { toast("Not saved: the database is busy with the room's votes. Try again in a few seconds."); return; }

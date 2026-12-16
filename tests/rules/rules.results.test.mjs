@@ -135,6 +135,7 @@ describe("closing and saving (the real closeMotion and saveResult)", () => {
     await assertSucceeds(updateDoc(doc(leader(), "polls/d1"), { status: "open", openedAt: serverTimestamp() }));
   });
   it("the real openPoll passes and takes a rule snapshot", async () => {
+    await closeAndSave();          // m1 is open in the seed: closed first, as the console does
     const a = await app();
     as(leader());
     a.setKnownPolls([{ id: "d1", text: "Draft", status: "draft" }]);
@@ -170,6 +171,7 @@ describe("re-opening", () => {
     assert.equal((await readRaw("polls/m1")).priorResults.length, 1);
   });
   it("re-opening of an unsaved motion saves first (the real code)", async () => {
+    await closeAndSave();          // m1 is open in the seed: closed first, as the console does
     const a = await app();
     as(leader());
     assert.equal(await a.reopenMotion("old", "Wrong motion closed."), "reopened");
@@ -367,16 +369,17 @@ describe("re-vote (R2) and the voters' board", () => {
   it("open, close, save, re-open, close, save, archive, history: all with the board, no time inside an array", async () => {
     const { a, polls } = await withBoard();
     a.setKnownPolls(await polls());
+    // m1 is open in the seed: close it first, as the console does (since
+    // voting-22 an Open while another motion is open is refused)
+    await assertSucceeds(a.closeMotion("m1", { openedAt: OPENED, votes: [] }));
+    await a.saveResult("m1");
+    a.setKnownPolls(await polls());
     await assertSucceeds(a.openPoll("d1"));
     as(ed());
     await assertSucceeds(a.castVote({ pollId: "d1", name: "Zed", slug: "zed", group: "1", weight: 1, isWriteIn: false, choice: "favour", sessionId: "dev-z" }));
     as(leader());
     let ps = await polls(); a.setKnownPolls(ps);
     let d1 = ps.find((p) => p.id === "d1");
-    // m1 is open too in the seed: close it first, as the console does
-    await assertSucceeds(a.closeMotion("m1", { openedAt: OPENED, votes: [] }));
-    await a.saveResult("m1");
-    ps = await polls(); a.setKnownPolls(ps);
     await assertSucceeds(a.closeMotion("d1", { openedAt: d1.openedAt, votes: [] }));
     assert.equal(await a.saveResult("d1"), "saved");
     let live = await readRaw("config/live");
@@ -489,5 +492,208 @@ describe("settings and roster changes (the real page code, R3)", () => {
     assert.equal(r.writeins["someone-else"].status, "dismissed");
     const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data().action).sort();
     assert.deepEqual(logs, ["roster", "roster-bulk", "writein"]);
+  });
+});
+
+// ---- a laptop a step behind (voting-22, G13) ----------------------------------
+// A second console laptop that has not yet heard of another laptop's change, or
+// whose change waited offline, must never undo it: two motions open, an open
+// vote archived or moved to the Trash, the voters' board rewritten from an
+// older list, or the voting rules saved back over newer ones.
+describe("a laptop a step behind (G13)", () => {
+  const CLOSED_M1 = { text: "Motion one", order: 0, status: "closed", voteCount: 2, archived: false, deleted: false,
+    openedAt: OPENED, closeOfOpenedAt: OPENED, closedAt: past(60000) };
+  const serverPolls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+  // A console that has loaded: its list of motions, and the board as the server has it.
+  async function laptop(mod) {
+    const a = mod || await app();
+    as(leader());
+    a.setKnownPolls(await serverPolls());
+    a.forgetBoard();
+    await a.ensureBoard();
+    await a.healBoard({ force: true });     // the board as these motions say (not held by the 30 s limit)
+    return a;
+  }
+  const asDraft = (list, id) => list.map((p) => (p.id === id ? { ...p, status: "draft", openedAt: undefined } : p));
+  const logActions = async () => (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data().action);
+  // Each test starts with laptops that know nothing yet (a failed test leaves no memory behind).
+  beforeEach(async () => {
+    for (const m of [await app(), await import("../../js/db.js?laptop=b")]) { m.setKnownPolls([]); m.setKnownMeetings([]); m.forgetBoard(); }
+  });
+
+  it("rules: an open motion is never archived, nor moved to Trash once it has a vote", async () => {
+    await seed("polls/o0", { text: "Open, no vote yet", order: 3, status: "open", voteCount: 0, archived: false, deleted: false, openedAt: OPENED });
+    await seed("polls/oa", { text: "Open and archived (old data)", order: 4, status: "open", voteCount: 0, archived: true, deleted: false, openedAt: OPENED });
+    const L = leader();
+    await assertFails(updateDoc(doc(L, "polls/m1"), { archived: true }));       // open, 2 votes
+    await assertFails(updateDoc(doc(L, "polls/o0"), { archived: true }));       // open, no vote yet
+    await assertFails(updateDoc(doc(L, "polls/m1"), { deleted: true }));        // open, 2 votes
+    // still allowed: Trash of an open motion before its first vote, a draft, a closed motion,
+    // unarchiving old data, and restore
+    await assertSucceeds(updateDoc(doc(L, "polls/o0"), { deleted: true }));
+    await assertSucceeds(updateDoc(doc(L, "polls/o0"), { deleted: false }));
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { archived: true }));
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { archived: false, deleted: true }));
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { deleted: false }));
+    await assertSucceeds(updateDoc(doc(L, "polls/old"), { archived: true }));
+    await assertSucceeds(updateDoc(doc(L, "polls/old"), { archived: false, deleted: true }));
+    await assertSucceeds(updateDoc(doc(L, "polls/oa"), { archived: false }));
+    await assertSucceeds(updateDoc(doc(L, "polls/m1"), { order: 7, notes: "Still fine while open." }));
+  });
+
+  it("rules: opening while the board shows another motion still open is refused; a stale board is not", async () => {
+    const L = leader();
+    await seed("config/live", { v: 2, meeting: null, open: { id: "m1", text: "Motion one" }, results: {}, lastClosedId: null });
+    await assertFails(updateDoc(doc(L, "polls/d1"), { status: "open", archived: false, openedAt: serverTimestamp() }));
+    // the board names the motion itself (written by a heal): fine
+    await seed("config/live", { v: 2, meeting: null, open: { id: "d1", text: "Draft" }, results: {}, lastClosedId: null });
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { status: "open", archived: false, openedAt: serverTimestamp() }));
+    // the board names a motion that is no longer open (the board is a step behind): fine
+    await seed("polls/d1", { text: "Draft", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false });
+    await seed("config/live", { v: 2, meeting: null, open: { id: "m1", text: "Motion one" }, results: {}, lastClosedId: null });
+    await seed("polls/m1", CLOSED_M1);
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { status: "open", archived: false, openedAt: serverTimestamp() }));
+    // no board at all (before the console first built one): as before
+    await seed("polls/d1", { text: "Draft", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false });
+    await testEnv.withSecurityRulesDisabled(async (c) => deleteDoc(doc(c.firestore(), "config/live")));
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { status: "open", archived: false, openedAt: serverTimestamp() }));
+  });
+
+  it("rules: a re-open while the board shows another motion still open is refused", async () => {
+    await closeAndSave();
+    await seed("polls/o0", { text: "Opened on another laptop", order: 3, status: "open", voteCount: 1, archived: false, deleted: false, openedAt: OPENED });
+    await seed("config/live", { v: 2, meeting: null, open: { id: "o0", text: "Opened on another laptop" }, results: {}, lastClosedId: null });
+    const L = leader();
+    await assertFails(reopenWrites(L, { action: "reopen", pollId: "m1", reason: "Closed early by mistake." }));
+    await seed("polls/o0", { text: "Opened on another laptop", order: 3, status: "closed", voteCount: 1, archived: false, deleted: false,
+      openedAt: OPENED, closeOfOpenedAt: OPENED, closedAt: past(1000) });
+    await assertSucceeds(reopenWrites(L, { action: "reopen", pollId: "m1", reason: "Closed early by mistake." }));
+  });
+
+  it("Open from a laptop that missed another laptop's Open is refused and writes nothing", async () => {
+    const a = await laptop();                       // the board shows m1 open (it is)
+    a.setKnownPolls(asDraft(await serverPolls(), "m1"));   // this laptop still thinks m1 is a draft
+    await assert.rejects(a.openPoll("d1"), (e) => e.why === "other-open");
+    assert.equal((await readRaw("polls/d1")).status, "draft");
+    assert.equal((await readRaw("config/live")).open.id, "m1");
+    assert.ok(!(await logActions()).includes("open"));
+    a.setKnownPolls([]);
+  });
+
+  it("Open with a board a step behind (it names a motion already closed) still opens", async () => {
+    const a = await laptop();                       // the board shows m1 open
+    await seed("polls/m1", CLOSED_M1);              // closed meanwhile; the board has not caught up
+    a.setKnownPolls(await serverPolls());
+    await assertSucceeds(a.openPoll("d1"));
+    assert.equal((await readRaw("polls/d1")).status, "open");
+    assert.equal((await readRaw("config/live")).open.id, "d1");
+    a.setKnownPolls([]);
+  });
+
+  it("Open in a meeting nobody has started, with a board a step behind, opens and starts the meeting", async () => {
+    // the heaviest Open: the board, the motion, the motion the board names and the meeting
+    await seed("meetings/mt", { title: "Meeting", date: "2026-11-20", status: "planned", deleted: false });
+    await seed("polls/d2", { text: "In the meeting", order: 3, status: "draft", voteCount: 0, meetingId: "mt", archived: false, deleted: false });
+    const a = await laptop();                       // the board shows m1 open
+    await seed("polls/m1", CLOSED_M1);              // closed meanwhile; the board has not caught up
+    a.setKnownPolls(await serverPolls());
+    a.setKnownMeetings([{ id: "mt", ...(await readRaw("meetings/mt")) }]);
+    await assertSucceeds(a.openPoll("d2"));
+    assert.equal((await readRaw("polls/d2")).status, "open");
+    assert.equal((await readRaw("meetings/mt")).status, "open");
+    assert.equal((await readRaw("config/live")).open.id, "d2");
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+
+  it("two laptops pressing Open at the same moment: exactly one motion opens", async () => {
+    await seed("polls/m1", CLOSED_M1);
+    await seed("polls/d2", { text: "Second draft", order: 3, status: "draft", voteCount: 0, archived: false, deleted: false });
+    const a = await laptop();
+    const b = await laptop(await import("../../js/db.js?laptop=b"));
+    const r = await Promise.allSettled([a.openPoll("d1"), b.openPoll("d2")]);
+    assert.equal(r.filter((x) => x.status === "fulfilled").length, 1, JSON.stringify(r.map((x) => x.status)));
+    // The second either runs again and sees the first (why "other-open"), or
+    // its commit reaches the rules after the first landed (the emulator checks
+    // the rules first, so the rules' open check refuses it).
+    const lost = r.find((x) => x.status === "rejected");
+    assert.ok(lost.reason.why === "other-open" || /permission-denied/.test(String(lost.reason.code)), String(lost.reason));
+    const open = (await serverPolls()).filter((p) => p.status === "open").map((p) => p.id);
+    assert.equal(open.length, 1, open.join());
+    assert.equal((await readRaw("config/live")).open.id, open[0]);
+    a.setKnownPolls([]); b.setKnownPolls([]);
+  });
+
+  it("Re-open from a laptop that missed another laptop's Open is refused", async () => {
+    await closeAndSave();                           // m1 closed and saved
+    await seed("polls/o0", { text: "Opened on another laptop", order: 3, status: "open", voteCount: 1, archived: false, deleted: false, openedAt: OPENED });
+    const a = await laptop();                       // the board shows o0 open
+    a.setKnownPolls(asDraft(await serverPolls(), "o0"));
+    await assert.rejects(a.reopenMotion("m1", "Closed early by mistake."), (e) => e.why === "other-open");
+    assert.equal((await readRaw("polls/m1")).status, "closed");
+    assert.equal((await readRaw("config/live")).open.id, "o0");
+    a.setKnownPolls([]);
+  });
+
+  it("a late Archive or Trash of a draft that was opened meanwhile is refused and writes nothing", async () => {
+    await seed("polls/m1", CLOSED_M1);
+    await seed("polls/am", { text: "Its amendment", order: 0, status: "draft", voteCount: 0, amends: "d1", archived: false, deleted: false });
+    const a = await laptop();                       // d1 is a draft here
+    const stale = await serverPolls();
+    await seed("polls/d1", { text: "Draft", order: 2, status: "open", voteCount: 3, archived: false, deleted: false, openedAt: OPENED });
+    a.setKnownPolls(stale);
+    await assert.rejects(a.setArchived("d1", true), (e) => e.why === "changed");
+    await assert.rejects(a.setArchived("d1", true, ["am"]), (e) => e.why === "changed");    // with its amendment
+    await assert.rejects(a.trashPoll("d1"), (e) => e.why === "changed");
+    const d1 = await readRaw("polls/d1");
+    assert.equal(d1.archived, false);
+    assert.equal(d1.deleted, false);
+    assert.equal((await readRaw("polls/am")).archived, false);
+    assert.deepEqual((await logActions()).filter((x) => x === "archive" || x === "trash"), []);
+    // an up-to-date laptop archives and trashes a draft as before
+    await seed("polls/d1", { text: "Draft", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false });
+    a.setKnownPolls(await serverPolls());
+    await assertSucceeds(a.setArchived("d1", true));
+    a.setKnownPolls(await serverPolls());
+    await assertSucceeds(a.trashPoll("d1"));
+    a.setKnownPolls([]);
+  });
+
+  it("a heal (console load or Fix it) from a list a step behind never takes the open motion off phones", async () => {
+    await seed("polls/m1", CLOSED_M1);
+    const b = await laptop(await import("../../js/db.js?laptop=b"));
+    await b.openPoll("d1");                         // laptop B opens d1
+    const a = await app();
+    as(leader());
+    a.setKnownPolls(asDraft(await serverPolls(), "d1"));   // laptop A has not heard yet
+    a.forgetBoard();
+    await a.ensureBoard();                          // A loads the console
+    assert.equal((await readRaw("config/live")).open.id, "d1");
+    await a.healBoard({ force: true });             // and presses Fix it
+    assert.equal((await readRaw("config/live")).open.id, "d1");
+    a.setKnownPolls([]); b.setKnownPolls([]);
+  });
+
+  it("Save in Settings from a form filled before another laptop's save is refused", async () => {
+    const a = await app();
+    as(leader());
+    const T1 = Timestamp.fromMillis(Date.now() - 60000), T0 = Timestamp.fromMillis(Date.now() - 120000);
+    const stored = { v: 1, weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 60, threshold: "twoThirds",
+      tieRule: "fails", checkIn: false, retentionYears: 8, updatedAt: T1 };
+    await seed("config/settings", stored);
+    const form = { weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 50, threshold: "majority", tieRule: "tie", retentionYears: 7 };
+    await assert.rejects(a.saveSettings(form, T0), (e) => e.why === "settings-moved");
+    await assert.rejects(a.saveSettings(form, null), (e) => e.why === "settings-moved");   // filled from the defaults
+    assert.equal((await readRaw("config/settings")).quorumPercent, 60);
+    assert.deepEqual(await logActions(), []);
+    await assertSucceeds(a.saveSettings(form, T1));
+    const st = await readRaw("config/settings");
+    assert.equal(st.quorumPercent, 50);
+    assert.equal(st.checkIn, false, "a form without the check-in box keeps the stored value");
+    const log = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).find((e) => e.action === "settings");
+    assert.equal(log.before.quorumPercent, 60, "the log's 'before' is what the server held");
+    assert.equal(log.before.threshold, "twoThirds");
+    // the previous page's Settings screen (no base) saves as before
+    await assertSucceeds(a.saveSettings({ ...form, quorumPercent: 55 }));
+    assert.equal((await readRaw("config/settings")).quorumPercent, 55);
   });
 });

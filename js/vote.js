@@ -1024,11 +1024,15 @@ function pickBar(open, { busy, off, dirty, valid, mine, recordedNow }) {
 }
 
 // ---- results tab (from the board; earlier ones on a tap) -------------------
+// An entry with no wording is never shown (voting-22): a laptop a step behind
+// can leave a part-entry ({ number, pos }) for a motion another laptop moved
+// to the Trash or archived.
+const shownEntry = (e) => !!e && typeof e.text === "string";
 function resultsBody() {
-  const entries = board && board.results ? Object.entries(board.results).sort((a, b) => b[1].pos - a[1].pos) : [];
+  const entries = board && board.results ? Object.entries(board.results).filter(([, e]) => shownEntry(e)).sort((a, b) => b[1].pos - a[1].pos) : [];
   // The motion that closed last comes first (after an amendment, or a re-open,
   // agenda order would put another motion's verdict on top).
-  const latest = board && board.lastClosedId && board.results && board.results[board.lastClosedId] ? board.lastClosedId : null;
+  const latest = board && board.lastClosedId && board.results && shownEntry(board.results[board.lastClosedId]) ? board.lastClosedId : null;
   if (latest) entries.sort((a, b) => (b[0] === latest) - (a[0] === latest));
   const title = board && board.meeting ? "This meeting" : "Latest results";
   const cards = entries.map(([id, e]) => resultCard(id, e, { latest: id === latest, onBoard: true })).join("");

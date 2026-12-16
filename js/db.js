@@ -241,6 +241,10 @@ async function runTx(fn) {
 }
 export const DB_UPDATE_MSG = "This page needs a database update that has not been published yet. Some phones may not be able to vote; Open and Close do not work.";
 const notFound =(what) => Object.assign(new Error(what + " not found"), { code: "not-found" });
+// A change this console stopped itself, because the server holds something it
+// had not seen yet (voting-22): "other-open" (another laptop has a motion
+// open), "changed" (this motion changed meanwhile), "settings-moved".
+const refusedWhy = (why) => Object.assign(new Error(why), { code: "failed-precondition", why, notBoard: true });
 // Are the live rules older than this page? Asked on load and after a refusal.
 // The change log is readable by Admin from the step-1 rules on, and since
 // voting-21 the rules answer rulesVersion/N for N up to their own number
@@ -661,31 +665,66 @@ async function withBoard(fn) {
     return fn();
   }
 }
+// A change to the board inside a transaction that reads the board from the
+// server first (voting-22): fn(tx, board) gets the board as stored now. A
+// transaction fails at once offline (never saved up to land later), and of two
+// laptops pressing at the same moment only one wins; the other runs again
+// with what the first wrote. Missing board: built first (withBoard).
+async function boardTx(fn) {
+  return withBoard(() => runTx(async (tx) => {
+    const ls = await tx.get(liveRef());
+    if (!ls.exists()) throw notFound("board");
+    return fn(tx, ls.data());
+  }));
+}
+// The board names another motion that is still open on the server: refuse
+// (why "other-open"). A board a step behind (it names a motion already
+// closed) is no reason to refuse. Reads that motion only when the board names
+// one, so an Open never waits on the room's votes.
+async function refuseOtherOpen(tx, board, pollId) {
+  const o = board && board.open && typeof board.open.id === "string" ? board.open.id : null;
+  if (!o || o === pollId) return;
+  const os = await tx.get(pollRef(o));
+  if (os.exists() && os.data().status === "open") throw refusedWhy("other-open");
+}
 let lastHeal = 0;
-// Rebuild the board and history from the motions and write them, only if they
-// differ from what is stored, never while this laptop has writes pending, and
-// at most once every 30 seconds (unless forced: the board is missing).
-// Returns "wrote", "same", "pending" or "wait".
+// Rebuild the board and history and write them, only if they differ from what
+// is stored, never while this laptop has writes pending, and at most once
+// every 30 seconds (unless forced: the board is missing). Since voting-22 it
+// builds from the motions and meetings read from the server just now, never
+// from this laptop's list (which may be a step behind another laptop's Open),
+// and writes only if the board did not change while it read them; otherwise
+// it writes nothing and returns "moved". Offline the reads fail at once, so a
+// whole board is never saved up to land later.
+// Returns "wrote", "same", "moved", "pending" or "wait".
 export async function healBoard(opts = {}) {
   assertLoaded();
   if (opts.pending) return "pending";
   if (!opts.force && Date.now() - lastHeal < 30000) return "wait";
   lastHeal = Date.now();
-  const board = buildBoard(knownPolls, knownMeetings);
-  let wrote = false;
-  if (!live || !sameBoard(board, live)) {
-    await setDoc(liveRef(), { ...board, changedAt: serverTimestamp() });
-    live = board;
-    wrote = true;
-  }
-  if (await writeHistory(board)) wrote = true;
-  return wrote ? "wrote" : "same";
+  const s0 = await getDocFromServer(liveRef());
+  const [ps, ms] = await Promise.all([getDocsFromServer(query(pollsCol(), orderBy("order"))), getDocsFromServer(meetingsCol())]);
+  const polls = ps.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const meetings = ms.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const board = buildBoard(polls, meetings);
+  const r = await runTx(async (tx) => {
+    const s = await tx.get(liveRef());
+    if (s.exists() !== s0.exists() || (s.exists() && !sameTime(s.data().changedAt, s0.data().changedAt))) return "moved";
+    if (s.exists() && sameBoard(board, s.data())) return "same";
+    tx.set(liveRef(), { ...board, changedAt: serverTimestamp() });
+    return "wrote";
+  });
+  if (r === "moved") return r;
+  live = board;
+  const wroteHistory = await writeHistory(board, polls, meetings);
+  return r === "wrote" || wroteHistory ? "wrote" : "same";
 }
 // Write past results if they differ from what is stored. Called only once the
 // motions snapshot has no pending writes, so every copied time is real.
-export async function writeHistory(board) {
+// polls, meetings: the lists to build from (healBoard's, read from the server).
+export async function writeHistory(board, polls = knownPolls, meetings = knownMeetings) {
   assertLoaded();
-  const h = buildHistory(knownPolls, knownMeetings, board || buildBoard(knownPolls, knownMeetings));
+  const h = buildHistory(polls, meetings, board || buildBoard(polls, meetings));
   if (history && sameBoard(h, history)) return false;
   await setDoc(historyRef(), { ...h, changedAt: serverTimestamp() });
   history = h;
@@ -778,26 +817,35 @@ export async function applyRosterChanges(diff, remove) {
 }
 
 // ---- settings (the rules for counting) ---------------------------------------------
-// One batch: config/settings and a "settings" change-log entry. Applies to
-// motions opened from now on; closed motions keep their results; the open
-// motion keeps the rules it opened with.
-export async function saveSettings(next) {
-  const s = {
-    v: 1,
-    weights: { "1": Number(next.weights["1"]), "2": Number(next.weights["2"]), courtesy: Number(next.weights.courtesy) },
-    quorumPercent: Math.round(Number(next.quorumPercent)),
-    threshold: next.threshold, tieRule: next.tieRule,
-    checkIn: next.checkIn !== undefined ? !!next.checkIn : (settings && settings.checkIn !== undefined ? settings.checkIn : true),
-    retentionYears: Math.max(7, Math.round(Number(next.retentionYears) || 7)),
-    updatedAt: serverTimestamp(),
-  };
-  const b = writeBatch(db);
-  b.set(doc(db, "config", "settings"), s);
-  const before = settings ? { weights: settings.weights, quorumPercent: settings.quorumPercent, threshold: settings.threshold,
-    tieRule: settings.tieRule, retentionYears: settings.retentionYears } : null;
-  writeLog(b, { action: "settings", text: "Voting rules changed", before,
-    after: { weights: s.weights, quorumPercent: s.quorumPercent, threshold: s.threshold, tieRule: s.tieRule, retentionYears: s.retentionYears } });
-  await b.commit();
+// One transaction: config/settings and a "settings" change-log entry. Applies
+// to motions opened from now on; closed motions keep their results; the open
+// motion keeps the rules it opened with. base (voting-22): the updatedAt the
+// form was filled from (null: from the defaults). If the stored settings have
+// another, another laptop saved meanwhile: nothing is written (why
+// "settings-moved"), so an older form never puts back older rules or the
+// defaults. Without base (an older Settings screen) there is no check. The
+// log's "before" is what the server held. Fails at once offline.
+export async function saveSettings(next, base) {
+  const ref = doc(db, "config", "settings");
+  await runTx(async (tx) => {
+    const cs = await tx.get(ref);
+    const cur = cs.exists() ? cs.data() : null;
+    if (base !== undefined && !sameTime(cur ? cur.updatedAt : null, base)) throw refusedWhy("settings-moved");
+    const s = {
+      v: 1,
+      weights: { "1": Number(next.weights["1"]), "2": Number(next.weights["2"]), courtesy: Number(next.weights.courtesy) },
+      quorumPercent: Math.round(Number(next.quorumPercent)),
+      threshold: next.threshold, tieRule: next.tieRule,
+      checkIn: next.checkIn !== undefined ? !!next.checkIn : (cur && cur.checkIn !== undefined ? cur.checkIn : true),
+      retentionYears: Math.max(7, Math.round(Number(next.retentionYears) || 7)),
+      updatedAt: serverTimestamp(),
+    };
+    tx.set(ref, s);
+    const before = cur ? { weights: cur.weights, quorumPercent: cur.quorumPercent, threshold: cur.threshold,
+      tieRule: cur.tieRule, retentionYears: cur.retentionYears } : null;
+    writeLog(tx, { action: "settings", text: "Voting rules changed", before,
+      after: { weights: s.weights, quorumPercent: s.quorumPercent, threshold: s.threshold, tieRule: s.tieRule, retentionYears: s.retentionYears } });
+  });
 }
 // The rule a motion opened now would get (today's settings).
 export function currentRule(threshold) { return ruleFromSettings(settings, threshold); }
@@ -1058,15 +1106,41 @@ export async function addPoll(text, threshold, meetingId, amends, choice) {
 
 // A change to a motion's own fields, with the board patch it needs (for
 // example new wording of the open motion) and, if given, a log entry.
-async function updateWithBoard(pollId, patch, log) {
+// expect (voting-22; Archive and Trash): the status this console saw. A
+// transaction reads the motion and refuses (why "changed") if the server has
+// another, so an Archive or Trash from a laptop a step behind, or one that
+// waited offline, never lands on a motion another laptop opened meanwhile.
+// Without it (wording, Unarchive, Restore) a batch as before, so an edit
+// never waits on the room's votes.
+async function updateWithBoard(pollId, patch, log, expect) {
+  const write = (w) => {
+    w.update(pollRef(pollId), patch);
+    if (log) writeLog(w, log);
+    patchBoard(w, live, buildBoard(simulate({ [pollId]: patch }), knownMeetings));
+  };
+  if (expect !== undefined) {
+    return boardTx(async (tx) => {
+      await refuseIfChanged(tx, { [pollId]: expect });
+      write(tx);
+    });
+  }
   return withBoard(async () => {
     const b = writeBatch(db);
-    b.update(pollRef(pollId), patch);
-    if (log) writeLog(b, log);
-    patchBoard(b, live, buildBoard(simulate({ [pollId]: patch }), knownMeetings));
+    write(b);
     await b.commit();
   });
 }
+// Inside a transaction: each motion must still have the status this console
+// saw ({ id: status }), else why "changed". Reads only these motions.
+async function refuseIfChanged(tx, seen) {
+  const ids = Object.keys(seen);
+  const snaps = await Promise.all(ids.map((k) => tx.get(pollRef(k))));
+  snaps.forEach((s, i) => {
+    if (!s.exists() || s.data().status !== seen[ids[i]]) throw refusedWhy("changed");
+  });
+}
+// The status this console has for a motion (its row), for that check.
+const seenStatus = (id) => (knownPolls.find((x) => x.id === id) || {}).status || null;
 export async function updatePoll(pollId, patch) {
   await updateWithBoard(pollId, patch, null);
 }
@@ -1076,21 +1150,34 @@ const textOf = (id) => (knownPolls.find((x) => x.id === id) || {}).text;
 // active list and from voters' view. Reversible via unarchive. `alsoIds`: its
 // amendments, in the same write, so none is left on the agenda without its
 // motion (fix round 11). Each gets its own log entry.
+// Archiving checks first that each motion still has the status this console
+// saw (voting-22, updateWithBoard); Unarchive is a batch as before.
 export async function setArchived(pollId, archived, alsoIds = []) {
   if (!alsoIds.length) {
-    await updateWithBoard(pollId, { archived }, { action: archived ? "archive" : "unarchive", pollId, text: textOf(pollId) });
+    await updateWithBoard(pollId, { archived }, { action: archived ? "archive" : "unarchive", pollId, text: textOf(pollId) },
+      archived ? seenStatus(pollId) : undefined);
     return;
   }
   const ids = [pollId, ...alsoIds.filter((k) => k !== pollId)];
-  await withBoard(async () => {
-    const b = writeBatch(db);
+  const write = (w) => {
     const changes = {};
     ids.forEach((k) => {
-      b.update(pollRef(k), { archived });
-      writeLog(b, { action: archived ? "archive" : "unarchive", pollId: k, text: textOf(k) });
+      w.update(pollRef(k), { archived });
+      writeLog(w, { action: archived ? "archive" : "unarchive", pollId: k, text: textOf(k) });
       changes[k] = { archived };
     });
-    patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));
+    patchBoard(w, live, buildBoard(simulate(changes), knownMeetings));
+  };
+  if (archived) {
+    await boardTx(async (tx) => {
+      await refuseIfChanged(tx, Object.fromEntries(ids.map((k) => [k, seenStatus(k)])));
+      write(tx);
+    });
+    return;
+  }
+  await withBoard(async () => {
+    const b = writeBatch(db);
+    write(b);
     await b.commit();
   });
 }
@@ -1125,7 +1212,9 @@ export async function trashPoll(pollId) {
   const p = knownPolls.find((x) => x.id === pollId) || {};
   const log = { action: "trash", pollId, text: textOf(pollId) };
   if (p.status === "open") return asDraftAgain(pollId, { deleted: true }, log, true);
-  await updateWithBoard(pollId, { deleted: true }, log);
+  // Checked against the status this console saw (voting-22): a draft another
+  // laptop opened meanwhile is never moved to the Trash from here.
+  await updateWithBoard(pollId, { deleted: true }, log, p.status || null);
 }
 // Back in its old place. Its saved number was reserved while it was in the
 // Trash, so it comes back under it, and no other number changes (voting-21).
@@ -1219,30 +1308,33 @@ export async function openPoll(pollId) {
   if (startIt && knownMeetings.some((x) => x.status === "open" && !x.deleted && x.id !== m.id)) {
     throw Object.assign(new Error("another meeting is open"), { code: "failed-precondition", why: "meeting-open" });
   }
-  if (!startIt) {
-    await withBoard(async () => {
-      const b = writeBatch(db);
-      b.update(pollRef(pollId), patch);
-      writeLog(b, { action: "open", pollId, text: p.text });
-      patchBoard(b, live, buildBoard(simulate({ [pollId]: { ...patch, openedAt: null } }), knownMeetings));
-      await b.commit();
-    });
-    return;
-  }
-  // A transaction that reads the meeting: it is started (with its time and log
-  // entry) only if it is still planned, so two laptops never start it twice.
-  await withBoard(() => runTx(async (tx) => {
-    const ms = await tx.get(meetingRef(m.id));
-    const stillPlanned = ms.exists() && ms.data().status === "planned";
+  // One transaction (voting-22) that reads the board, the motion and, only if
+  // the board names another open motion, that motion, from the server. The
+  // motion must still have the status this console saw (why "changed"), and
+  // no other motion may still be open (why "other-open": a laptop that had not
+  // heard of another laptop's Open). It fails at once offline, so an Open is
+  // never saved up to land later, and of two laptops pressing Open at once
+  // only one wins. With a meeting nobody has started, it reads the meeting
+  // too: it is started (with its time and log entry) only if it is still
+  // planned, so two laptops never start it twice.
+  const seen = p.status || "draft";
+  await boardTx(async (tx, board) => {
+    const ps = await tx.get(pollRef(pollId));
+    if (!ps.exists() || ps.data().status !== seen || ps.data().deleted === true) throw refusedWhy("changed");
+    await refuseOtherOpen(tx, board, pollId);
+    const ms = startIt ? await tx.get(meetingRef(m.id)) : null;
+    const stillPlanned = !!ms && ms.exists() && ms.data().status === "planned";
     tx.update(pollRef(pollId), patch);
     writeLog(tx, { action: "open", pollId, text: p.text });
     if (stillPlanned) {
       tx.update(meetingRef(m.id), { status: "open", startedAt: serverTimestamp() });
       writeLog(tx, { action: "meeting", meetingId: m.id, text: `Meeting started: ${m.title || ""}` });
     }
-    const meetings = simulateMeetings({ [m.id]: ms.exists() ? { ...ms.data(), ...(stillPlanned ? { status: "open", startedAt: Date.now() } : {}) } : {} });
+    const meetings = startIt
+      ? simulateMeetings({ [m.id]: ms.exists() ? { ...ms.data(), ...(stillPlanned ? { status: "open", startedAt: Date.now() } : {}) } : {} })
+      : knownMeetings;
     patchBoard(tx, live, buildBoard(simulate({ [pollId]: { ...patch, openedAt: null } }), meetings));
-  }));
+  });
 }
 
 // Close, step 1: freeze the motion. From this moment the rules refuse every
@@ -1430,6 +1522,8 @@ export async function reopenMotion(pollId, reason) {
     if (p.status !== "closed") return "skipped";
     if (p.supersededBy) throw Object.assign(new Error("replaced"), { code: "failed-precondition", why: "replaced" });
     if (!p.result) throw Object.assign(new Error("not saved"), { code: "failed-precondition", why: "unsaved" });
+    // Another laptop opened a motion this one has not heard of (voting-22).
+    await refuseOtherOpen(tx, ls.data(), pollId);
     const logId = writeLog(tx, { action: "reopen", pollId, text: p.text, reason,
       before: { ...resultSummary(p.result), lockedGroups: p.lockedGroups || {} }, after: null });
     const priorResults = [...(p.priorResults || []), p.result];
