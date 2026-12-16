@@ -20,7 +20,9 @@ rules_version = '2';
 //     board shows no other motion still open, and an open motion is never
 //     archived, nor moved to the Trash once it has a vote, so a change from a
 //     laptop a step behind (or one that waited offline) cannot land on a vote
-//     in progress.
+//     in progress. A motion is never left open in the Trash: Trash before the
+//     first vote makes it a draft in the same write, and a motion in the Trash
+//     is never opened or re-opened (close it first, or restore it).
 //   • The change log (log/) is readable and writable by leadership only, and
 //     an entry can never be edited.
 //   • The voters' board (config/live), past results (config/history) and the
@@ -236,14 +238,20 @@ service cloud.firestore {
              && ch.hasAny(['kind', 'options', 'optionIds', 'seats', 'threshold', 'rule', 'text']))
         // a motion people are voting on is never archived (voters would lose
         // it mid-vote), nor moved to the Trash once it has a vote (voting-22).
-        // Trash before the first vote stays (the console offers it), and an
-        // open motion an older page left archived can still be unarchived.
+        // Trash before the first vote stays (the console offers it, as a
+        // draft: openInTrash, below), and an open motion an older page left
+        // archived can still be unarchived.
         && !(b.get('status', '') == 'open' && a.get('archived', false) == true && b.get('archived', false) != true)
         && !(b.get('status', '') == 'open' && b.get('voteCount', 0) > 0
              && a.get('deleted', false) == true && b.get('deleted', false) != true)
         // opening: no other motion still open on the voters' board (above)
         && (b.get('status', '') == 'open' || a.get('status', '') != 'open' || noOtherOpen(poll));
     }
+
+    // Open and in the Trash at once (voting-22): voters could still vote on a
+    // motion nobody can see. A write never makes a motion so; one an older
+    // page left that way can still be closed, restored or edited.
+    function openInTrash(d) { return d.get('status', '') == 'open' && d.get('deleted', false) == true; }
 
     match /polls/{poll} {
       allow read: if signedIn();
@@ -252,7 +260,8 @@ service cloud.firestore {
         && choiceShapeOk(request.resource.data);
       allow delete: if isLeader() && resource.data.get('deleted', false) == true;   // Trash only
       // leadership edits within the limits above; a voter may only +1 the voteCount counter
-      allow update: if (isLeader() && (hasResult(resource.data) ? lockedPollUpdate(poll) : unlockedPollUpdate(poll)))
+      allow update: if (isLeader() && (!openInTrash(request.resource.data) || openInTrash(resource.data))
+                        && (hasResult(resource.data) ? lockedPollUpdate(poll) : unlockedPollUpdate(poll)))
                     || (signedIn() && voterBumpsVoteCount(poll));
 
       match /votes/{vote} {
@@ -448,4 +457,10 @@ service cloud.firestore {
 //    that never signs in sends nothing (the database takes nothing from a
 //    signed-out device), so the reports undercount; Google's request counts
 //    (RUNBOOK) see every try.
+//
+//  • An open motion cannot go to the Trash once it has a vote: close it first
+//    (before its first vote, Trash makes it a draft). The ballot rules check
+//    only that a motion is open, so a motion an older page left open in the
+//    Trash takes ballots until it is closed; the console lists it as "Still
+//    open" with Close (voting-22).
 // ---------------------------------------------------------------------------

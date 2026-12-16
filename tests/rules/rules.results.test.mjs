@@ -528,9 +528,10 @@ describe("a laptop a step behind (G13)", () => {
     await assertFails(updateDoc(doc(L, "polls/m1"), { archived: true }));       // open, 2 votes
     await assertFails(updateDoc(doc(L, "polls/o0"), { archived: true }));       // open, no vote yet
     await assertFails(updateDoc(doc(L, "polls/m1"), { deleted: true }));        // open, 2 votes
-    // still allowed: Trash of an open motion before its first vote, a draft, a closed motion,
-    // unarchiving old data, and restore
-    await assertSucceeds(updateDoc(doc(L, "polls/o0"), { deleted: true }));
+    await assertFails(updateDoc(doc(L, "polls/o0"), { deleted: true }));        // left open in the Trash (G20)
+    // still allowed: Trash of an open motion before its first vote (as a draft), a draft,
+    // a closed motion, unarchiving old data, and restore
+    await assertSucceeds(updateDoc(doc(L, "polls/o0"), { deleted: true, status: "draft" }));
     await assertSucceeds(updateDoc(doc(L, "polls/o0"), { deleted: false }));
     await assertSucceeds(updateDoc(doc(L, "polls/d1"), { archived: true }));
     await assertSucceeds(updateDoc(doc(L, "polls/d1"), { archived: false, deleted: true }));
@@ -539,6 +540,41 @@ describe("a laptop a step behind (G13)", () => {
     await assertSucceeds(updateDoc(doc(L, "polls/old"), { archived: false, deleted: true }));
     await assertSucceeds(updateDoc(doc(L, "polls/oa"), { archived: false }));
     await assertSucceeds(updateDoc(doc(L, "polls/m1"), { order: 7, notes: "Still fine while open." }));
+  });
+
+  it("rules: a motion is never made open in the Trash; one an older page left so still closes, saves and restores (G20)", async () => {
+    const L = leader();
+    await seed("polls/m1", CLOSED_M1);
+    // a draft in the Trash is not opened, nor a saved motion in the Trash re-opened
+    await seed("polls/d1", { text: "Draft", order: 2, status: "draft", voteCount: 0, archived: false, deleted: true });
+    await assertFails(updateDoc(doc(L, "polls/d1"), { status: "open", archived: false, openedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { deleted: false }));
+    await assertSucceeds(updateDoc(doc(L, "polls/d1"), { status: "open", archived: false, openedAt: serverTimestamp() }));
+    await seed("polls/d1", { text: "Draft", order: 2, status: "draft", voteCount: 0, archived: false, deleted: false });
+    await seed("polls/m1", { ...CLOSED_M1, result: resultObj({ savedAt: past(50000), closedAt: CLOSED_M1.closedAt }), deleted: true });
+    await assertFails(reopenWrites(L, { action: "reopen", pollId: "m1", reason: "Closed early by mistake." }));
+    // the real page code: a re-open of a motion another laptop moved to the Trash meanwhile
+    const a = await laptop();
+    a.setKnownPolls((await serverPolls()).map((p) => (p.id === "m1" ? { ...p, deleted: false } : p)));
+    await assert.rejects(a.reopenMotion("m1", "Closed early by mistake."), (e) => e.why === "changed");
+    assert.equal((await readRaw("polls/m1")).status, "closed");
+    // one an older page left open in the Trash, with votes: it closes and saves
+    // with the real closeMotion and saveResult, then restores; the result holds
+    await seed("polls/lt", { text: "Left open in the Trash", order: 5, status: "open", voteCount: 1, archived: false, deleted: true,
+      openedAt: OPENED, rule: { v: 1, weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 50, threshold: "majority", tieRule: "tie" } });
+    await seed(`polls/lt/votes/${FULL.slug}`, ballotFor(FULL.slug, "favour"));
+    await assertSucceeds(updateDoc(doc(L, "polls/lt"), { notes: "Still editable." }));
+    await laptop(a);
+    assert.equal(await saveAfterClose("lt", OPENED), "saved");
+    const lt = await readRaw("polls/lt");
+    assert.deepEqual([lt.status, lt.deleted, lt.result.outcome], ["closed", true, "noq"]);
+    assert.equal((await readRaw("config/live")).lastClosedId, null, "the projector waits: it is in the Trash");
+    await laptop(a);
+    await assertSucceeds(a.restorePoll("lt"));
+    const back = await readRaw("polls/lt");
+    assert.deepEqual([back.deleted, back.result], [false, lt.result]);
+    assert.equal((await readRaw("config/live")).lastClosedId, "lt");
+    a.setKnownPolls([]);
   });
 
   it("rules: opening while the board shows another motion still open is refused; a stale board is not", async () => {
