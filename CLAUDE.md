@@ -376,7 +376,26 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   from `order` and `amends` (`count.js agendaOrder`, kept as above) and are saved as
   `number` when a motion opens. The board shows the open meeting, else the one that ended
   last (never a trashed or archived one). One meeting open at a time; End meeting closes
-  the open motion with its result first. "Delete meeting permanently" works only from the
+  the open motion with its result first. **The one open meeting is checked against the
+  server** (voting-22, G97): Start, Resume and an Open that starts its meeting are
+  transactions that read the board (`db.js refuseOtherMeeting`); if it names another
+  meeting still open on the server they refuse before writing (why `meeting-open`,
+  "Another meeting is still open. End it first."), so two laptops never leave two
+  meetings open. A board a step behind (naming a meeting already ended) is no reason to
+  refuse. Start fails at once offline, as Close does. The Meeting tab names every open
+  meeting when two or more are open (older pages, leftovers). **Resume meeting**
+  (`resumeMeeting`): a meeting that ended today and is not in the Trash can be opened
+  again after a question (an End pressed by mistake or too early), ending any other open
+  meeting first as Start does; it keeps its first `startedAt`, clears `endedAt`, logs
+  "Meeting resumed", and phones get check-in back. An earlier day's meeting is never
+  offered. **A vote left open past its meeting** (opened before today and more than 8
+  hours ago, `admin-state.js voteLeftOpenAt`) keeps taking votes from anyone with the ED
+  password: a line at the top of every tab says since when, Who voted adds "Last change"
+  (the ballot's `lastAt`, the server's time) so a late vote can be removed before Close,
+  and Start, Open and Add motion name that vote with the day it opened before ending its
+  meeting. Nothing counts only the votes before a time (that would change how votes are
+  counted). Motion rows and those questions show the day with a time that was not today
+  (`count.js dayTime`; `clockTime` stays as it is for the modules that import it). "Delete meeting permanently" works only from the
   Trash: motions first, the meeting last, so running it again finishes a half-done delete.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
   Stored and compared dates are Toronto dates (`count.js localDate`, `ED_TIME_ZONE`),
