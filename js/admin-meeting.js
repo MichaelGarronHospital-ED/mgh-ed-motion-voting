@@ -5,10 +5,11 @@
 import {
   onScreen, setScreen, onAttendance, addAttendance, removeAttendance, rosterPerson, createMeeting, updateMeeting, startMeeting, endMeeting, setMeetingDeleted, purgeMeeting, currentMeetings,
   resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp, sharedDevices, sharedDeviceWords, gateIsOpen,
+  resumeMeeting, dayTime,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
 import { slugify } from "./roster.js?v=voting-21";
-import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-21";
+import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, voteLeftOpenAt, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-21";
 import { exportMeeting, printMeeting } from "./records.js?v=voting-21";
 
 const STATUS = { planned: "Planned", open: "Open", closed: "Ended" };
@@ -58,17 +59,46 @@ export function staleOpenMeeting() {
   return live().find((m) => leftOpenFrom(m)) || null;
 }
 R.staleOpenMeeting = staleOpenMeeting;
-// Ending it closes any open vote and saves its result (endFlow): say so first.
-const STALE_ASK = (m) => {
+// The open vote that ending meeting m would close (endFlow closes every open
+// vote): its own first, else any. Named, with the day it opened when that was
+// not today (voting-22), so a vote left open overnight is seen before its
+// result is saved from every vote it has, late ones included.
+function voteToClose(m) {
   const vote = S.polls.find((x) => x.status === "open" && x.meetingId === m.id && !x.deleted)
     || S.polls.find((x) => x.status === "open" && !x.deleted);
+  if (!vote) return null;
   const nums = R.numbers ? R.numbers() : {};
-  const item = vote && nums[vote.id] ? `item ${nums[vote.id].number}` : "a motion";
+  const item = nums[vote.id] ? `item ${nums[vote.id].number}` : "a motion";
+  const opened = tsMillis(vote.openedAt);
+  const since = opened !== null && localDate(opened) !== todayLocal() ? ` (opened ${dayTime(opened)})` : "";
+  return `${vote.meetingId === m.id ? "its" : "a"} vote on ${item} is open${since}`;
+}
+// Ending it closes any open vote and saves its result (endFlow): say so first.
+const STALE_ASK = (m) => {
+  const vote = voteToClose(m);
   return vote
-    ? `${meetingLabel(m)} is still open from an earlier day, and ${vote.meetingId === m.id ? "its" : "a"} vote on ${item} is open. Ending it closes that vote and saves its result. End it and start a meeting for today?`
+    ? `${meetingLabel(m)} is still open from an earlier day, and ${vote}. Ending it closes that vote and saves its result from every vote it has now. End it and start a meeting for today?`
     : `${meetingLabel(m)} is still open from an earlier day. End it and start a meeting for today?`;
 };
 R.staleAsk = STALE_ASK;
+// Start and Resume while another meeting is open: end that one first.
+const END_OTHER_ASK = (other) => {
+  const vote = voteToClose(other);
+  const head = `${meetingLabel(other)} is still open${leftOpenFrom(other) ? " from an earlier day" : ""}`;
+  return vote
+    ? `${head}, and ${vote}. Ending the meeting closes that vote and saves its result from every vote it has now. End it first?`
+    : `${head}. End it first?`;
+};
+// A vote left open past its meeting (voting-22): one line at the top of every
+// tab until it is closed. Votes may have come in after the meeting; Who voted
+// shows when each ballot last changed.
+function flagLeftOpenVote() {
+  if (!R.setBanner) return;
+  const p = S.polls.find((x) => voteLeftOpenAt(x));
+  if (!p) { R.setBanner("left-open", null); return; }
+  const name = R.nameOf ? R.nameOf(p) : "the motion";
+  R.setBanner("left-open", escapeHtml(`${name.charAt(0).toUpperCase()}${name.slice(1)} has been open since ${dayTime(p.openedAt)}. Votes may have come in after the meeting. Check Who voted before you close it.`));
+}
 // Today's meeting: a planned one dated today, else a new one. Picked on this laptop.
 export async function todaysMeeting() {
   const t = live().find((m) => m.status === "planned" && m.date === todayLocal());
@@ -105,7 +135,7 @@ export function wireMeeting() {
   }, 0));
   // A console left open overnight: redraw when the day changes (yesterday's
   // pick goes), or when an open meeting becomes left open from an earlier day.
-  const dayKey = () => `${todayLocal()} ${(staleOpenMeeting() || {}).id || ""}`;
+  const dayKey = () => `${todayLocal()} ${(staleOpenMeeting() || {}).id || ""} ${(S.polls.find((x) => voteLeftOpenAt(x)) || {}).id || ""}`;
   let day = dayKey();
   setInterval(() => {
     if (dayKey() === day) return;
@@ -128,6 +158,7 @@ function syncMeetingButtons() {
 let lastHtml = null;           // what #meeting-card was last drawn from
 let meetingStale = false;      // a redraw was skipped while something in it had focus
 export function renderMeeting(force = false) {
+  flagLeftOpenVote();
   const el = $("meeting-card");
   const m = selectedMeeting();
   const ms = live().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -165,6 +196,10 @@ export function renderMeeting(force = false) {
       <div class="row"><button type="submit" class="ed-btn ed-btn-filled btn-sm" ${S.ready ? "" : "disabled"}>Add meeting</button>
         ${ms.length ? `<button type="button" id="meeting-new-cancel" class="ed-btn ed-btn-plain btn-sm">Cancel</button>` : ""}</div>
     </form>` : "";
+  // Two meetings open (an older console, or two laptops before voting-22):
+  // phones show only one, so say which are open.
+  const opens = ms.filter((x) => x.status === "open");
+  const twoOpen = opens.length > 1 ? `<p class="notice">${icon("alert", 20)}<span>${opens.length === 2 ? "Two" : opens.length} meetings are open: ${escapeHtml(opens.slice(0, -1).map(meetingLabel).join(", "))} and ${escapeHtml(meetingLabel(opens[opens.length - 1]))}. End the one you are not using.</span></p>` : "";
   const newBtn = newOpen || !ms.length ? "" : `<button type="button" id="meeting-new" class="ed-btn ed-btn-tinted btn-sm">${icon("plus", 18)}New meeting</button>`;
   let details = "";
   if (m) {
@@ -185,6 +220,7 @@ export function renderMeeting(force = false) {
         ${m.status === "open" ? `<button type="button" id="meeting-end" class="ed-btn ed-btn-filled" ${can}>End meeting</button>`
           : m.status === "planned" ? `<button type="button" id="meeting-start" class="ed-btn ed-btn-filled" ${can}>Start meeting</button>` : ""}
         <button type="button" id="meeting-edit" class="ed-btn ed-btn-plain btn-sm" aria-expanded="${editOpen}" aria-controls="meeting-form">${icon("pencil", 18)}Edit details</button>
+        ${resumable(m) ? `<button type="button" id="meeting-resume" class="ed-btn ed-btn-plain btn-sm" ${can}>Resume meeting</button>` : ""}
       </div>
       <form id="meeting-form" class="card-inset stack-sm ${editOpen ? "" : "hide"}">
         <label class="ed-label" for="meeting-title">Title<input class="ed-field" id="meeting-title" type="text" maxlength="200" value="${escapeHtml(m.title || "")}" /></label>
@@ -196,7 +232,7 @@ export function renderMeeting(force = false) {
           ${m.status !== "open" ? `<button type="button" id="meeting-trash-btn" class="ed-btn btn-quiet btn-sm" ${can}>${icon("trash", 18)}Move meeting to Trash</button>` : ""}</div>
       </form>`;
   }
-  const html = `<div class="spread"><h2>Meeting</h2>${newBtn}</div>${picker}${newForm}${details}<datalist id="roster-names">${names}</datalist>`;
+  const html = `<div class="spread"><h2>Meeting</h2>${newBtn}</div>${twoOpen}${picker}${newForm}${details}<datalist id="roster-names">${names}</datalist>`;
   // The same as on screen (a vote that changed nothing here): leave it, so a
   // press on End meeting is never lost to a redraw (voting-22).
   if (html === lastHtml) { syncMeetingButtons(); renderAttendance(); return; }
@@ -241,6 +277,7 @@ export function renderMeeting(force = false) {
   });
   // Start and End are off while either runs, so a second tap does nothing.
   const sb = $("meeting-start"); if (sb) sb.addEventListener("click", () => busyWhile(() => startFlow(m.id)));
+  const rb = $("meeting-resume"); if (rb) rb.addEventListener("click", () => busyWhile(() => resumeFlow(m.id)));
   // End keeps the ended meeting on screen (not next month's, with Start where End was).
   const eb = $("meeting-end"); if (eb) eb.addEventListener("click", () => { pinMeeting(m.id); busyWhile(() => endFlow(m.id)); });
   const tb = $("meeting-trash-btn");
@@ -361,17 +398,40 @@ async function busyWhile(fn) {
   flowBusy = true; renderMeeting();
   try { await fn(); } finally { flowBusy = false; renderMeeting(); }
 }
-// Only one meeting is open at a time. A meeting dated another day asks first.
+// Only one meeting is open at a time: another open meeting is ended first,
+// after asking. The server is checked again inside Start and Resume (another
+// laptop may have started one a moment ago): why "meeting-open".
+async function endOtherFirst(id) {
+  const other = currentMeetings().find((x) => x.status === "open" && !x.deleted && x.id !== id);
+  if (!other) return true;
+  if (!confirm(END_OTHER_ASK(other))) return false;
+  return endFlow(other.id);
+}
+function startRefused(e) {
+  if (e && e.why === "meeting-open") toast("Another meeting is still open. End it first.");
+  else R.actionFailed(e, "Not allowed: the database refused the change.");
+}
+// A meeting dated another day asks first.
 async function startFlow(id) {
   const m = live().find((x) => x.id === id);
   if (m && dayOf(m) !== "today" && !confirmMeetingDate(m, "Start it today")) return;
-  const other = currentMeetings().find((x) => x.status === "open" && !x.deleted && x.id !== id);
-  if (other) {
-    if (!confirm(`${meetingLabel(other)} is still open. End it first? Any open vote in it is closed and its result saved.`)) return;
-    if (!(await endFlow(other.id))) return;
-  }
+  if (!(await endOtherFirst(id))) return;
   try { await startMeeting(id); pinMeeting(id); toast("Meeting started."); }
-  catch (e) { R.actionFailed(e, "Not allowed: the database refused the change."); }
+  catch (e) { startRefused(e); }
+}
+// An ended meeting can be resumed the same day (voting-22), after an End
+// pressed by mistake or too early: phones get check-in back and the projector
+// shows it open. An earlier day's meeting is never put back on phones.
+function resumable(m) {
+  return !!m && m.status === "closed" && !m.deleted && localDate(m.endedAt) === todayLocal();
+}
+async function resumeFlow(id) {
+  const m = live().find((x) => x.id === id);
+  if (!resumable(m)) return;
+  if (!confirm(`Resume ${meetingLabel(m)}? Phones and the projector will show it as open again. It keeps its first start time.`)) return;
+  if (!(await endOtherFirst(id))) return;
+  try { await resumeMeeting(id); pinMeeting(id); toast("Meeting resumed."); }
+  catch (e) { startRefused(e); }
 }
 // End: any open motion is closed (both steps), saves are waited for, then the
 // meeting ends; past results are written after it, in their own write.

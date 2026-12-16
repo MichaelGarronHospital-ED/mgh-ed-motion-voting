@@ -3,11 +3,11 @@
 import {
   onVotesFor, clearVote, weightForVote, groupForVote, resultOf, outcomeWords, outcomeKind, clockTime,
   classify, rulesNeedUpdate, DB_UPDATE_MSG, sortMotions, getVotesFor, getLogFor, currentMeetings,
-  passedAmendments,
+  passedAmendments, dayTime,
 } from "./db.js?v=voting-21";
 import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-21";
 import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-21";
-import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping } from "./admin-state.js?v=voting-21";
+import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping, voteLeftOpenAt } from "./admin-state.js?v=voting-21";
 import { tsMillis } from "./count.js?v=voting-21";
 
 let hideLive = false;
@@ -478,6 +478,10 @@ function paintVoters(poll, votes) {
   const sorted = [...votes].sort((a, b) => a.name.localeCompare(b.name));
   // Submissions only when someone is flagged; the weight is what the category says.
   const anyFlag = sorted.some((v) => v.flagged || sharedDevice.has(v.slug));
+  // A vote left open past its meeting (voting-22): when each ballot last
+  // changed (the server's time), so a late vote can be found and removed
+  // before Close.
+  const late = !!voteLeftOpenAt(poll);
   const rows = sorted.map((v, i) => {
     const g = v.isWriteIn ? "Write-in" : groupLabel(groupForVote(v, poll));
     const same = sharedDevice.has(v.slug) ? sharedDeviceWords(shared.get(v.slug)) : "";
@@ -489,12 +493,13 @@ function paintVoters(poll, votes) {
       <td class="cat">${g}</td>
       <td class="choice" title="Receipt code: ${escapeHtml(receipt)}"><button type="button" class="vote-btn" id="vr-${escapeHtml(v.id)}" data-receipt="${escapeHtml(v.id)}" aria-expanded="${open}" aria-controls="rc-${i}">${escapeHtml(voteWords(v, poll))}<span class="sr">, receipt code</span></button><span class="receipt-inline${open ? "" : " hide"}" id="rc-${i}">Receipt <code>${escapeHtml(receipt)}</code></span></td>
       ${anyFlag ? `<td class="num subs">${(v.flagged || same) ? escapeHtml(v.submissionCount || 1) : ""}</td>` : ""}
+      ${late ? `<td class="when">${escapeHtml(dayTime(v.lastAt))}</td>` : ""}
       ${frozen ? "" : `<td class="act">${removing.has(`${poll.id}/${v.id}`) ? '<span class="ed-muted removing" role="status">Removing…</span> ' : ""}${iconBtn("x", `Remove ${v.name}'s vote`, `id="rm-${escapeHtml(v.id)}" data-del="${escapeHtml(v.id)}"${removing.has(`${poll.id}/${v.id}`) ? " disabled" : ""}`, "btn-quiet", "Remove this vote")}</td>`}
     </tr>`;
   }).join("");
-  const cols = 3 + (anyFlag ? 1 : 0) + (frozen ? 0 : 1);
+  const cols = 3 + (anyFlag ? 1 : 0) + (late ? 1 : 0) + (frozen ? 0 : 1);
   redrawKeeping($("voters-table"), () => { $("voters-table").innerHTML =
-    `<thead><tr><th>Name</th><th>Category${frozen ? `${icon("lock", 14)}<span class="sr">, frozen</span>` : ""}</th><th>Vote</th>${anyFlag ? `<th class="num">Submissions</th>` : ""}${frozen ? "" : `<th><span class="sr">Remove</span></th>`}</tr></thead><tbody>${rows || `<tr><td colspan="${cols}" class="ed-muted">No votes yet.</td></tr>`}</tbody>`; });
+    `<thead><tr><th>Name</th><th>Category${frozen ? `${icon("lock", 14)}<span class="sr">, frozen</span>` : ""}</th><th>Vote</th>${anyFlag ? `<th class="num">Submissions</th>` : ""}${late ? "<th>Last change</th>" : ""}${frozen ? "" : `<th><span class="sr">Remove</span></th>`}</tr></thead><tbody>${rows || `<tr><td colspan="${cols}" class="ed-muted">No votes yet.</td></tr>`}</tbody>`; });
   $("voters-table").querySelectorAll("button[data-receipt]").forEach((b) => b.addEventListener("click", () => {
     const key = `${poll.id}/${b.dataset.receipt}`;
     const open = !receiptOpen.has(key);

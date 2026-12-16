@@ -69,6 +69,15 @@ export function leftOpenFrom(m) {
   const d = localDate(started);
   return d < todayLocal() && Date.now() - started > LEFT_OPEN_MS ? d : null;
 }
+// The same for a vote (voting-22): an open motion opened before today and
+// more than 8 hours ago was left open past its meeting, so votes may have
+// come in after it. Its opening time, or null.
+export function voteLeftOpenAt(p) {
+  if (!p || p.status !== "open" || p.deleted) return null;
+  const opened = tsMillis(p.openedAt);
+  if (opened === null) return null;
+  return localDate(opened) < todayLocal() && Date.now() - opened > LEFT_OPEN_MS ? opened : null;
+}
 // The meeting this laptop picked, kept for the rest of the day only: a tab
 // left open since last month stops pointing at last month's meeting.
 export function pinMeeting(id) {
