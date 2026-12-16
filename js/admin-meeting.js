@@ -9,7 +9,7 @@ import {
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
 import { slugify } from "./roster.js?v=voting-21";
-import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, voteLeftOpenAt, pinMeeting, pinnedMeetingId, infoButton, iconBtn } from "./admin-state.js?v=voting-21";
+import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, voteLeftOpenAt, pinMeeting, pinnedMeetingId, infoButton, iconBtn, setDraft, draftOf, clearDraft } from "./admin-state.js?v=voting-21";
 import { exportMeeting, printMeeting } from "./records.js?v=voting-21";
 
 const STATUS = { planned: "Planned", open: "Open", closed: "Ended" };
@@ -133,6 +133,12 @@ export function wireMeeting() {
   $("meeting-card").addEventListener("focusout", () => setTimeout(() => {
     if (meetingStale && !$("meeting-card").contains(document.activeElement)) R.meeting();
   }, 0));
+  // What is typed into Edit details is kept as it is typed (voting-22), so no
+  // redraw drops it before Save details; the same for Add someone.
+  ["input", "change"].forEach((t) => {
+    $("meeting-card").addEventListener(t, recordMeetingDraft);
+    $("attendance-card").addEventListener(t, recordAttendanceDraft);
+  });
   // A console left open overnight: redraw when the day changes (yesterday's
   // pick goes), or when an open meeting becomes left open from an earlier day.
   const dayKey = () => `${todayLocal()} ${(staleOpenMeeting() || {}).id || ""} ${(S.polls.find((x) => voteLeftOpenAt(x)) || {}).id || ""}`;
@@ -142,6 +148,28 @@ export function wireMeeting() {
     day = dayKey();
     if (!$("console").classList.contains("hide")) renderAll();
   }, 60000);
+}
+
+// ---- typed but not saved (voting-22) ----
+// The details form's fields, and what is stored for each.
+const FIELDS = { "meeting-title": "title", "meeting-date": "date", "meeting-chair": "chair", "meeting-notes": "notes", "meeting-checkin": "checkIn" };
+const storedDetails = (m) => ({ title: m.title || "", date: m.date || "", chair: m.chair || "", notes: m.notes || "", checkIn: m.checkIn !== false });
+const fieldValue = (el) => (el.type === "checkbox" ? el.checked : el.value);
+function recordMeetingDraft(e) {
+  const f = e.target.closest && e.target.closest("#meeting-form");
+  const field = f && FIELDS[e.target.id];
+  const m = field && currentMeetings().find((x) => x.id === f.dataset.meeting);
+  if (!m) return;
+  setDraft("meeting:" + m.id, field, fieldValue(e.target), storedDetails(m)[field]);
+  const line = $("meeting-unsaved");
+  if (line) line.classList.toggle("hide", !draftOf("meeting:" + m.id, storedDetails(m)));
+}
+function recordAttendanceDraft(e) {
+  const f = e.target.closest && e.target.closest("#att-form");
+  if (!f || !f.dataset.meeting) return;
+  const field = e.target.name === "att-mode" ? "mode" : e.target.id;
+  if (!["att-name", "att-note", "mode"].includes(field)) return;
+  setDraft("att:" + f.dataset.meeting, field, e.target.value, field === "mode" ? "room" : "");
 }
 
 // Every change here waits for the console's data (voting-22): before the
@@ -157,6 +185,7 @@ function syncMeetingButtons() {
 
 let lastHtml = null;           // what #meeting-card was last drawn from
 let meetingStale = false;      // a redraw was skipped while something in it had focus
+let drawnState = null, drawnTrash = null;   // what #meeting-state and the Trash button show now
 export function renderMeeting(force = false) {
   flagLeftOpenVote();
   const el = $("meeting-card");
@@ -173,7 +202,16 @@ export function renderMeeting(force = false) {
   // Keep typing in the details form, and the meeting picker open, when another
   // device changes something (the picker since voting-22). `force`: the
   // picker's own choice.
-  if (!force && el.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) { meetingStale = true; syncMeetingButtons(); return; }
+  if (!force && el.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) {
+    meetingStale = true;
+    // Typing in Edit details: the rest of the card stays current (voting-22),
+    // so its Start, End or Trash never acts on a meeting another laptop changed.
+    const form = document.activeElement.closest("#meeting-form");
+    const fm = form && live().find((x) => x.id === form.dataset.meeting);
+    if (fm) refreshState(fm);
+    syncMeetingButtons();
+    return;
+  }
   meetingStale = false;
   if (loading) {
     lastHtml = null;
@@ -203,33 +241,25 @@ export function renderMeeting(force = false) {
   const newBtn = newOpen || !ms.length ? "" : `<button type="button" id="meeting-new" class="ed-btn ed-btn-tinted btn-sm">${icon("plus", 18)}New meeting</button>`;
   let details = "";
   if (m) {
-    // The day too, when it was not today ("Open since Fri, Nov 13, 2026 at 7:02 PM").
-    const at = (t) => { const d = localDate(t); return (d && d !== todayLocal() ? `${niceDate(d)} at ` : "") + clockTime(t); };
-    const when = m.status === "open" ? `Open since ${escapeHtml(at(m.startedAt))}` : m.status === "closed" ? (m.endedAt ? `Ended at ${escapeHtml(at(m.endedAt))}` : "") : "";
-    // Left open from an earlier day (End meeting was forgotten).
-    const from = leftOpenFrom(m);
-    const stale = from ? `<p class="notice">${icon("alert", 20)}<span>Still open from ${escapeHtml(niceDate(from))}. End it before today's meeting.</span></p>` : "";
-    // Collapsed once the meeting has a title (every saved meeting has one).
-    const editOpen = editFor === m.id || !m.title;
+    // Collapsed once the meeting has a title (every saved meeting has one), and
+    // open while it holds typing not saved yet (voting-22): filled from it.
+    const stored = storedDetails(m);
+    const draft = draftOf("meeting:" + m.id, stored);
+    const v = { ...stored, ...(draft || {}) };
+    const editOpen = editFor === m.id || !m.title || !!draft;
     const can = canChange() ? "" : "disabled";
-    details = `<div class="meeting-status">
-        <span class="ed-pill ${m.status === "open" ? "ed-pill-good" : m.status === "closed" ? "ed-pill-quiet" : "ed-pill-info"}">${m.status === "open" ? '<span class="dot"></span>' : ""}${STATUS[m.status] || m.status}</span>${when ? `<span class="ed-hint">${when}</span>` : ""}
-        ${m.status !== "closed" ? infoButton("Start the meeting when it begins: voters then see its title, and this meeting's results. End it at the end: any open motion is closed and its result saved first.", "starting and ending") : ""}
-      </div>${stale}
-      <div class="row">
-        ${m.status === "open" ? `<button type="button" id="meeting-end" class="ed-btn ed-btn-filled" ${can}>End meeting</button>`
-          : m.status === "planned" ? `<button type="button" id="meeting-start" class="ed-btn ed-btn-filled" ${can}>Start meeting</button>` : ""}
-        <button type="button" id="meeting-edit" class="ed-btn ed-btn-plain btn-sm" aria-expanded="${editOpen}" aria-controls="meeting-form">${icon("pencil", 18)}Edit details</button>
-        ${resumable(m) ? `<button type="button" id="meeting-resume" class="ed-btn ed-btn-plain btn-sm" ${can}>Resume meeting</button>` : ""}
-      </div>
-      <form id="meeting-form" class="card-inset stack-sm ${editOpen ? "" : "hide"}">
-        <label class="ed-label" for="meeting-title">Title<input class="ed-field" id="meeting-title" type="text" maxlength="200" value="${escapeHtml(m.title || "")}" /></label>
-        <label class="ed-label" for="meeting-date">Date<input class="ed-field narrow-date" id="meeting-date" type="date" value="${escapeHtml(m.date || "")}" /></label>
-        <label class="ed-label" for="meeting-chair">Chair<input class="ed-field" id="meeting-chair" type="text" maxlength="200" list="roster-names" value="${escapeHtml(m.chair || "")}" /></label>
-        <label class="ed-label" for="meeting-notes">Notes<textarea class="ed-field" id="meeting-notes" rows="2" maxlength="2000">${escapeHtml(m.notes || "")}</textarea></label>
-        <label class="check"><input type="checkbox" id="meeting-checkin" ${m.checkIn !== false ? "checked" : ""} /> Ask phones to check in (in the room or remote)</label>
+    drawnState = stateHtml(m, editOpen);
+    drawnTrash = trashHtml(m);
+    details = `<div id="meeting-state">${drawnState}</div>
+      <form id="meeting-form" data-meeting="${escapeHtml(m.id)}" class="card-inset stack-sm ${editOpen ? "" : "hide"}">
+        <label class="ed-label" for="meeting-title">Title<input class="ed-field" id="meeting-title" type="text" maxlength="200" value="${escapeHtml(v.title)}" /></label>
+        <label class="ed-label" for="meeting-date">Date<input class="ed-field narrow-date" id="meeting-date" type="date" value="${escapeHtml(v.date)}" /></label>
+        <label class="ed-label" for="meeting-chair">Chair<input class="ed-field" id="meeting-chair" type="text" maxlength="200" list="roster-names" value="${escapeHtml(v.chair)}" /></label>
+        <label class="ed-label" for="meeting-notes">Notes<textarea class="ed-field" id="meeting-notes" rows="2" maxlength="2000">${escapeHtml(v.notes)}</textarea></label>
+        <label class="check"><input type="checkbox" id="meeting-checkin" ${v.checkIn ? "checked" : ""} /> Ask phones to check in (in the room or remote)</label>
+        <p class="ed-hint ${draft ? "" : "hide"}" id="meeting-unsaved">Not saved yet. Press Save details.</p>
         <div class="row"><button type="submit" class="ed-btn ed-btn-tinted btn-sm" ${can}>Save details</button>
-          ${m.status !== "open" ? `<button type="button" id="meeting-trash-btn" class="ed-btn btn-quiet btn-sm" ${can}>${icon("trash", 18)}Move meeting to Trash</button>` : ""}</div>
+          <span id="meeting-trash-slot">${drawnTrash}</span></div>
       </form>`;
   }
   const html = `<div class="spread"><h2>Meeting</h2>${newBtn}</div>${twoOpen}${picker}${newForm}${details}<datalist id="roster-names">${names}</datalist>`;
@@ -238,14 +268,7 @@ export function renderMeeting(force = false) {
   if (html === lastHtml) { syncMeetingButtons(); renderAttendance(); return; }
   lastHtml = html;
   el.innerHTML = html;
-  const ed = $("meeting-edit");
-  if (ed) ed.addEventListener("click", () => {
-    const open = ed.getAttribute("aria-expanded") === "true";
-    editFor = open ? null : m.id;
-    ed.setAttribute("aria-expanded", String(!open));
-    $("meeting-form").classList.toggle("hide", open);
-    if (!open) $("meeting-title").focus();
-  });
+  if (m) { wireState(m); wireTrash(m); }
   const pick = $("meeting-pick");
   if (pick) pick.addEventListener("change", () => { pinMeeting(pick.value); renderAll(true); if ($("meeting-pick")) $("meeting-pick").focus(); });
   const nb = $("meeting-new"); if (nb) nb.addEventListener("click", () => { newOpen = true; renderMeeting(); $("meeting-new-title").focus(); });
@@ -272,16 +295,81 @@ export function renderMeeting(force = false) {
     const patch = { title: $("meeting-title").value.trim() || "ED department meeting", date: $("meeting-date").value || m.date,
       chair: $("meeting-chair").value.trim().slice(0, 200), notes: $("meeting-notes").value.slice(0, 2000),
       checkIn: $("meeting-checkin").checked };
-    try { await updateMeeting(m.id, patch); editFor = null; toast("Meeting details saved."); renderMeeting(); }
+    try {
+      await updateMeeting(m.id, patch);
+      clearDraft("meeting:" + m.id);
+      const line = $("meeting-unsaved"); if (line) line.classList.add("hide");   // focus may still be in a field (Enter)
+      editFor = null; toast("Meeting details saved."); renderMeeting();
+    }
     catch (err) { R.actionFailed(err, "Not allowed: the database refused the change."); }
   });
+  renderAttendance();
+}
+
+// The status line and the Start, End, Edit details and Resume buttons, drawn
+// with the card and again in place while focus is in Edit details (voting-22).
+function stateHtml(m, editOpen) {
+  const at = (t) => { const d = localDate(t); return (d && d !== todayLocal() ? `${niceDate(d)} at ` : "") + clockTime(t); };
+  // The day too, when it was not today ("Open since Fri, Nov 13, 2026 at 7:02 PM").
+  const when = m.status === "open" ? `Open since ${escapeHtml(at(m.startedAt))}` : m.status === "closed" ? (m.endedAt ? `Ended at ${escapeHtml(at(m.endedAt))}` : "") : "";
+  // Left open from an earlier day (End meeting was forgotten).
+  const from = leftOpenFrom(m);
+  const stale = from ? `<p class="notice">${icon("alert", 20)}<span>Still open from ${escapeHtml(niceDate(from))}. End it before today's meeting.</span></p>` : "";
+  const can = canChange() ? "" : "disabled";
+  return `<div class="meeting-status">
+        <span class="ed-pill ${m.status === "open" ? "ed-pill-good" : m.status === "closed" ? "ed-pill-quiet" : "ed-pill-info"}">${m.status === "open" ? '<span class="dot"></span>' : ""}${STATUS[m.status] || m.status}</span>${when ? `<span class="ed-hint">${when}</span>` : ""}
+        ${m.status !== "closed" ? infoButton("Start the meeting when it begins: voters then see its title, and this meeting's results. End it at the end: any open motion is closed and its result saved first.", "starting and ending") : ""}
+      </div>${stale}
+      <div class="row">
+        ${m.status === "open" ? `<button type="button" id="meeting-end" class="ed-btn ed-btn-filled" ${can}>End meeting</button>`
+          : m.status === "planned" ? `<button type="button" id="meeting-start" class="ed-btn ed-btn-filled" ${can}>Start meeting</button>` : ""}
+        <button type="button" id="meeting-edit" class="ed-btn ed-btn-plain btn-sm" aria-expanded="${editOpen}" aria-controls="meeting-form">${icon("pencil", 18)}Edit details</button>
+        ${resumable(m) ? `<button type="button" id="meeting-resume" class="ed-btn ed-btn-plain btn-sm" ${can}>Resume meeting</button>` : ""}
+      </div>`;
+}
+const trashHtml = (m) => (m.status !== "open"
+  ? `<button type="button" id="meeting-trash-btn" class="ed-btn btn-quiet btn-sm" ${canChange() ? "" : "disabled"}>${icon("trash", 18)}Move meeting to Trash</button>` : "");
+// Draw the status and buttons again where they are, leaving the form's fields
+// (and the caret in them) alone. Only what changed is redrawn.
+function refreshState(m) {
+  const st = $("meeting-state"), slot = $("meeting-trash-slot");
+  if (!st || !slot) return;     // a card drawn by the page before this one
+  const sh = stateHtml(m, true), th = trashHtml(m);
+  if (sh !== drawnState) { st.innerHTML = sh; drawnState = sh; lastHtml = null; wireState(m); }
+  if (th !== drawnTrash) { slot.innerHTML = th; drawnTrash = th; lastHtml = null; wireTrash(m); }
+}
+// The meeting as it is now (another laptop may have changed it since the
+// card was drawn): Start, End and Trash check it when pressed and, if it
+// changed, say so and draw the card again instead of acting.
+const meetingNow = (id) => currentMeetings().find((x) => x.id === id) || null;
+function changedElsewhere(id, want) {
+  const now = meetingNow(id);
+  if (now && !now.deleted && want.includes(now.status)) return false;
+  toast(!now || now.deleted ? "This meeting was moved to the Trash on another laptop."
+    : now.status === "open" ? "This meeting was started on another laptop."
+    : now.status === "closed" ? "This meeting was ended on another laptop." : "This meeting changed on another laptop.");
+  renderMeeting(true);
+  return true;
+}
+function wireState(m) {
+  const ed = $("meeting-edit");
+  if (ed) ed.addEventListener("click", () => {
+    const open = ed.getAttribute("aria-expanded") === "true";
+    editFor = open ? null : m.id;
+    ed.setAttribute("aria-expanded", String(!open));
+    $("meeting-form").classList.toggle("hide", open);
+    if (!open) $("meeting-title").focus();
+  });
   // Start and End are off while either runs, so a second tap does nothing.
-  const sb = $("meeting-start"); if (sb) sb.addEventListener("click", () => busyWhile(() => startFlow(m.id)));
+  const sb = $("meeting-start"); if (sb) sb.addEventListener("click", () => { if (!changedElsewhere(m.id, ["planned"])) busyWhile(() => startFlow(m.id)); });
   const rb = $("meeting-resume"); if (rb) rb.addEventListener("click", () => busyWhile(() => resumeFlow(m.id)));
   // End keeps the ended meeting on screen (not next month's, with Start where End was).
-  const eb = $("meeting-end"); if (eb) eb.addEventListener("click", () => { pinMeeting(m.id); busyWhile(() => endFlow(m.id)); });
+  const eb = $("meeting-end"); if (eb) eb.addEventListener("click", () => { if (changedElsewhere(m.id, ["open"])) return; pinMeeting(m.id); busyWhile(() => endFlow(m.id)); });
+}
+function wireTrash(m) {
   const tb = $("meeting-trash-btn");
   if (tb) tb.addEventListener("click", async () => {
+    if (changedElsewhere(m.id, ["planned", "closed"])) return;
     // Its motions go with it (voting-22): they leave the lists, and Restore
     // brings them all back. The motions themselves are not written.
     const mine = motionsOf(m.id);
@@ -292,13 +380,13 @@ export function renderMeeting(force = false) {
     // One an older page left open in the Trash with no vote becomes a draft
     // first (as before Open); one with votes must be closed (why "open").
     if (!(await R.draftTrashedOpen())) return;
-    try { await setMeetingDeleted(m.id, true); pinMeeting(null); toast("Meeting moved to Trash."); renderAll(); }
+    try { await setMeetingDeleted(m.id, true); clearDraft("meeting:" + m.id); pinMeeting(null); toast("Meeting moved to Trash."); renderAll(); }
     catch (err) {
       if (err && err.why === "open") toast("Close the open motion first.");
+      else if (err && err.why === "meeting-open") { toast("This meeting is open. End the meeting first."); renderMeeting(true); }
       else R.actionFailed(err, "Not allowed: the database refused the change.");
     }
   });
-  renderAttendance();
 }
 
 // ---- attendance: who checked in (a claim, never a lock), plus who leadership added
@@ -341,19 +429,22 @@ function renderAttendance() {
   // already loaded (Who voted reads the closed motions' ballots).
   const shared = sharedDevices(R.meetingDeviceEntries ? R.meetingDeviceEntries(m.id) : []);
   const same = (x) => (x.sessionId && shared.has(x.slug) ? `, same phone as ${escapeHtml(sharedDeviceWords(shared.get(x.slug)))}` : "");
+  // Add someone keeps what was typed through a redraw (voting-22).
+  const typed = draftOf("att:" + m.id) || {};
+  const typedRemote = typed.mode === "remote";
   el.innerHTML = `${head}
     <p>${a.loaded && !list.length ? "No check-ins yet." : a.loaded ? `Checked in: <strong>${list.length}</strong>${list.length ? ` (${[room ? `in the room ${room}` : "", remote ? `remote ${remote}` : ""].filter(Boolean).join(", ")})` : ""}` : "Loading attendance..."}</p>
     ${list.length ? `<ul class="removed-list">${list.map((x) => `<li><span>${escapeHtml(x.name)} <span class="ed-muted">${x.mode === "remote" ? "remote" : "in the room"}${x.by === "leadership" ? ", added in the Admin console" : ""}${same(x)}${x.note ? `: ${escapeHtml(x.note)}` : ""}</span></span>
       ${iconBtn("x", `Remove ${x.name} from attendance`, `data-att-remove="${escapeHtml(x.slug)}" data-name="${escapeHtml(x.name)}"`, "btn-quiet")}</li>`).join("")}</ul>` : ""}
-    ${addOpen ? `<form id="att-form" class="card-inset stack-sm">
-      <label class="ed-label" for="att-name">Name<input class="ed-field" id="att-name" type="text" list="roster-names" autocomplete="off" /></label>
-      <div class="row" role="radiogroup" aria-label="Where"><label class="check"><input type="radio" name="att-mode" value="room" checked /> In the room</label>
-        <label class="check"><input type="radio" name="att-mode" value="remote" /> Remote</label></div>
-      <label class="ed-label" for="att-note">Note (optional)<input class="ed-field" id="att-note" type="text" maxlength="300" placeholder="Present, did not use a phone" /></label>
+    ${addOpen ? `<form id="att-form" data-meeting="${escapeHtml(m.id)}" class="card-inset stack-sm">
+      <label class="ed-label" for="att-name">Name<input class="ed-field" id="att-name" type="text" list="roster-names" autocomplete="off" value="${escapeHtml(typed["att-name"] || "")}" /></label>
+      <div class="row" role="radiogroup" aria-label="Where"><label class="check"><input type="radio" name="att-mode" value="room" ${typedRemote ? "" : "checked"} /> In the room</label>
+        <label class="check"><input type="radio" name="att-mode" value="remote" ${typedRemote ? "checked" : ""} /> Remote</label></div>
+      <label class="ed-label" for="att-note">Note (optional)<input class="ed-field" id="att-note" type="text" maxlength="300" placeholder="Present, did not use a phone" value="${escapeHtml(typed["att-note"] || "")}" /></label>
       <div class="row"><button type="submit" class="ed-btn ed-btn-filled btn-sm">Add</button><button type="button" id="att-cancel" class="ed-btn ed-btn-plain btn-sm">Cancel</button></div>
     </form>` : `<div><button type="button" id="att-add" class="ed-btn ed-btn-tinted btn-sm">${icon("plus", 18)}Add someone</button></div>`}`;
   const add = $("att-add"); if (add) add.addEventListener("click", () => { addOpen = true; renderAttendance(); $("att-name").focus(); });
-  const cancel = $("att-cancel"); if (cancel) cancel.addEventListener("click", () => { addOpen = false; renderAttendance(); });
+  const cancel = $("att-cancel"); if (cancel) cancel.addEventListener("click", () => { addOpen = false; clearDraft("att:" + m.id); renderAttendance(); });
   const f = $("att-form");
   if (f) f.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -364,7 +455,7 @@ function renderAttendance() {
     if (m.status === "planned" && !confirm(`${meetingLabel(m)} has not started. Add ${p ? p.name : name} to its attendance anyway?`)) return;
     try {
       await addAttendance(m.id, { name: p ? p.name : name, slug }, f.querySelector("input[name=att-mode]:checked").value, $("att-note").value.trim());
-      addOpen = false; toast("Added to attendance."); renderAttendance();
+      addOpen = false; clearDraft("att:" + m.id); toast("Added to attendance."); renderAttendance();
     } catch (err) { R.actionFailed(err, "Not allowed: the database refused the change."); }
   });
   el.querySelectorAll("[data-att-remove]").forEach((b) => b.addEventListener("click", async () => {
@@ -437,7 +528,12 @@ async function startFlow(id) {
   const m = live().find((x) => x.id === id);
   if (m && dayOf(m) !== "today" && !confirmMeetingDate(m, "Start it today")) return;
   if (!(await endOtherFirst(id))) return;
-  try { await startMeeting(id); pinMeeting(id); toast("Meeting started."); }
+  try {
+    const did = await startMeeting(id);
+    pinMeeting(id);
+    const now = meetingNow(id);
+    toast(did !== false ? "Meeting started." : now && now.status === "closed" ? "This meeting was ended on another laptop." : "This meeting was already started on another laptop.");
+  }
   catch (e) { startRefused(e); }
 }
 // An ended meeting can be resumed the same day (voting-22), after an End
@@ -468,9 +564,9 @@ async function endFlow(id) {
   }
   while (S.busy > 0) await new Promise((r) => setTimeout(r, 200));
   try {
-    await endMeeting(id);
+    const did = await endMeeting(id);
     R.historyChanged();
-    toast("Meeting ended.");
+    toast(did === false ? "This meeting had already ended on another laptop." : "Meeting ended.");
     return true;
   } catch (e) { await R.actionFailed(e, "Not allowed: the database refused the change."); return false; }
 }

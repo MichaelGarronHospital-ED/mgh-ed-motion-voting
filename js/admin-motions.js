@@ -9,7 +9,7 @@ import {
   passedAmendments, currentLive, dayTime,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
-import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting } from "./admin-state.js?v=voting-21";
+import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting, setDraft, draftOf, clearDraft } from "./admin-state.js?v=voting-21";
 
 let editingId = null;          // motion currently being edited (only allowed before first vote)
 let amendingId = null;         // motion getting a new amendment
@@ -17,6 +17,7 @@ let movingId = null;           // agenda motion whose "Move to a meeting" choice
 const expanded = { agenda: true, arch: false, trash: null };   // others: folded unless opened (trash: null = not chosen yet)
 let pendingFocus = null;       // [act, id] to focus after a redraw (Move up / down)
 let addOpen = null;            // the Add form: null = open only when the agenda is empty
+const openFolds = new Set();   // motions whose Details fold is open (kept through redraws, voting-22)
 
 export function wireMotions() {
   // Type: Motion, Question or Election.
@@ -56,10 +57,45 @@ export function wireMotions() {
   $("motion-list").addEventListener("focusout", () => setTimeout(() => {
     if (R.motionsStale && !$("motion-list").contains(document.activeElement)) R.motions();
   }, 0));
+  // What is typed into a row's Details or a new amendment is kept as it is
+  // typed (voting-22), so that redraw, and every other, loses nothing.
+  ["input", "change"].forEach((t) => $("motion-list").addEventListener(t, recordRowDraft));
+  // An open Details fold stays open through redraws.
+  $("motion-list").addEventListener("toggle", (e) => {
+    const d = e.target;
+    if (!d.matches || !d.matches("details.details-fold") || !d.dataset.fold) return;
+    if (d.open) openFolds.add(d.dataset.fold); else openFolds.delete(d.dataset.fold);
+  }, true);
   syncDefaultThreshold();
   syncAddForm();
 }
 let newKind = "motion";
+// ---- typed but not saved (voting-22) ----
+const storedDetails = (p) => ({ mover: (p && p.mover) || "", seconder: (p && p.seconder) || "", notes: (p && p.notes) || "" });
+const pollById = (id) => S.polls.find((x) => x.id === id);
+function recordRowDraft(e) {
+  const t = e.target;
+  const f = t.closest && t.closest("form[data-details], form[data-amend]");
+  if (!f) return;
+  if (f.dataset.amend) { if (t.tagName === "TEXTAREA") setDraft("amend:" + f.dataset.amend, "text", t.value, ""); return; }
+  if (!["mover", "seconder", "notes"].includes(t.name)) return;
+  const id = f.dataset.details, stored = storedDetails(pollById(id));
+  setDraft("row:" + id, t.name, t.value, stored[t.name]);
+  const line = f.querySelector("[data-unsaved]");
+  if (line) line.classList.toggle("hide", !draftOf("row:" + id, stored));
+}
+// While someone types in a row the list is not redrawn, but its Open, Close,
+// Re-open and Re-vote buttons follow the console's state in place (as
+// motionRow draws them), so a Close waiting for the server's word on an
+// opening is usable as soon as it comes.
+function syncRowButtons(el) {
+  const ready = R.canOpenClose();
+  el.querySelectorAll('button[data-act="close"]').forEach((b) => {
+    const p = pollById(b.dataset.id);
+    b.disabled = !(ready && !(p && p.status === "open" && (p._pending || p.openedAt === null)));
+  });
+  el.querySelectorAll('button[data-act="open"], button[data-act="reopen"], button[data-act="revote"]').forEach((b) => { b.disabled = !ready; });
+}
 function syncKind() {
   const choice = newKind !== "motion";
   const election = newKind === "election";
@@ -152,7 +188,7 @@ function meetingRows(polls, meetingId) {
 export function renderMotions() {
   const el = $("motion-list");
   // Keep what is being typed in a row's details when another device changes something.
-  if (el.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) { R.motionsStale = true; return; }
+  if (el.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) { R.motionsStale = true; syncRowButtons(el); return; }
   // A redraw keeps keyboard focus on the same button of the same motion.
   const fa = document.activeElement;
   if (!pendingFocus && fa && el.contains(fa) && fa.dataset && fa.dataset.act && fa.dataset.id) pendingFocus = [fa.dataset.act, fa.dataset.id];
@@ -298,18 +334,23 @@ function motionRow(p, agenda) {
   // Amendments are voted before their motion (voting-22): under an open one, say what Open will do.
   const amendForm = amendingId === p.id ? `<form class="card-inset stack-sm" data-amend="${id}">
       <label class="ed-label" for="amend-${id}">Amendment wording (what it changes)
-        <textarea class="ed-field" id="amend-${id}" rows="2"></textarea></label>
+        <textarea class="ed-field" id="amend-${id}" rows="2">${escapeHtml((draftOf("amend:" + p.id) || {}).text || "")}</textarea></label>
       ${p.status === "open" ? `<p class="ed-hint">${escapeHtml(num ? `Motion ${num} is open. Opening this amendment closes motion ${num} and saves its result.` : "This motion is open. Opening this amendment closes it and saves its result.")}</p>` : ""}
       <div class="row"><button type="submit" class="ed-btn ed-btn-filled btn-sm">Add amendment</button>
         <button type="button" class="ed-btn ed-btn-plain btn-sm" data-act="amend-cancel" data-id="${id}">Cancel</button></div></form>` : "";
-  const details = `<details class="about details-fold"><summary>Details</summary>
+  // Filled from what was typed and not saved yet, if anything (voting-22).
+  const stored = storedDetails(p);
+  const draft = draftOf("row:" + p.id, stored);
+  const dv = { ...stored, ...(draft || {}) };
+  const details = `<details class="about details-fold" data-fold="${id}" ${draft || openFolds.has(p.id) ? "open" : ""}><summary>Details</summary>
       <form class="stack-sm" data-details="${id}">
         <div class="rules-grid two">
-          <label class="ed-label">Mover<input class="ed-field" name="mover" type="text" maxlength="200" list="roster-names" value="${escapeHtml(p.mover || "")}" /></label>
-          <label class="ed-label">Seconder<input class="ed-field" name="seconder" type="text" maxlength="200" list="roster-names" value="${escapeHtml(p.seconder || "")}" /></label>
+          <label class="ed-label">Mover<input class="ed-field" name="mover" type="text" maxlength="200" list="roster-names" value="${escapeHtml(dv.mover)}" /></label>
+          <label class="ed-label">Seconder<input class="ed-field" name="seconder" type="text" maxlength="200" list="roster-names" value="${escapeHtml(dv.seconder)}" /></label>
         </div>
-        <label class="ed-label">Notes<textarea class="ed-field" name="notes" rows="2" maxlength="2000">${escapeHtml(p.notes || "")}</textarea></label>
+        <label class="ed-label">Notes<textarea class="ed-field" name="notes" rows="2" maxlength="2000">${escapeHtml(dv.notes)}</textarea></label>
         ${times ? `<p class="ed-hint">${escapeHtml(times)}</p>` : ""}
+        <p class="ed-hint ${draft ? "" : "hide"}" data-unsaved>Not saved yet. Press Save details.</p>
         <div><button type="submit" class="ed-btn ed-btn-tinted btn-sm">Save details</button></div>
       </form></details>`;
   // Only what is needed now is on the row; the rest is under More.
@@ -393,7 +434,12 @@ async function saveDetails(f) {
   const patch = { mover: f.mover.value.trim().slice(0, 200), seconder: f.seconder.value.trim().slice(0, 200), notes: f.notes.value.slice(0, 2000) };
   const b = f.querySelector("button[type=submit]");
   b.disabled = true;
-  try { await updatePoll(id, patch); toast("Details saved."); }
+  try {
+    await updatePoll(id, patch);
+    clearDraft("row:" + id);
+    const line = f.querySelector("[data-unsaved]"); if (line) line.classList.add("hide");
+    toast("Details saved.");
+  }
   catch (e) { R.actionFailed(e, "Not allowed: the database refused this change."); }
   finally { b.disabled = false; if (R.motionsStale) renderMotions(); }
 }
@@ -404,7 +450,7 @@ async function addAmendment(f) {
   const parent = S.polls.find((p) => p.id === id);
   try {
     await addPoll(text, parent.threshold, parent.meetingId, id);
-    amendingId = null;
+    amendingId = null; clearDraft("amend:" + id);
     toast("Amendment added.");
     renderMotions();
   } catch (e) { R.actionFailed(e, "Not allowed: the database refused the amendment."); }
@@ -443,7 +489,7 @@ export async function motionAction(act, id) {
     amendingId = amendingId === id ? null : id; renderMotions();
     const t = document.getElementById("amend-" + id); if (t) t.focus();
   } else if (act === "amend-cancel") {
-    amendingId = null; renderMotions();
+    amendingId = null; clearDraft("amend:" + id); renderMotions();
   } else if (act === "move-pick") {
     movingId = movingId === id ? null : id; renderMotions();
     const s = document.getElementById("move-" + id); if (s) s.focus();
