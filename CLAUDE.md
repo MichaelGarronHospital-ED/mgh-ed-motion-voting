@@ -182,7 +182,12 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   through redraws anyway) and says "Not saved yet. Press Save details." A field typed
   back to what is stored is no longer a draft; Save details clears it. Log out asks
   first while there is one ("Details you typed are not saved yet.", focus on Stay), and
-  so does closing the tab. While a field in the Motions list has focus the list is not
+  so does closing the tab; once "Log out anyway" is chosen the reload that follows does
+  not ask again (`leaving` in `admin.js`). A draft counts (`hasDrafts`) only while its
+  form can still be reached, as each module says for its prefix (`draftReachable`): a
+  motion not archived or in the Trash, a meeting not in the Trash, the Add amendment or
+  Add someone form that is open for it. One moved to the Trash or replaced by another
+  form is not asked about (restored, its typed words come back). While a field in the Motions list has focus the list is not
   redrawn, but each row's Open, Close, Re-open and Re-vote buttons follow the console's
   state in place, so a Close waiting for an opening to reach the server works as soon
   as it does.

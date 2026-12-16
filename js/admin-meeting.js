@@ -9,7 +9,7 @@ import {
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
 import { slugify } from "./roster.js?v=voting-21";
-import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, voteLeftOpenAt, pinMeeting, pinnedMeetingId, infoButton, iconBtn, setDraft, draftOf, clearDraft } from "./admin-state.js?v=voting-21";
+import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, voteLeftOpenAt, pinMeeting, pinnedMeetingId, infoButton, iconBtn, setDraft, draftOf, clearDraft, draftReachable } from "./admin-state.js?v=voting-21";
 import { exportMeeting, printMeeting } from "./records.js?v=voting-21";
 
 const STATUS = { planned: "Planned", open: "Open", closed: "Ended" };
@@ -408,6 +408,11 @@ export function attendanceFor(meetingId) {
 }
 R.attendanceFor = attendanceFor;
 let addOpen = false;
+// Typed details count while their form can be reached (admin-state.js): a
+// meeting's Edit details while it is not in the Trash, Add someone while it
+// is open for the meeting on screen.
+draftReachable("meeting:", (id) => (currentMeetings() || []).some((m) => m.id === id && !m.deleted));
+draftReachable("att:", (id) => { const m = addOpen && selectedMeeting(); return !!m && m.id === id; });
 function renderAttendance() {
   const el = $("attendance-card");
   const m = selectedMeeting();

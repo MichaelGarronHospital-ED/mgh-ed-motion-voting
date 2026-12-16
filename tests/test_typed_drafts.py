@@ -14,7 +14,8 @@ Made-up names only (never a name from js/roster.js).
 import unittest
 
 import harness as h
-from test_meetings import Console, seed_meeting
+from test_logout import wait_gate
+from test_meetings import Console, seed_meeting, seed_motion
 from test_saved_results import seed_open, NOW
 
 
@@ -219,6 +220,87 @@ class TestAskBeforeLosingTypedDetails(Console):
         h.edit_meeting(pg)
         pg.fill("#meeting-chair", "Pat Example")
         self.assertTrue(pg.evaluate(unload))
+
+    def test_log_out_anyway_with_unsaved_details_asks_once(self):
+        # "Log out anyway" is the answer: the reload that follows does not ask
+        # again (the browser's own "changes may not be saved"), so the page
+        # never stays signed out on "Logging out...".
+        pg = self.console(lambda pg: seed_meeting(pg, status="closed", endedAt=h.ts(NOW - 1000)))
+        asked = []
+        pg.on("dialog", lambda d: (asked.append(d.type), d.dismiss()))
+        h.tab(pg, "meeting")
+        h.edit_meeting(pg)
+        pg.fill("#meeting-notes", "Minutes to follow.")
+        pg.click("#logout")
+        pg.wait_for_selector("#sheet:not(.hide)")
+        pg.click("#sheet-actions button:has-text('Log out anyway')")
+        wait_gate(pg)
+        self.assertEqual(asked, [])
+        self.assertIsNone(pg.evaluate("window.__auth.current()"))
+        self.assertEqual(pg.inner_text("#gate-note"), "You are logged out.")
+
+
+HAS_DRAFTS = "async () => (await import('./js/admin-state.js?v=' + window.__V)).hasDrafts()"
+
+
+class TestOnlyFormsStillThereAsk(Console):
+    """Typed details count as not saved only while their form can still be
+    reached: a motion moved to the Trash, an Add amendment form replaced by
+    another, or Add someone for a meeting no longer on screen does not keep
+    Log out and closing the tab asking."""
+
+    def test_details_of_a_motion_moved_to_the_trash_do_not_ask(self):
+        def seed(pg):
+            seed_meeting(pg, status="planned")
+            seed_motion(pg, "d1", "A draft motion")
+        pg = self.console(seed)
+        asked = []
+        pg.on("dialog", lambda d: (asked.append(d.type), d.accept()))
+        h.tab(pg, "motions")
+        pg.click('#motion-list .poll-item:has(button[data-id="d1"]) .details-fold summary')
+        pg.fill('#motion-list form[data-details="d1"] input[name=mover]', "Pat Example")
+        pg.evaluate("document.activeElement.blur()")
+        self.assertTrue(pg.evaluate(HAS_DRAFTS))
+        h.motion_act(pg, "del", "d1")
+        pg.wait_for_function("() => window.__store.get('polls/d1').deleted === true")
+        self.assertEqual(asked, ["confirm"])
+        self.assertFalse(pg.evaluate(HAS_DRAFTS))
+        pg.click("#logout")
+        wait_gate(pg)
+        self.assertEqual(asked, ["confirm"])          # no sheet, no browser question
+        self.assertEqual(pg.inner_text("#gate-note"), "You are logged out.")
+
+    def test_an_amendment_form_replaced_by_another_does_not_ask(self):
+        def seed(pg):
+            seed_meeting(pg, status="planned")
+            seed_motion(pg, "a", "First motion", order=0)
+            seed_motion(pg, "b", "Second motion", order=1)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        h.motion_act(pg, "amend", "a")
+        pg.fill("#amend-a", "Strike the second clause.")
+        pg.evaluate("document.activeElement.blur()")
+        self.assertTrue(pg.evaluate(HAS_DRAFTS))
+        h.motion_act(pg, "amend", "b")
+        pg.wait_for_selector("#amend-b")
+        self.assertEqual(pg.locator("#amend-a").count(), 0)
+        self.assertFalse(pg.evaluate(HAS_DRAFTS))
+
+    def test_add_someone_for_a_meeting_no_longer_shown_does_not_ask(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", status="open", startedAt=h.ts(NOW - 600000))
+            seed_meeting(pg, "m2", title="Another", status="planned")
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        pg.select_option("#meeting-pick", "m1")
+        pg.click("#att-add")
+        pg.fill("#att-name", "Pat Exam")
+        pg.evaluate("document.activeElement.blur()")
+        self.assertTrue(pg.evaluate(HAS_DRAFTS))
+        pg.select_option("#meeting-pick", "m2")
+        pg.wait_for_timeout(300)
+        self.assertNotEqual(pg.evaluate("(document.querySelector('#att-form') || {dataset: {}}).dataset.meeting"), "m1")
+        self.assertFalse(pg.evaluate(HAS_DRAFTS))
 
 
 if __name__ == "__main__":

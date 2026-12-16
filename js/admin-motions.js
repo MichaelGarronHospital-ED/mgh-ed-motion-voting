@@ -9,7 +9,7 @@ import {
   passedAmendments, currentLive, dayTime,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
-import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting, setDraft, draftOf, clearDraft } from "./admin-state.js?v=voting-21";
+import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting, setDraft, draftOf, clearDraft, draftReachable } from "./admin-state.js?v=voting-21";
 
 let editingId = null;          // motion currently being edited (only allowed before first vote)
 let amendingId = null;         // motion getting a new amendment
@@ -73,6 +73,12 @@ let newKind = "motion";
 // ---- typed but not saved (voting-22) ----
 const storedDetails = (p) => ({ mover: (p && p.mover) || "", seconder: (p && p.seconder) || "", notes: (p && p.notes) || "" });
 const pollById = (id) => S.polls.find((x) => x.id === id);
+// A row's Details is there for a motion on the agenda (not archived, not in
+// the Trash, not in a meeting in the Trash); a new amendment only while its
+// form is the one open.
+const rowShown = (id) => { const p = pollById(id); return !!p && !p.archived && !p.deleted && !inTrashedMeeting(p, currentMeetings() || []); };
+draftReachable("row:", rowShown);
+draftReachable("amend:", (id) => amendingId === id && rowShown(id));
 function recordRowDraft(e) {
   const t = e.target;
   const f = t.closest && t.closest("form[data-details], form[data-amend]");

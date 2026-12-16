@@ -277,9 +277,22 @@ export function draftOf(key, stored) {
   return drafts.get(key) || null;
 }
 export function clearDraft(key) { drafts.delete(key); }
-// Anything typed and not saved, in a form whose key is still shown or not.
+// Which keys' forms can still be reached, said by the module that draws them
+// for its own prefix: a motion not in the Trash or archived, a meeting not in
+// the Trash, the Add amendment or Add someone form that is open. A draft whose
+// form is gone (moved to the Trash, another amendment opened, another meeting
+// picked) is not asked about: nothing on screen says it is there.
+const reachable = {};                   // "row:" -> (id) => true or false
+export function draftReachable(prefix, fn) { reachable[prefix] = fn; }
+// Anything typed and not saved, in a form that can still be reached.
 // `only`: a key prefix ("meeting:", "row:").
-export function hasDrafts(only) { return [...drafts.keys()].some((k) => !only || k.startsWith(only)); }
+export function hasDrafts(only) {
+  return [...drafts.keys()].some((k) => {
+    if (only && !k.startsWith(only)) return false;
+    const i = k.indexOf(":") + 1, fn = reachable[k.slice(0, i)];
+    return !fn || !!fn(k.slice(i));
+  });
+}
 
 // Shown on screen? checkVisibility() is missing before Safari 17.4.
 export function isVisible(el) {

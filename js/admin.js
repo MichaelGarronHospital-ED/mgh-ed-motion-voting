@@ -91,6 +91,7 @@ watchAuth((user) => { if (isLeader(user)) unlock(); });
 // typed and not saved yet (voting-22); a result being saved finishes first;
 // then the page reloads to the Admin password screen.
 const logoutBtn = $("logout");
+let leaving = false;          // Log out was answered: the page is reloading to the gate
 function logoutReset() { logoutBtn.disabled = false; logoutBtn.textContent = "Log out"; }
 const UNSAVED_LINE = "Details you typed are not saved yet.";
 function askLogout(meetingOpen, unsaved) {
@@ -114,12 +115,14 @@ logoutBtn.addEventListener("click", async (e) => {
     while (S.busy > 0) await new Promise((r) => setTimeout(r, 200));
   }
   try { sessionStorage.setItem("mv_logged_out", "1"); } catch (x) { /* private mode */ }
+  leaving = true;
   leaderSignOut().finally(() => location.reload());
 });
 // A result being saved, or details typed and not saved yet (voting-22), must
 // not be lost by closing the tab. Desktop browsers ask first; iPad and iPhone
-// Safari skip this, so the saving sheet says so.
-window.addEventListener("beforeunload", (e) => { if (S.busy > 0 || hasDrafts()) { e.preventDefault(); e.returnValue = ""; } });
+// Safari skip this, so the saving sheet says so. Not after Log out: it has
+// asked already (once), and the reload that ends it must not ask again.
+window.addEventListener("beforeunload", (e) => { if (!leaving && (S.busy > 0 || hasDrafts())) { e.preventDefault(); e.returnValue = ""; } });
 
 // ----------------------------------------------------------------- tabs
 let lastTab = "meeting";      // the tab Settings' Done goes back to
