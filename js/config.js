@@ -93,7 +93,7 @@ export const ED_UIDS = ED_ACCOUNTS.map((a) => a.uid);
 // its own number, and the console asks for this one on load (db.js
 // rulesNeedUpdate), so rules older than the page show "needs a database update".
 // A release whose page needs a rules change raises both, the rules first.
-export const RULES_NEEDED = 21;
+export const RULES_NEEDED = 22;
 
 // ---- 3. Branding ----------------------------------------------------------
 export const ORG_NAME = "MGH ED - Motion Voting";

@@ -1,13 +1,13 @@
 // Admin console: the Physicians tab (one line of counts, categories, add,
 // remove, restore, write-ins to review, and updating the list by pasting).
-import { ROSTER_BY_SLUG } from "./roster.js?v=voting-21";
+import { ROSTER_BY_SLUG } from "./roster.js?v=voting-22";
 import {
   setPersonGroup, resolvedRoster, effectiveGroup, addPhysician, removePhysician, restorePhysician,
   removedRoster, rosterPerson, isRemoved, rosterWriteins, dismissWritein, applyRosterChanges, currentRule,
   liveEligible, quorumNeededFor, weightIn, parseRoster,
-} from "./db.js?v=voting-21";
-import { escapeHtml, fmt, csv, toast } from "./util.js?v=voting-21";
-import { $, S, R, catLabel, download, infoButtonHtml, iconBtn } from "./admin-state.js?v=voting-21";
+} from "./db.js?v=voting-22";
+import { escapeHtml, fmt, csv, toast } from "./util.js?v=voting-22";
+import { $, S, R, catLabel, download, infoButtonHtml, iconBtn } from "./admin-state.js?v=voting-22";
 
 let rosterFilter = "";
 const knownWriteins = {};   // slug -> name, from ballots seen this session (also kept in config/roster.writeins)
@@ -33,7 +33,8 @@ export function wireRoster() {
 export function collectWriteins(votes) {
   let changed = false;
   votes.forEach((v) => { if (v.isWriteIn && !(v.slug in knownWriteins)) { knownWriteins[v.slug] = v.name; changed = true; } });
-  if (changed) renderRosterTab();
+  // Through R: it waits while the mouse aims at a row of this tab (voting-22).
+  if (changed) R.roster();
 }
 const pts = (w) => (w === 1 ? "1 point" : `${fmt(w)} point${w === 1 ? "" : "s"}`);
 export function renderRosterTab() {
@@ -66,7 +67,7 @@ export function renderRosterTab() {
   const list = roster.filter((p) => p.name.toLowerCase().includes(f)).sort((a, b) => a.name.localeCompare(b.name));
   const rows = list.map((p) => {
     // The category picker is a segmented control: one track, the current one raised.
-    const btn = (g, l) => `<button type="button" data-setgrp="${g}" data-slug="${escapeHtml(p.slug)}" aria-pressed="${p.group === g}">${l}</button>`;
+    const btn = (g, l) => `<button type="button" data-setgrp="${g}" data-slug="${escapeHtml(p.slug)}" data-name="${escapeHtml(p.name)}" aria-pressed="${p.group === g}">${l}</button>`;
     return `<tr>
       <td class="who">${escapeHtml(p.name)}${p.isWriteIn ? ' <span class="ed-pill ed-pill-info">New</span>' : ""}</td>
       <td class="seg"><div class="ed-seg cat-seg" role="group" aria-label="Category for ${escapeHtml(p.name)}">${btn("1", "Full")}${btn("2", "Half")}${btn("courtesy", "No vote")}</div></td>
@@ -75,8 +76,14 @@ export function renderRosterTab() {
   }).join("");
   $("roster-table").innerHTML =
     `<thead><tr><th>Name</th><th>Category</th><th><span class="sr">Remove</span></th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="ed-muted">No match.</td></tr>`}</tbody>`;
+  // One tap saves: the row shows it at once and the toast names the person
+  // (voting-22), so a tap that landed on another row is seen.
   $("roster-table").querySelectorAll("button[data-setgrp]").forEach((b) =>
-    b.addEventListener("click", () => setPersonGroup(b.dataset.slug, b.dataset.setgrp).then(() => toast("Category updated."), (e) => R.actionFailed(e, "Not allowed: the database refused this change."))));
+    b.addEventListener("click", () => {
+      b.parentElement.querySelectorAll("button[data-setgrp]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      setPersonGroup(b.dataset.slug, b.dataset.setgrp).then(() => toast(`${b.dataset.name}: ${catLabel(b.dataset.setgrp)}.`),
+        (e) => { R.roster(); R.actionFailed(e, "Not allowed: the database refused this change."); });
+    }));
   $("roster-table").querySelectorAll("button[data-remove]").forEach((b) =>
     b.addEventListener("click", () => {
       const live = S.activePoll ? " If they have voted on the open motion, that vote stops counting." : "";

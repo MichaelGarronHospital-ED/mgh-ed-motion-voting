@@ -8,7 +8,7 @@
 //  Both are built from the motions alone (never from a laptop's selections or
 //  roster names), so two consoles always build the same board.
 // ============================================================================
-import { sortMotions, tsMillis, localDate, agendaOrder } from "./count.js?v=voting-21";
+import { sortMotions, tsMillis, localDate, agendaOrder } from "./count.js?v=voting-22";
 
 const SIZE_CAP = 600000;   // characters of JSON; Firestore's limit is 1 MiB per document
 
@@ -104,9 +104,13 @@ export function buildBoard(polls, meetings, opts = {}) {
   const byId = Object.fromEntries(polls.map((p) => [p.id, p]));
   const open = polls.find((p) => p.status === "open" && visible(p)) || null;
   const m = boardMeeting(ms);
-  const closed = polls.filter((p) => p.status === "closed" && visible(p) && closedMs(p, opts) !== null);
+  // The motion closed last, visible or not (voting-22): when it is in the
+  // Trash or archived, the projector waits (QR code), and never puts up the
+  // verdict of the motion before it as if it were the latest.
+  const closedAll = polls.filter((p) => p.status === "closed" && closedMs(p, opts) !== null);
+  const closed = closedAll.filter(visible);
   let latest = null;
-  closed.forEach((p) => { if (latest === null || closedMs(p, opts) > closedMs(latest, opts)) latest = p; });
+  closedAll.forEach((p) => { if (latest === null || closedMs(p, opts) > closedMs(latest, opts)) latest = p; });
   let onBoard;
   if (m) {
     onBoard = polls.filter((p) => p.status === "closed" && visible(p) && p.meetingId === m.id)
@@ -125,7 +129,7 @@ export function buildBoard(polls, meetings, opts = {}) {
     v: 2,
     meeting: m ? { id: m.id, title: m.title || "", date: m.date || "", status: m.status || "planned", checkIn: m.checkIn === true } : null,
     open: open ? openEntry(open, nums[open.id], main) : null,
-    results, lastClosedId: latest ? latest.id : null,
+    results, lastClosedId: latest && visible(latest) ? latest.id : null,
   };
   // Size guard: drop the earliest entries past the cap (they are in history).
   let ids = Object.keys(results).sort((a, b) => results[a].pos - results[b].pos);

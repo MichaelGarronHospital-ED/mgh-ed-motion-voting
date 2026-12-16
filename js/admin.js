@@ -3,25 +3,25 @@
 //  gate, the banners, and the close / save / open / re-open flows.
 //  Each tab lives in its own module; they share state through admin-state.js.
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-21";
+import { ORG_NAME } from "./config.js?v=voting-22";
 import {
   onPolls, onVotesFor, onRosterOverrides, onSettings, watchAuth, leaderSignIn, leaderSignOut, isLeader,
-  gateNeed, gateIsOpen, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
+  gateNeed, gateIsOpen, gateMissing, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
   closeMotion, saveResult, saveMissingResults, openPoll, reopenMotion, whyCloseRefused, finishPurges,
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
   isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
-  trashPoll, saveMissingNumbers, numbersToSave,
-} from "./db.js?v=voting-21";
-import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
-import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-21";
-import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-21";
-import { wireMotions } from "./admin-motions.js?v=voting-21";
-import { wireResults } from "./admin-results.js?v=voting-21";
-import { wireRoster } from "./admin-roster.js?v=voting-21";
-import { wireRecords } from "./records.js?v=voting-21";
-import { wireSettings } from "./admin-settings.js?v=voting-21";
-import { wireMeeting } from "./admin-meeting.js?v=voting-21";
+  trashPoll, saveMissingNumbers, numbersToSave, passedAmendments, localDate, dayTime, pollStatusNow,
+} from "./db.js?v=voting-22";
+import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-22";
+import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable, inTrashedMeeting, hasDrafts } from "./admin-state.js?v=voting-22";
+import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-22";
+import { wireMotions } from "./admin-motions.js?v=voting-22";
+import { wireResults } from "./admin-results.js?v=voting-22";
+import { wireRoster } from "./admin-roster.js?v=voting-22";
+import { wireRecords } from "./records.js?v=voting-22";
+import { wireSettings } from "./admin-settings.js?v=voting-22";
+import { wireMeeting } from "./admin-meeting.js?v=voting-22";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 document.title = ORG_NAME + " · Admin";
@@ -87,13 +87,17 @@ watchAuth((user) => { if (isLeader(user)) unlock(); });
 
 // Log out (the ED standard): the button says "Logging out…" and is disabled;
 // with a meeting open it asks first (one sign-in per browser, so the projector
-// and any voting page in this browser are logged out too); a result being
-// saved finishes first; then the page reloads to the Admin password screen.
+// and any voting page in this browser are logged out too), and with details
+// typed and not saved yet (voting-22); a result being saved finishes first;
+// then the page reloads to the Admin password screen.
 const logoutBtn = $("logout");
+let leaving = false;          // Log out was answered: the page is reloading to the gate
 function logoutReset() { logoutBtn.disabled = false; logoutBtn.textContent = "Log out"; }
-function askLogout() {
+const UNSAVED_LINE = "Details you typed are not saved yet.";
+function askLogout(meetingOpen, unsaved) {
   return new Promise((resolve) => {
-    sheet.open("Log out?", "A meeting is open. Logging out also logs out the projector screen and any voting page open in this browser.");
+    sheet.open("Log out?", [meetingOpen ? "A meeting is open. Logging out also logs out the projector screen and any voting page open in this browser." : "",
+      unsaved ? UNSAVED_LINE : ""].filter(Boolean).join(" "));
     sheet.actions([["Log out anyway", () => { sheet.close(); resolve(true); }],
       ["Stay", () => { sheet.close(); resolve(false); }]]);
     $("sheet-actions").querySelectorAll("button")[1].focus();   // Enter keeps you logged in
@@ -104,17 +108,21 @@ logoutBtn.addEventListener("click", async (e) => {
   if (logoutBtn.disabled) return;
   logoutBtn.disabled = true; logoutBtn.textContent = "Logging out…";
   const meetingOpen = (currentMeetings() || []).some((m) => m.status === "open" && !m.deleted);
-  if (meetingOpen && !(await askLogout())) { logoutReset(); logoutBtn.focus(); return; }
+  const unsaved = hasDrafts();
+  if ((meetingOpen || unsaved) && !(await askLogout(meetingOpen, unsaved))) { logoutReset(); logoutBtn.focus(); return; }
   if (S.busy > 0) {
     toast("Saving the result first...");
     while (S.busy > 0) await new Promise((r) => setTimeout(r, 200));
   }
   try { sessionStorage.setItem("mv_logged_out", "1"); } catch (x) { /* private mode */ }
+  leaving = true;
   leaderSignOut().finally(() => location.reload());
 });
-// A result being saved must not be lost by closing the tab. Desktop browsers
-// ask first; iPad and iPhone Safari skip this, so the saving sheet says so.
-window.addEventListener("beforeunload", (e) => { if (S.busy > 0) { e.preventDefault(); e.returnValue = ""; } });
+// A result being saved, or details typed and not saved yet (voting-22), must
+// not be lost by closing the tab. Desktop browsers ask first; iPad and iPhone
+// Safari skip this, so the saving sheet says so. Not after Log out: it has
+// asked already (once), and the reload that ends it must not ask again.
+window.addEventListener("beforeunload", (e) => { if (!leaving && (S.busy > 0 || hasDrafts())) { e.preventDefault(); e.returnValue = ""; } });
 
 // ----------------------------------------------------------------- tabs
 let lastTab = "meeting";      // the tab Settings' Done goes back to
@@ -147,6 +155,10 @@ const banners = new Map();
 let connT = null, connSilent = false;   // see connWatch
 function setBanner(key, html, kind = "warn") {
   if (key === "conn") { connWatch(!!html); if (html && connSilent) html = escapeHtml(DB_SILENT_MSG); }
+  // Nothing changed: the line is a live region, so rewriting it would have a
+  // screen reader read it again, and would turn a pressed Fix it back on (voting-22).
+  const was = banners.get(key);
+  if (html ? was && was.html === html && was.kind === kind : !was) return;
   if (html) banners.set(key, { html, kind }); else banners.delete(key);
   const el = $("banners");
   el.innerHTML = [...banners.entries()].map(([k, b]) =>
@@ -167,17 +179,42 @@ function connWatch(on) {
 watchRelease(() => setBanner("version", `A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-reload="1">Reload</button> If this keeps showing, wait 10 minutes and reload.`));
 $("banners").addEventListener("click", (e) => { if (e.target.closest("[data-reload]")) location.reload(); });
 const NO_CONN = "No connection to the voting database. Open and Close will work again when it reconnects.";
+// Slow, not gone (voting-22): the browser says it is online, the data is still on its way.
+const SLOW_LOAD = "Still loading from the voting database: the connection is slow. Open and Close will work once everything has arrived.";
+const LOADING_MSG = "Still loading the meetings and motions. Try again in a moment.";
 const DB_UPDATE_CONSOLE = "This page needs a database update that has not been published yet. Open and Close are off until it is.";
 
 // Open and Close (and everything that saves a result) wait for the gate.
 S.ready = false; S.dbUpdate = false; S.offline = false; S.busy = 0;
 S.saving = new Set();       // motions whose result this laptop is saving now
+S.opening = null;           // { id, run }: an Open or Re-open from this laptop on its way
 S.reopenFor = null;         // motion whose Re-open form is showing
 // From step 2 the voters' board must be known too (actions patch it).
 R.canOpenClose = () => S.ready && !S.dbUpdate && currentLive() !== undefined;
+// The list of who votes has arrived from the server (voting-22): until then an
+// unsaved count would use the built-in categories.
+R.rosterKnown = () => !gateMissing().includes("roster");
 
 // ----------------------------------------------------------------- boot
 let votesUnsub = null;
+let pollsKey = null;           // the motions as the Motions tab sees them (see onPolls)
+// What the listeners redraw goes once per frame, however many snapshots came
+// in it (the room's votes come in bursts). A hidden tab gets no frames: the
+// timer draws it anyway.
+const soonFns = new Set();
+let soonF = 0, soonT = null;
+function soon(...fns) {
+  fns.forEach((f) => { if (f) soonFns.add(f); });
+  if (soonF) return;
+  const go = () => {
+    cancelAnimationFrame(soonF); clearTimeout(soonT); soonF = 0;
+    const list = [...soonFns];
+    soonFns.clear();
+    list.forEach((f) => f());
+  };
+  soonF = requestAnimationFrame(go);
+  soonT = setTimeout(go, 200);
+}
 function boot() {
   // share tab
   const url = location.origin + location.pathname.replace(/[^/]*$/, "") + "index.html";
@@ -190,13 +227,23 @@ function boot() {
   wireRecords();
   wireSettings();
   wireMeeting();
+  // Redraws wait while a click is pressed, and the two name tables (Who voted,
+  // with the count above it, and the Physicians tab) while the mouse aims in
+  // them (admin-state.js holdable, voting-22).
+  R.motions = holdable(R.motions);
+  R.meeting = holdable(R.meeting);
+  R.results = holdable(R.results, "voters-card");
+  R.voters = holdable(R.voters, "voters-card");
+  R.roster = holdable(R.roster, "tab-roster");
+  R.writeins = holdable(R.writeins, "tab-roster");
+  R.attendanceCard = holdable(R.attendanceCard);
 
   // The load gate: these three, each from the server, before anything that
   // saves a result or opens and closes runs.
   ["roster", "settings", "polls", "meetings"].forEach(gateNeed);
   const onErr = (src) => (e) => sourceFailed(src, e);
   // category changes re-weight everything live
-  onRosterOverrides(() => { R.roster(); R.results(); R.voters(); }, { gate: "roster", onError: onErr("roster") });
+  onRosterOverrides(() => soon(R.roster, R.results, R.voters, R.meeting), { gate: "roster", onError: onErr("roster") });
   onSettings(() => {
     R.roster(); R.results(); R.syncDefaultThreshold();
     if (!$("tab-settings").classList.contains("hide")) R.renderSettings();
@@ -207,7 +254,10 @@ function boot() {
     S.polls = p;
     setKnownPolls(p);
     S.offline = !!snap.metadata.fromCache;
-    if (!S.offline && gateIsOpen()) { setBanner("conn", null); }
+    // Offline after loading (voting-22): say so, as Open, Re-open, Archive,
+    // Trash, Fix it and Save in Settings now fail at once instead of waiting.
+    if (S.ready && S.offline) setBanner("conn", NO_CONN);
+    else if (!S.offline && gateIsOpen()) setBanner("conn", null);
     // Same filter the voter page uses (js/vote.js): an archived motion is
     // hidden from voters, so leadership must not treat one as the live motion.
     const open = S.polls.find((x) => x.status === "open" && !x.archived && !x.deleted) || null;
@@ -216,29 +266,36 @@ function boot() {
     if (changed) {
       if (votesUnsub) { votesUnsub(); votesUnsub = null; }
       S.activeVotes = []; S.activeLoaded = false;
-      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); if (R.attendanceCard) R.attendanceCard(); });
+      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); soon(R.results, R.voters, R.attendanceCard); });
     }
-    R.motions();
-    R.results();
-    R.voters();
-    R.writeins();
-    R.meeting();
+    // A vote only raises a motion's voteCount. Past the first vote (the edit
+    // lock) that changes nothing on the Motions and Meeting tabs, the write-ins
+    // or the voters' board (board.js never reads voteCount), so those are not
+    // redrawn or checked again on every vote (voting-22). The frozen
+    // categories are read only by the Results tab, which is always redrawn:
+    // whether there are any is enough here (and keeps this quick).
+    const key = JSON.stringify([p.map((x) => ({ ...x, voteCount: (x.voteCount || 0) > 0, lockedGroups: !!x.lockedGroups })),
+      S.offline, !!snap.metadata.hasPendingWrites]);
+    const same = key === pollsKey;
+    pollsKey = key;
+    if (same) soon(R.results, R.voters);
+    else soon(R.motions, R.results, R.voters, R.writeins, R.meeting);
     S.pending = !!snap.metadata.hasPendingWrites;
     if (S.ready && !S.offline) healResults();
     // Past results are written in their own write after an action, once the
     // server has confirmed it (so every copied time is real).
     if (S.ready && !S.pending && !S.offline && S.historyDirty) flushHistory();
-    checkBoard();
+    if (!same) checkBoard();
   }, { gate: "polls", onError: onErr("polls") });
 
   // Meetings (from the step-4 rules on): part of the gate.
-  onMeetings(() => { R.meeting(); R.motions(); R.results(); checkBoard(); }, { gate: "meetings", onError: onErr("meetings") });
+  onMeetings(() => { soon(R.meeting, R.motions, R.results); checkBoard(); }, { gate: "meetings", onError: onErr("meetings") });
 
   // The voters' board and past results: compared with what the motions say.
   onLive(() => checkBoard(), { meta: true, onError: onErr("live") });
   onHistoryDoc(() => checkBoard(), { onError: onErr("history") });
 
-  setTimeout(() => { if (!gateIsOpen()) setBanner("conn", NO_CONN); }, 15000);
+  setTimeout(() => { if (!gateIsOpen()) setBanner("conn", navigator.onLine === false ? NO_CONN : SLOW_LOAD); }, 15000);
   whenReady().then(afterGate);
 }
 
@@ -301,15 +358,21 @@ function showFix(which) {
 $("banners").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-fix]");
   if (!b) return;
+  if (b.disabled) return;
   b.disabled = true;
   // Past results: write them again now. The board: the heal (at most every 30 s).
-  if (b.dataset.fix === "history") { await flushHistory(); return; }
-  const r = await fixBoard();
-  if (r === "wait") toast("Just fixed. Try again in a moment if it is still out of date.");
+  if (b.dataset.fix === "history") await flushHistory();
+  else if ((await fixBoard()) === "wait") toast("Just fixed. Try again in a moment if it is still out of date.");
+  // Still showing once it has finished: it can be pressed again (the line is
+  // no longer rewritten by every vote, which used to turn it back on).
+  if (b.isConnected) b.disabled = false;
 });
 async function fixBoard() {
   try {
     const r = await healBoard({ pending: S.pending });
+    // Another laptop changed the board while this one read (voting-22):
+    // nothing written; the banner comes back if it is still out of date.
+    if (r === "moved") { toast("The board changed on another laptop. Check again in a moment."); return r; }
     if (r !== "wait" && r !== "pending") { S.historyFailed = false; setBanner("board", null); setBanner("history", null); }
     return r;
   } catch (e) { await actionFailed(e, "Not allowed: the database refused the voters' screen."); return "failed"; }
@@ -408,38 +471,80 @@ async function healNumbers() {
 R.retryCatchUp = () => { catchUpBlocked = false; S.catchup = null; healResults(); R.results(); };
 async function backgroundSave(id) {
   if (S.saving.has(id)) return;
-  S.saving.add(id); S.busy += 1;
-  try { await withTimeout(saveResult(id), 20000); }
+  S.busy += 1;
+  try { await withTimeout(runSave(id), 20000); }
   catch (e) { console.warn("save failed", id, e && e.code); }
-  finally { S.saving.delete(id); S.busy -= 1; R.results(); }
+  finally { S.busy -= 1; R.results(); }
+}
+// One save per motion at a time (voting-22, G59): Try again, Save result now
+// and the retry in the background join the save already running instead of
+// starting a second one, which the rules would refuse (a result is saved
+// once). S.saving holds the motion until its save really ends, even when the
+// console stopped waiting for it after 20 s.
+const saveRuns = new Map();    // motion id -> the save running now
+function runSave(id) {
+  if (saveRuns.has(id)) return saveRuns.get(id);
+  S.saving.add(id);
+  const run = saveResult(id);
+  saveRuns.set(id, run);
+  const done = () => { if (saveRuns.get(id) === run) { saveRuns.delete(id); S.saving.delete(id); R.results(); } };
+  run.then(done, done);
+  return run;
 }
 
 // ----------------------------------------------------------------- the saving sheet
 // A real dialog: focus moves into it, the status line is read out.
 const sheet = {
+  n: 0,             // which sheet is showing: each open() is a new one
+  waiting: null,    // a choose() waiting for a button
   open(title, status, hint) {
+    this.n += 1;
     $("sheet-title").textContent = title;
     this.status(status);
     this.hint(hint || "");
     this.actions([]);
     $("sheet").classList.remove("hide");
     $("sheet-title").focus();
+    return this.n;
   },
   status(t) { $("sheet-status").textContent = t; },
   hint(t) { $("sheet-hint").textContent = t; $("sheet-hint").classList.toggle("hide", !t); },
-  actions(list) {
+  actions(list, keep) {
+    if (!keep) this.settle(null);
     const el = $("sheet-actions");
     el.innerHTML = list.map(([label], i) => `<button type="button" class="ed-btn ${i === 0 ? "ed-btn-filled" : "ed-btn-tinted"}" data-i="${i}">${escapeHtml(label)}</button>`).join("");
     el.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => list[Number(b.dataset.i)][1]()));
     if (list.length) el.querySelector("button").focus();
   },
-  close() { $("sheet").classList.add("hide"); },
+  // Wait for one of these buttons (voting-22, G59): resolves with its label,
+  // or null when the sheet is closed or another takes its place first.
+  choose(labels) {
+    this.settle(null);
+    return new Promise((res) => {
+      this.waiting = res;
+      this.actions(labels.map((l) => [l, () => this.settle(l)]), true);
+    });
+  },
+  settle(v) { const w = this.waiting; this.waiting = null; if (w) w(v); },
+  close() { $("sheet").classList.add("hide"); this.settle(null); },
+  isOn(n) { return this.n === n && !$("sheet").classList.contains("hide"); },
 };
 const IOS_HINT = "On an iPad or iPhone, keep this screen open until it says Result saved.";
 
 // Close a motion: step 1 freezes it (voting stops), step 2 saves its result.
-// Returns true once closed (even if the save is still to come).
+// Returns true once closed (even if the save is still to come). "No
+// connection" waits for the chair's choice here (voting-22, G59), so Try again
+// gives End meeting, Open and Start the final answer and they carry on; and a
+// motion found already closed (another laptop, or this one's close whose
+// answer was lost) is the goal reached: its result is saved, and it counts as
+// closed unless it was re-opened since.
 async function closeFlow(id) {
+  for (;;) {
+    const r = await closeOnce(id);
+    if (r !== "again") return r;
+  }
+}
+async function closeOnce(id) {
   const p = S.polls.find((x) => x.id === id);
   if (!p) return false;
   const seen = { openedAt: p.openedAt === undefined ? null : p.openedAt,
@@ -474,17 +579,16 @@ async function closeFlow(id) {
       sheet.hint(""); sheet.actions([["OK", () => sheet.close()]]);
       return false;
     }
-    if (e && e.why === "closed") {
-      sheet.status("Could not close: it is already closed.");
-      sheet.hint(""); sheet.actions([["OK", () => sheet.close()]]);
-      return false;
+    if ((e && e.why === "closed") || (classify(e) === "refused" && (await pollStatusNow(id)) === "closed")) {
+      return (await saveFlow(id, "It was already closed. Saving its result...")) !== "changed";
     }
     if (classify(e) !== "refused") {
       // A transaction is never queued: nothing happened, voting is still open.
       sheet.status("Not closed: no connection. Voting is still open.");
       sheet.hint("");
-      sheet.actions([["Try again", () => { sheet.close(); closeFlow(id); }], ["Cancel", () => sheet.close()]]);
-      return false;
+      const c = await sheet.choose(["Try again", "Cancel"]);
+      if (c) sheet.close();
+      return c === "Try again" ? "again" : false;
     }
     const why = await whyCloseRefused(id, seen.openedAt);
     sheet.status(`Could not close: ${why}${/[.]$/.test(why) ? "" : "."}`);
@@ -494,59 +598,103 @@ async function closeFlow(id) {
   }
   clearTimeout(slowT); clearTimeout(stuckT);
   unbusy();
-  await saveFlow(id);
-  return true;
+  return (await saveFlow(id)) !== "changed";
 }
 R.closeFlow = closeFlow;
 
-async function saveFlow(id) {
-  S.saving.add(id); S.busy += 1;
-  sheet.open("Saving the result", "Saving the result... Keep this page open.", IOS_HINT);
+// Save a closed motion's result. Returns "saved", "pending" (no connection, or
+// still saving after 20 s: the motion stays closed and the save goes on),
+// "changed" (re-opened or changed since it closed) or "failed".
+async function saveFlow(id, first) {
+  S.busy += 1;
+  const mine = sheet.open("Saving the result", first || "Saving the result... Keep this page open.", IOS_HINT);
+  const run = runSave(id);
   try {
-    const r = await withTimeout(saveResult(id), 20000);
-    // "Saved" only when a result really exists (another laptop may have saved
-    // it, or the motion may have been re-opened since).
-    if (r !== "saved" && !(await resultSaved(id))) {
-      sheet.status("Result not saved: the motion was re-opened or changed since it closed.");
-      sheet.hint("");
-      sheet.actions([["OK", () => sheet.close()]]);
-      return;
-    }
-    historyChanged();
-    sheet.close();
-    toast("Motion closed. Result saved.");
-    const p = S.polls.find((x) => x.id === id);
-    if (p && p.amends) {
-      setTimeout(() => {
-        const q = S.polls.find((x) => x.id === id);
-        const nums = R.numbers();
-        if (q && q.result && q.result.outcome === "pass") toast(`Amendment ${nums[id] ? nums[id].number : ""} passed. Edit the main motion's wording to include it before opening.`);
-      }, 2400);
-    }
+    const r = await withTimeout(run, 20000);
+    return await saveDone(id, r, mine);
   } catch (e) {
-    console.warn("save failed", e);
-    const kind = classify(e);
-    if (isLimit(e)) {
-      sheet.status(LIMIT_MSG);
-    } else if (kind === "refused") {
-      const why = (await rulesNeedUpdate()) ? DB_UPDATE_MSG : "the database refused it.";
-      sheet.status(`Result not saved: ${why}`);
-    } else {
-      sheet.status("Result not saved yet: no connection. It saves by itself when the connection is back.");
-      retryAt.set(id, 0);   // the next snapshot from the server tries again
+    // Slow, not failed (voting-22, G59): the save is still running. Say so,
+    // and say how it ended when it does; End meeting does not wait for it.
+    if (e && e.code === "timeout" && saveRuns.get(id) === run) {
+      sheet.status("Still saving: the connection is slow. Keep this page open.");
+      sheet.hint("");
+      sheet.actions([["Hide this message", () => sheet.close()]]);
+      run.then((r) => saveDone(id, r, mine), (e2) => saveFailed(id, e2, mine)).catch((e3) => console.warn("save", e3));
+      return "pending";
     }
-    sheet.hint("");
-    sheet.actions([["Try again", () => saveFlow(id)], ["Hide this message", () => sheet.close()]]);
+    return await saveFailed(id, e, mine);
   } finally {
-    S.saving.delete(id); S.busy -= 1;
+    S.busy -= 1;
     R.results();
   }
 }
 R.saveFlow = saveFlow;
+// A save that ended (mine: its sheet).
+async function saveDone(id, r, mine) {
+  try {
+    // "Saved" only when a result really exists (another laptop may have saved
+    // it, or the motion may have been re-opened since).
+    if (r !== "saved" && !(await resultSaved(id))) {
+      const text = "Result not saved: the motion was re-opened or changed since it closed.";
+      if (onMine(mine, text)) sheet.actions([["OK", () => sheet.close()]]);
+      else toast(text);
+      return "changed";
+    }
+  } catch (e) { return saveFailed(id, e, mine); }
+  historyChanged();
+  if (sheet.n === mine) sheet.close();
+  toast("Motion closed. Result saved.");
+  const p = S.polls.find((x) => x.id === id);
+  if (p && p.amends) {
+    setTimeout(() => {
+      const q = S.polls.find((x) => x.id === id);
+      if (!(q && q.result && q.result.outcome === "pass")) return;
+      // The main motion already voted has no Edit: the way to the amended
+      // wording is a re-vote (voting-22).
+      const main = S.polls.find((x) => x.id === q.amends);
+      const copy = main && main.supersededBy ? S.polls.find((x) => x.id === main.supersededBy && !x.deleted) : null;
+      if (main && main.status === "closed" && copy && copy.status === "draft") {
+        toast(`${cap(nameOf(q))} passed, but ${nameOf(main)} was already voted. Edit the wording of its re-vote to include it before opening.`);
+      } else if (main && main.status === "closed") {
+        toast(`${cap(nameOf(q))} passed, but ${nameOf(main)} was already voted. To vote on the amended wording, use Re-vote on ${nameOf(main)} and edit its wording before opening.`);
+      } else toast(`${cap(nameOf(q))} passed. Edit the main motion's wording to include it before opening.`);
+    }, 2400);
+  }
+  return "saved";
+}
+// A save that failed, with Try again (which joins a save still running).
+async function saveFailed(id, e, mine) {
+  console.warn("save failed", e);
+  let text, out = "failed";
+  if (isLimit(e)) text = LIMIT_MSG;
+  else if (classify(e) === "refused") text = `Result not saved: ${(await rulesNeedUpdate()) ? DB_UPDATE_MSG : "the database refused it."}`;
+  else {
+    text = "Result not saved yet: no connection. It saves by itself when the connection is back.";
+    out = "pending";
+    retryAt.set(id, 0);   // the next snapshot from the server tries again
+  }
+  if (onMine(mine, text)) sheet.actions([["Try again", () => saveFlow(id)], ["Hide this message", () => sheet.close()]]);
+  else toast(text);
+  return out;
+}
+// Say how a save ended on its own sheet (shown again if it was hidden).
+// False when another sheet has taken its place: the caller uses a toast.
+function onMine(mine, text) {
+  const shown = !$("sheet").classList.contains("hide");
+  if (sheet.n !== mine && shown) return false;
+  if (sheet.n !== mine || !shown) sheet.open("Saving the result", text, "");
+  else { sheet.status(text); sheet.hint(""); }
+  return true;
+}
 
 // A refused or failed action, in plain words.
 async function actionFailed(e, refusedText) {
   console.warn(e);
+  // Pressed before the console's data arrived (db.js assertLoaded, voting-22).
+  if (e && e.why === "loading") { toast(LOADING_MSG); return; }
+  // The server held something this laptop had not heard of yet (voting-22).
+  if (e && e.why === "other-open") { toast("Not opened: another laptop has a motion open. Close it first."); return; }
+  if (e && e.why === "changed") { toast("Not done: another laptop changed this motion a moment ago."); return; }
   if (isLimit(e)) { toast(LIMIT_MSG); return; }
   // The database gave up under the room's votes (voting-21): not the Wi-Fi.
   if (isBusy(e)) { toast("Not saved: the database is busy with the room's votes. Try again in a few seconds."); return; }
@@ -571,15 +719,91 @@ async function draftTrashedOpen() {
 }
 R.draftTrashedOpen = draftTrashedOpen;
 
+// An Open or Re-open from this laptop on its way to the server (voting-22,
+// G59). Since voting-22 both are transactions: the motion shows as open only
+// once the server has it, so End meeting pressed a moment after Open would
+// find nothing open, end the meeting, and the vote would then open in an
+// ended meeting. End meeting waits for it first (openingDone).
+function tracked(id, run) {
+  const o = { id, run };
+  S.opening = o;
+  const done = () => { if (S.opening === o) S.opening = null; };
+  run.then(done, done);
+  return run;
+}
+async function openingDone() {
+  const o = S.opening;
+  if (!o) return;
+  try { await withTimeout(o.run, 15000); } catch (e) { return; }
+  // Opened: the motions list hears of it a moment later.
+  for (let i = 0; i < 50 && (S.polls.find((x) => x.id === o.id) || {}).status !== "open"; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+R.openingDone = openingDone;
+
+// "motion 1", "amendment 1a" (its agenda number, else its saved one), else
+// "the main motion" / "the amendment"; cap() for the start of a sentence.
+function nameOf(p) {
+  if (!p) return "the motion";
+  const r = R.numbers()[p.id];
+  const num = (r && r.number) || (typeof p.number === "string" && p.number) || "";
+  return num ? `${p.amends ? "amendment" : "motion"} ${num}` : p.amends ? "the amendment" : "the main motion";
+}
+R.nameOf = nameOf;
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+// Opening or re-opening closes the motion that is open, with its result
+// saved: say so (voting-22), and say more when that is the motion this one
+// amends. Returns whether to go on. `again`: Re-open.
+function closeOthersOk(p, others, again) {
+  if (!others.length) return true;
+  // One nobody can see (an older page left it open in the Trash, or its
+  // meeting is in the Trash): name it, so nobody is asked about a motion they
+  // cannot find (voting-22).
+  const hidden = others.find((o) => o.deleted || inTrashedMeeting(o, currentMeetings()));
+  if (hidden) {
+    const t = String(hidden.text || "");
+    return confirm(`A motion in the Trash is still open: "${t.length > 80 ? t.slice(0, 80) + "..." : t}". Close it and continue?`);
+  }
+  const main = p.amends ? others.find((o) => o.id === p.amends) : null;
+  if (main) {
+    const mn = nameOf(main);
+    return confirm(`${cap(mn)} is open. ${again ? "Re-opening" : "Opening"} ${nameOf(p)} closes ${mn} now and saves its result, which phones and the projector show. Amendments are usually voted before the main motion opens. Close ${mn} and ${again ? "re-open" : "open"} the amendment?`);
+  }
+  return confirm(others.length === 1 ? `This closes ${nameOf(others[0])} and saves its result. Continue?` : "This closes the open motions and saves their results. Continue?");
+}
+
+// Its meeting is in the Trash (voting-22): restore the meeting first. Its
+// motions are not listed, but a second laptop's list may still offer one.
+function meetingTrashed(p) {
+  if (!inTrashedMeeting(p, currentMeetings())) return false;
+  toast("Its meeting is in the Trash. Restore the meeting first.");
+  return true;
+}
+
 // Open a draft motion (closing any other open motion first, with its result).
 async function openFlow(id) {
   const p = S.polls.find((x) => x.id === id) || {};
+  if (meetingTrashed(p)) return;
   const nums = R.numbers();
   const n = (x) => (nums[x] ? nums[x].number : "");
   const draftKids = S.polls.filter((a) => a.amends === id && !a.deleted && !a.archived && a.status === "draft");
   if (draftKids.length && !confirm(`Amendment ${n(draftKids[0].id)} hasn't been voted yet. Open the main motion anyway?`)) return;
   const main = p.amends ? S.polls.find((x) => x.id === p.amends) : null;
   if (main && main.status === "closed" && !confirm("The main motion has already been voted. Open this amendment anyway?")) return;
+  // An amendment passed: its change belongs in this motion's wording, which
+  // locks at the first vote (voting-22). A re-vote copy asks too.
+  const passed = p.status === "draft" ? passedAmendments(S.polls, id) : [];
+  if (passed.length) {
+    const names = passed.map(nameOf);
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+    const one = passed.length === 1;
+    if (!confirm(`${cap(list)} passed. Is ${one ? "its change" : "their change"} already in this motion's wording? OK opens the vote. Cancel lets you edit the wording first (it locks at the first vote).`)) {
+      toast(`Use Edit on ${nameOf(p).replace(/^the main motion$/, "this motion")} to put ${list}'s change${one ? "" : "s"} in.`);
+      return;
+    }
+  }
   let m = currentMeetings().find((x) => x.id === p.meetingId && !x.deleted);
   // Its meeting was left open from an earlier day: end it, and open this
   // motion (with its amendments) in today's meeting instead. A group with a
@@ -612,17 +836,22 @@ async function openFlow(id) {
   if (otherM) {
     const vote = S.polls.find((x) => x.status === "open" && x.meetingId === otherM.id && !x.deleted);
     const item = vote && n(vote.id) ? `item ${n(vote.id)}` : "a motion";
+    // The day it opened, when not today (voting-22): a vote left open overnight.
+    const since = vote && tsMillis(vote.openedAt) !== null && localDate(vote.openedAt) !== todayLocal() ? ` (opened ${dayTime(vote.openedAt)})` : "";
     const notToday = m.date !== todayLocal() ? `, which is dated ${niceDate(m.date)}, not today` : "";
-    if (!confirm(`${meetingLabel(otherM)} is still open${vote ? ` and its vote on ${item} is open` : ""}. Opening this ends that meeting${vote ? ", closes that vote and saves its result," : ""} and starts ${meetingLabel(m)}${notToday}. Continue?`)) return;
+    if (!confirm(`${meetingLabel(otherM)} is still open${vote ? ` and its vote on ${item} is open${since}` : ""}. Opening this ends that meeting${vote ? ", closes that vote and saves its result from every vote it has now," : ""} and starts ${meetingLabel(m)}${notToday}. Continue?`)) return;
     if (!(await R.endFlow(otherM.id))) return;
   } else if (m && m.status === "planned" && !R.confirmMeetingDate(m, "Open this motion and start the meeting today")) return;
   const drafted = await draftTrashedOpen();
   if (!drafted) return;
   const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
-  if (others.length && !confirm("This will close the currently open motion. Continue?")) return;
-  for (const o of others) { if (!(await closeFlow(o.id))) return; }
+  if (!closeOthersOk(p, others)) return;
+  for (const o of others) {
+    // Say what did not happen (voting-22, G59): the sheet says why.
+    if (!(await closeFlow(o.id))) { toast(`${cap(nameOf(p))} was not opened. Press Open again.`); return; }
+  }
   try {
-    await openPoll(id);
+    await tracked(id, openPoll(id));
     toast(m && m.status === "planned" ? "Meeting started and motion opened. Voters can vote now." : "Motion opened. Voters can vote now.");
   } catch (e) {
     if (e && e.why === "meeting-open") toast("Another meeting is still open. End it first (Meeting tab).");
@@ -634,16 +863,26 @@ R.openFlow = openFlow;
 // Re-open a closed motion with a reason (its result is saved first).
 async function reopenFlow(id, reason) {
   const p = S.polls.find((x) => x.id === id) || {};
+  if (meetingTrashed(p)) return false;
   const m = currentMeetings().find((x) => x.id === p.meetingId);
   if (m && m.status === "closed" && !confirm("This meeting has ended. Re-open anyway?")) return false;
+  // As Open asks (voting-22): the main motion was decided on its old wording.
+  const main = p.amends ? S.polls.find((x) => x.id === p.amends && !x.deleted) : null;
+  if (main && main.status === "closed") {
+    const mn = nameOf(main);
+    const then = main.supersededBy ? `put its change in the re-vote of ${mn} before opening that` : `use Re-vote on ${mn} to vote on the amended wording`;
+    if (!confirm(`${cap(mn)} has already been voted. Re-open ${nameOf(p)} anyway? If it passes, ${then}.`)) return false;
+  }
   const drafted = await draftTrashedOpen();
   if (!drafted) return false;
   const others = S.polls.filter((p) => p.status === "open" && p.id !== id && !drafted.has(p.id));
-  if (others.length && !confirm("This will close the currently open motion. Continue?")) return false;
-  for (const o of others) { if (!(await closeFlow(o.id))) return false; }
+  if (!closeOthersOk(p, others, true)) return false;
+  for (const o of others) {
+    if (!(await closeFlow(o.id))) { toast(`${cap(nameOf(p))} was not re-opened. Press Re-open again.`); return false; }
+  }
   S.busy += 1;
   try {
-    const r = await reopenMotion(id, reason);
+    const r = await tracked(id, reopenMotion(id, reason));
     if (r === "reopened") { S.reopenFor = null; historyChanged(); toast("Motion re-opened. Voters can vote again."); }
     return true;
   } catch (e) {
@@ -676,9 +915,10 @@ async function revoteFlow(id, reason) {
   } catch (e) {
     if (e && e.why === "replaced") toast("Not allowed: this motion was already replaced by a re-vote.");
     else if (e && e.why === "unsaved") toast("Save the result first, then start the re-vote.");
-    // The page already checked the result is saved and not replaced, so a
-    // refusal here means the rules that allow re-votes are not published yet.
-    else if (classify(e) === "refused") toast("This page needs a database update that has not been published yet. Re-vote is off until it is.");
+    // Another laptop re-opened it a moment ago (db.js read the server, voting-22, G59).
+    else if (e && e.why === "reopened") toast("Not done: this motion was re-opened on another laptop. Close it first, then start the re-vote.");
+    // "Needs a database update" only when the rules really are older.
+    else if (classify(e) === "refused") toast((await rulesNeedUpdate()) ? "This page needs a database update that has not been published yet. Re-vote is off until it is." : "Not allowed: the database refused the re-vote.");
     else await actionFailed(e, "Not allowed: the database refused the re-vote.");
     return null;
   } finally { S.busy -= 1; R.results(); }
@@ -694,7 +934,9 @@ async function runoffFlow(id, reason) {
     toast("Run-off ready. Open it when everyone is ready to vote again.");
     return newId;
   } catch (e) {
-    if (classify(e) === "refused") toast("This page needs a database update that has not been published yet. Run-off is off until it is.");
+    if (e && e.why === "replaced") toast("Not allowed: this question was already replaced by a re-vote or run-off.");
+    else if (e && e.why === "reopened") toast("Not done: this question was re-opened on another laptop. Close it first, then start the run-off.");
+    else if (classify(e) === "refused") toast((await rulesNeedUpdate()) ? "This page needs a database update that has not been published yet. Run-off is off until it is." : "Not allowed: the database refused the run-off.");
     else await actionFailed(e, "Not allowed: the database refused the run-off.");
     return null;
   } finally { S.busy -= 1; R.results(); }

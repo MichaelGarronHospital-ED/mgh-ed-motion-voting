@@ -4,11 +4,11 @@
 // for the change history.
 import {
   getLogPage, setLogName, classify, rulesNeedUpdate, DB_UPDATE_MSG, currentSettings, saveSettings, DEFAULT_RULE,
-  keepYears, purgeOldHistory, getSignInReports, tsMillis,
-} from "./db.js?v=voting-21";
-import { escapeHtml, toast } from "./util.js?v=voting-21";
-import { $, R } from "./admin-state.js?v=voting-21";
-import { logLine } from "./admin-results.js?v=voting-21";
+  keepYears, purgeOldHistory, getSignInReports, tsMillis, gateMissing,
+} from "./db.js?v=voting-22";
+import { escapeHtml, toast } from "./util.js?v=voting-22";
+import { $, R } from "./admin-state.js?v=voting-22";
+import { logLine } from "./admin-results.js?v=voting-22";
 
 const NAME_KEY = "mv_log_name", ASKED_KEY = "mv_log_name_asked";
 const store = {
@@ -77,11 +77,20 @@ function saveName(v) {
 }
 // ---- the voting rules ------------------------------------------------------------
 let formDirty = false;
+// The saved rules' updatedAt the form was filled from (voting-22): Save checks
+// the server still has it, so a form filled before another laptop saved never
+// puts its older values back. OWN: this laptop's own save, whose time has not
+// come back from the server yet.
+const OWN = {};
+let formBase = null;
 const DEFAULTS = { weights: DEFAULT_RULE.weights, quorumPercent: DEFAULT_RULE.quorumPercent,
   threshold: DEFAULT_RULE.threshold, tieRule: DEFAULT_RULE.tieRule, retentionYears: 7 };
 export function renderSettings(force) {
   if (formDirty && !force) return;
-  const st = { ...DEFAULTS, ...(currentSettings() || {}) };
+  const cs = currentSettings();
+  const at = cs ? (cs.updatedAt ?? null) : null;
+  if (!(formBase === OWN && at === null)) formBase = at;
+  const st = { ...DEFAULTS, ...(cs || {}) };
   $("w-1").value = st.weights["1"]; $("w-2").value = st.weights["2"]; $("w-c").value = st.weights.courtesy;
   $("q-pct").value = st.quorumPercent;
   $("threshold").value = st.threshold;
@@ -115,12 +124,28 @@ async function saveRules() {
     return;
   }
   err.classList.add("hide");
+  // The saved rules have not arrived yet: the form shows the defaults, which
+  // must never be saved over them (voting-22).
+  if (gateMissing().includes("settings")) { toast("Still loading the voting rules. Try again in a moment."); return; }
   $("settings-save").disabled = true;
   try {
-    await saveSettings(value);
+    // Right after this laptop's own save, before its time is back, no check.
+    const base = formBase === OWN ? undefined : formBase;
+    await saveSettings(value, base);
     formDirty = false;
+    // The form now holds what was saved: its time, if the server's answer is
+    // already here, else OWN until it comes (renderSettings).
+    const cs = currentSettings();
+    const at = cs ? (cs.updatedAt ?? null) : null;
+    formBase = at !== null && tsMillis(at) !== tsMillis(base) ? at : OWN;
     toast("Saved. Applies to motions opened from now on. Closed motions keep their results. The open motion keeps the rules it opened with.");
   } catch (e) {
+    if (e && e.why === "settings-moved") {
+      formDirty = false;
+      renderSettings(true);
+      toast("Not saved: another laptop changed the voting rules. The form now shows them. Make your change again.");
+      return;
+    }
     const why = classify(e) === "refused" ? ((await rulesNeedUpdate()) ? DB_UPDATE_MSG : "Not allowed: the database refused these settings.") : "Not saved: no connection. Try again.";
     toast(why);
   } finally { $("settings-save").disabled = false; }
@@ -173,7 +198,7 @@ export function signInReportText(r) {
   }
   const parts = Object.entries(per).map(([pg, whys]) =>
     `${pg}: ${Object.entries(whys).map(([w, n]) => `${n} \u00d7 ${w}`).join(", ")}`);
-  const when = tsMillis(r.at) ? new Date(tsMillis(r.at)).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Sending";
+  const when = tsMillis(r.at) ? new Date(tsMillis(r.at)).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "Sending";
   return `${when}. ${deviceName(r.device)}${r.acct === "leader" ? " (Admin password)" : ""}. ${parts.join("; ")}`;
 }
 async function loadSignIns() {

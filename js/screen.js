@@ -9,14 +9,14 @@
 //  Listens to config/live (the board), config/screen (the console's controls),
 //  config/roster (who is eligible) and the open motion's ballots (turnout).
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-21";
+import { ORG_NAME } from "./config.js?v=voting-22";
 import {
   watchMember, voterSignIn, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
-  isLeader, DB_SILENT_MSG, leaveRefusedAccount, edRefusals, edAccepted,
-} from "./db.js?v=voting-21";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
-import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-21";
+  isLeader, DB_SILENT_MSG, leaveRefusedAccount, edRefusals, edAccepted, rosterKnown,
+} from "./db.js?v=voting-22";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-22";
+import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-22";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "screen");   // fewer wrong passwords reach Google (signin-guard.js)
@@ -65,7 +65,8 @@ function start() {
     if (!(snap.metadata && snap.metadata.fromCache)) firstControls = false;
     render();
   }, failed);
-  onRosterOverrides(() => render());
+  // meta: hear the moment the list comes from the server (rosterKnown, voting-22).
+  onRosterOverrides(() => render(), { meta: true });
   setInterval(() => { if (timer) render(); }, 1000);
 }
 // The open meeting's check-ins (when check-in is on): "Checked in: 31 (in the room 25, remote 6)".
@@ -131,7 +132,9 @@ function render() {
     <span>${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}` : "Motion Voting"}</span></header>`;
   const open = board && board.open;
   const closedId = board && board.lastClosedId;
-  const closed = !open && closedId && board.results && board.results[closedId] ? board.results[closedId] : null;
+  // An entry with no wording (a part-entry from a laptop a step behind) is not shown (voting-22).
+  const entry = closedId && board.results ? board.results[closedId] : null;
+  const closed = !open && entry && typeof entry.text === "string" ? entry : null;
   let body;
   if (open) body = openHTML(open);
   else if (closed) body = closedHTML(closedId, closed);
@@ -170,7 +173,9 @@ function openHTML(open) {
   const title = `${open.number ? `Motion ${escapeHtml(open.number)}. ` : ""}Voting open`;
   const amend = open.amendsNumber ? `<p class="screen-sub">Amendment to motion ${escapeHtml(open.amendsNumber)}</p>` : "";
   let turnout = `<p class="screen-sub">Counting votes...</p>`, quorum = "", split = "";
-  if (votesLoaded) {
+  // Never before the list of who votes has arrived (voting-22): the built-in
+  // list would give a wrong turnout and quorum.
+  if (votesLoaded && rosterKnown()) {
     const r = resultOf({ id: open.id, status: "open", rule, threshold: open.threshold, kind: open.kind,
       options: open.options, optionIds: open.optionIds, seats: open.seats, style: open.style }, votes);
     const need = r.quorumNeeded, have = r.quorumCount, met = have >= need;
@@ -216,7 +221,7 @@ function closedHTML(id, e) {
       lateCount.set(id, st);
       setTimeout(async () => {
         if (!board || !board.results || !board.results[id] || board.results[id].result) return;
-        if (!isLeader(member)) { st.state = "failed"; render(); return; }
+        if (!isLeader(member) || !rosterKnown()) { st.state = "failed"; render(); return; }
         try { st.result = await withTimeout(countOnce(id), 15000); st.state = "done"; } catch (err) { st.state = "failed"; }
         render();
       }, 30000);

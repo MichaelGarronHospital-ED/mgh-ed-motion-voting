@@ -3,16 +3,16 @@
 // every motion with its result, every named ballot, and the roster, in one Excel
 // file; or the results on paper / as a PDF. Ballots are read fresh for every
 // motion (not just the one on screen), so the file is complete.
-import { ORG_NAME } from "./config.js?v=voting-21";
+import { ORG_NAME } from "./config.js?v=voting-22";
 import {
   weightForVote, groupForVote, getVotesFor, resolvedRoster, eligibleCount, quorumThreshold,
   resultOf, outcomeWords, sortMotions, currentRule, liveEligible, quorumNeededFor, weightIn,
   currentMeetings, agendaOrder, getLogForMeeting, tsMillis, getAttendanceOnce, ballotReceipt,
-  sharedDevices, sharedDeviceWords,
-} from "./db.js?v=voting-21";
-import { escapeHtml, labelOf, fmt, toast, voteWords } from "./util.js?v=voting-21";
-import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-21";
-import { $, S, R, catLabel, groupLabel, download, meetingLabel, niceDate } from "./admin-state.js?v=voting-21";
+  sharedDevices, sharedDeviceWords, todayLocal,
+} from "./db.js?v=voting-22";
+import { escapeHtml, labelOf, fmt, toast, voteWords } from "./util.js?v=voting-22";
+import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-22";
+import { $, S, R, catLabel, groupLabel, download, meetingLabel, niceDate } from "./admin-state.js?v=voting-22";
 
 export function wireRecords() {
   $("export-all").addEventListener("click", () => { closeMenu(); exportAll(); });
@@ -22,7 +22,6 @@ export function wireRecords() {
 }
 
 function closeMenu() { const m = $("export-menu"); if (m) m.open = false; }
-const today = () => new Date().toISOString().slice(0, 10);
 const statusWord = (p) => p.deleted ? "In trash" : p.status === "open" ? "Open" : p.status === "closed" ? "Closed" : "Draft";
 
 // Closed motions use their saved result; others are counted from their ballots.
@@ -82,7 +81,7 @@ async function exportAll() {
       { name: "Summary", rows: t.summary, widths: [26, 80] },
       { name: "Motions", rows: t.motions }, { name: "Ballots", rows: t.ballots }, { name: "Roster", rows: t.roster },
     ]);
-    download(new Blob([bytes], { type: XLSX_MIME }), `motion-voting-records-${today()}.xlsx`);
+    download(new Blob([bytes], { type: XLSX_MIME }), `motion-voting-records-${todayLocal()}.xlsx`);
     toast("Records downloaded.");
   } catch (e) { console.error(e); toast("Could not export. Check your connection and try again."); }
   finally { btn.classList.remove("busy"); }
@@ -220,7 +219,7 @@ export async function exportMeeting(meetingId) {
       { name: "Ballots", rows: t.ballots }, { name: "Attendance", rows: t.attendance }, { name: "Changes", rows: t.changes },
     ]);
     const slug = String(data.m.title || "meeting").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    download(new Blob([bytes], { type: XLSX_MIME }), `motion-voting-${data.m.date || today()}-${slug}.xlsx`);
+    download(new Blob([bytes], { type: XLSX_MIME }), `motion-voting-${data.m.date || todayLocal()}-${slug}.xlsx`);
     toast("Meeting records downloaded.");
   } catch (e) { console.error(e); toast("Could not export. Check your connection and try again."); }
   finally { btn.disabled = false; }

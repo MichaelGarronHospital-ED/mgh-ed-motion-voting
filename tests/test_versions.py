@@ -200,7 +200,7 @@ class TestVersions(unittest.TestCase):
         prev = json.loads((h.HERE / "previous-imports.json").read_text())
         self.assertNotEqual(prev["from"], version(), "run: python3 tests/set_version.py --snapshot")
         with h.serve() as base, sync_playwright() as p:
-            b = p.chromium.launch()
+            b = p.chromium.launch(**h.LAUNCH)
             pg = b.new_page()
             errs = []
             h.wire(pg, errs)
@@ -220,7 +220,7 @@ class TestVersions(unittest.TestCase):
         if h.BASE_URL:
             self.skipTest("checks this folder's scripts, not a deployed site")
         with h.serve() as base, sync_playwright() as p:
-            b = p.chromium.launch()
+            b = p.chromium.launch(**h.LAUNCH)
 
             def with_live_page(name, signed_in=None):
                 pg = b.new_page()
@@ -268,7 +268,7 @@ class TestVersions(unittest.TestCase):
         js/db.js), so a page asking for another one fails here too."""
         from playwright.sync_api import sync_playwright
         with h.serve() as base, sync_playwright() as p:
-            b = p.chromium.launch()
+            b = p.chromium.launch(**h.LAUNCH)
             pg = b.new_page()
             errs = []
             h.wire(pg, errs)
@@ -285,7 +285,7 @@ class TestVersions(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         v = version()
         with h.serve() as base, sync_playwright() as p:
-            b = p.chromium.launch()
+            b = p.chromium.launch(**h.LAUNCH)
             for page in PAGES:
                 pg = b.new_page()
                 errs, urls = [], []

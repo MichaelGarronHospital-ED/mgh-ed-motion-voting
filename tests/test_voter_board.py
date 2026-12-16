@@ -921,6 +921,21 @@ class TestBoardLogic(Base):
             return { shown: open({}) && open({}).id, archived: open({ archived: true }), deleted: open({ deleted: true }) };""")
         self.assertEqual(r, {"shown": "p1", "archived": None, "deleted": None})
 
+    def test_last_closed_never_falls_back_to_an_older_motion(self):
+        """The motion closed last in the Trash or archived: the projector waits
+        (lastClosedId null), never puts up the verdict before it (voting-22)."""
+        r = self.board("""
+            const c1 = P('c1', { closedAt: ts(1000000) }), c2 = P('c2', { closedAt: ts(2000000) });
+            const last = (polls) => b.buildBoard(polls, []).lastClosedId;
+            return {
+              both: last([c1, c2]),
+              c2Trashed: last([c1, { ...c2, deleted: true }]),
+              c2Archived: last([c1, { ...c2, archived: true }]),
+              c1Trashed: last([{ ...c1, deleted: true }, c2]),
+              c2Reopened: last([c1, { ...c2, status: 'open' }]),
+            };""")
+        self.assertEqual(r, {"both": "c2", "c2Trashed": None, "c2Archived": None, "c1Trashed": "c2", "c2Reopened": "c1"})
+
     def test_board_results_follow_the_agenda_not_the_list(self):
         r = self.board("""
             const m = { id: 'm1', status: 'closed', endedAt: ts(5000000) };
@@ -1054,6 +1069,10 @@ class TestRevote(Base):
         wait_result(pg)
         pg.wait_for_timeout(200)
         pg.evaluate("window.__store.fail('polls/p1', 'permission-denied', 'w')")
+        # Older rules do not answer this page's rulesVersion (rulesNeedUpdate):
+        # since voting-22 (G59) the database-update text needs that, and any
+        # other refusal says the database refused the re-vote.
+        pg.evaluate("window.__store.fail('rulesVersion', 'permission-denied', 'r')")
         pg.click("#r-revote")
         pg.fill("#revote-reason", "Wrong names.")
         pg.click("#revote-go")
@@ -1650,6 +1669,96 @@ class TestVoterRedraw(Base):
         pg.wait_for_selector('button[data-c="favour"]:not([disabled])')
         pg.wait_for_timeout(100)
         self.assertNotEqual(pg.evaluate("document.activeElement.tagName"), "BODY")
+
+
+# Fixed evening times (voting-22). 2026-12-13 00:30 UTC is 7:30 pm on Dec 12 in
+# Toronto; 2026-10-15 02:30 UTC is 10:30 pm on Oct 14.
+DEC12_630PM = 1797118200000    # Date.UTC(2026, 11, 12, 23, 30)
+DEC12_730PM = 1797121800000    # Date.UTC(2026, 11, 13, 0, 30)
+OCT14_1030PM = 1792031400000   # Date.UTC(2026, 9, 15, 2, 30)
+OCT20_NOON = 1792512000000     # Date.UTC(2026, 9, 20, 16, 0)
+
+
+class TestDatesInAnyZone(Base):
+    """Stored and compared dates are Toronto dates (count.js localDate,
+    ED_TIME_ZONE) on every device, whatever its own zone. Pages here are opened
+    in other zones with fixed evening times, so a date taken in UTC or in the
+    device's zone fails on any test machine."""
+    allowed_errors = ("permission-denied", "unavailable")
+
+    def zone_page(self, zone):
+        pg = self.browser.new_page(timezone_id=zone)
+        h.wire(pg, self.errors)
+        self.addCleanup(pg.close)
+        return pg
+
+    def test_dates_are_toronto_dates_in_any_zone(self):
+        for zone in ("UTC", "Europe/London", "Asia/Tokyo", "America/Vancouver"):
+            pg = self.zone_page(zone)
+            h.open_voter(pg, self.base)
+            r = pg.evaluate("""async ([a, b]) => {
+                const c = await import('./js/count.js?v=' + window.__V);
+                const bd = await import('./js/board.js?v=' + window.__V);
+                const ts = (ms) => window.__store.ts(ms);
+                const P = (id, ms) => ({ id, text: 'Motion ' + id, status: 'closed', archived: false, deleted: false, order: 0,
+                                         closedAt: ts(ms), createdAt: ts(ms - 60000) });
+                return { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, tz: c.ED_TIME_ZONE,
+                         day: c.localDate(b), early: c.localDate(a), fromTs: c.localDate(ts(b)),
+                         board: Object.keys(bd.buildBoard([P('six', a), P('seven', b)], []).results).sort() };
+            }""", [DEC12_630PM, DEC12_730PM])
+            self.assertEqual(r["zone"], zone)
+            self.assertEqual((r["day"], r["early"], r["fromTs"]), ("2026-12-12",) * 3, zone)
+            # both closed on Dec 12 in Toronto: both stay on the voters' board
+            self.assertEqual(r["board"], ["seven", "six"], zone)
+            self.assertEqual(r["tz"], "America/Toronto")
+
+    def test_consoles_in_other_time_zones_agree_on_dates(self):
+        """An older motion with no meeting that closed at 10:30 pm in Toronto
+        is dated Oct 14 in past results by a console in Toronto and by one in
+        London. The London console finds the history the Toronto one wrote
+        current (writes nothing), and what London builds never makes the
+        Toronto console say past results are out of date."""
+        def console(zone, seed, clock=False):
+            pg = self.zone_page(zone)
+            if clock:
+                pg.clock.install()
+            h.load_admin(pg, self.base)
+            seed_closed_saved(pg, "e1", OCT14_1030PM, text="Older motion")
+            seed_closed_saved(pg, "e2", OCT20_NOON, text="Later motion")
+            seed(pg)
+            h.unlock_admin(pg)
+            pg.wait_for_selector("#console:not(.hide)")
+            pg.wait_for_function("() => window.__store.get('config/live') !== null && window.__store.get('config/history') !== null")
+            pg.wait_for_timeout(500)
+            return pg
+
+        def dates(pg):
+            return [(e["id"], e["meetingDate"]) for e in h.get(pg, "config/history")["entries"]]
+
+        # The Toronto console builds the board and past results on load.
+        toronto = console("America/Toronto", lambda pg: None, clock=True)
+        self.assertEqual(dates(toronto), [("e1", "2026-10-14")])
+        # The London console signs in to the same database (what Toronto wrote).
+        wrote = {p: h.get(toronto, p) for p in ("config/live", "config/history")}
+        london = console("Europe/London", lambda pg: [h.seed(pg, p, d) for p, d in wrote.items()])
+        self.assertEqual(dates(london), [("e1", "2026-10-14")])
+        self.assertEqual(h.writes(london, "config/history"), 0)
+        self.assertEqual(h.writes(london, "config/live"), 0)
+        built = london.evaluate("""async () => {
+            const b = await import('./js/board.js?v=' + window.__V);
+            const st = window.__store.dump();
+            const polls = Object.entries(st).filter(([k]) => /^polls\\/[^/]+$/.test(k)).map(([k, v]) => ({ id: k.split('/')[1], ...v }));
+            const bd = b.buildBoard(polls, []);
+            return b.buildHistory(polls, [], bd).entries.map((e) => [e.id, e.meetingDate]);
+        }""")
+        self.assertEqual(built, [["e1", "2026-10-14"]])
+        # What the London console holds reaches the Toronto console's database.
+        h.seed(toronto, "config/history", h.get(london, "config/history"))
+        toronto.clock.fast_forward(15000)
+        toronto.wait_for_timeout(300)
+        for pg in (toronto, london):
+            self.assertNotIn("out of date", pg.inner_text("#banners"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

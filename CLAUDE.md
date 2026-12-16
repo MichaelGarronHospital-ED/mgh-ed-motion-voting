@@ -135,8 +135,8 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the dashboard link. All three pages carry `<meta name="robots" content="noindex">`.
   Its header ends with **Log out** (words, the ED tools' standard since voting-15; it was
   a lock icon): "Logging out…", waits for a save, asks first while a meeting is open
-  (one sign-in per browser: the projector and voting pages go too), then the gate says
-  "You are logged out." The `lock` icon now only means saved or frozen.
+  (one sign-in per browser: the projector and voting pages go too) or details typed are
+  not saved yet (voting-22), then the gate says "You are logged out." The `lock` icon now only means saved or frozen.
 - **"Admin" is the word people see** (since step 11, Oct 2026; it was "Leadership"): the
   Admin password, the Admin console, Admin only. Code and data keep the old names: the
   account `leadership@mgh-ed-voting.invalid`, `LEADER_UID`, `isLeader`, `by: "leadership"`
@@ -173,6 +173,24 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   focus and tap, Escape closes; one `wireInfo` for the page), `iconBtn` (icon-only buttons
   always get `aria-label` and `title`) and `wireMenus` (`<details class="menu">` drop-downs).
   In the page, `data-icon` and `<span data-info>` are filled in by `admin.js`.
+  `admin-state.js` also keeps what is typed and not saved yet (voting-22, G70: `setDraft`, `draftOf`,
+  `clearDraft`, `hasDrafts`): the meeting's Edit details (`meeting:<id>`), a motion's
+  Details (mover, seconder, notes: `row:<id>`), a new amendment (`amend:<id>`) and
+  Attendance's Add someone (`att:<id>`) are recorded as they are typed, so a redraw from
+  the stored values (a vote arriving, a tab switch, focus leaving) never drops them. The
+  form is drawn from the draft, stays open (a Details fold too; open folds are kept
+  through redraws anyway) and says "Not saved yet. Press Save details." A field typed
+  back to what is stored is no longer a draft; Save details clears it. Log out asks
+  first while there is one ("Details you typed are not saved yet.", focus on Stay), and
+  so does closing the tab; once "Log out anyway" is chosen the reload that follows does
+  not ask again (`leaving` in `admin.js`). A draft counts (`hasDrafts`) only while its
+  form can still be reached, as each module says for its prefix (`draftReachable`): a
+  motion not archived or in the Trash, a meeting not in the Trash, the Add amendment or
+  Add someone form that is open for it. One moved to the Trash or replaced by another
+  form is not asked about (restored, its typed words come back). While a field in the Motions list has focus the list is not
+  redrawn, but each row's Open, Close, Re-open and Re-vote buttons follow the console's
+  state in place, so a Close waiting for an opening to reach the server works as soon
+  as it does.
   `js/util.js` → helpers shared by both pages (and the line icons), and since voting-21
   the version checks every page runs: `watchRelease` (another version on the site) and
   `sayIfMixedPage` (the page's `mv-version` differs from its code).
@@ -288,8 +306,27 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Both documents are built from the motions alone (`board.js`), patched
   by field path inside every action that changes them (`boardPatch`), and written whole
   only by `healBoard` (on console load, "Save result now", and "Fix it"; never while
-  writes are pending; at most every 30 s). A console never rewrites the board on its
-  own: if it is out of date for 10 s it shows "Fix it". Never put a server time inside an
+  writes are pending; at most every 30 s). Since voting-22 `healBoard` builds from the
+  motions and meetings read from the server just then (never this laptop's list, which
+  may be a step behind another laptop's Open) and writes, in a transaction, only if the
+  board's `changedAt` did not move while it read; otherwise it writes nothing and returns
+  "moved" ("The board changed on another laptop. Check again in a moment."). A console
+  never rewrites the board on its own: if it is out of date for 10 s it shows "Fix it".
+  **A laptop a step behind never undoes another's change (voting-22, G13).** Open,
+  Re-open, Archive and Trash are transactions that read the server first (`db.js
+  boardTx`): the motion must still have the status this console saw (why `changed`), and
+  Open and Re-open refuse while the board names another motion still open on the server
+  (why `other-open`; a board naming a motion already closed is no reason). Offline they
+  fail at once instead of waiting to land later, and of two laptops pressing Open at
+  once only one wins. The rules back this: an open motion is never archived, nor moved to
+  the Trash once it has a vote, and a draft or closed motion opens only while the board,
+  as it was before the write, names no other motion still open (`noOtherOpen`). The
+  console says "No connection" whenever its motions come from the cache after loading.
+  Settings' Save is a transaction that refuses (why `settings-moved`) when the saved
+  rules changed since the form was filled (its `updatedAt`), and says "Still loading"
+  before they arrive. Wording edits, Unarchive, Restore, agenda moves, meetings, re-vote
+  and run-off stay batches. Phones and the projector skip a results entry with no
+  `text` (a part-entry a laptop a step behind can leave). Never put a server time inside an
   array (Firestore refuses it): `results` is a map keyed by motion id. Phones have no
   fallback: until the console first creates `config/live`, nothing is open for them.
 - **Sending a vote (voting-21, `vote.js` submit).** A tap shows at once: the tile gets
@@ -321,6 +358,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   goes right after the original (`order` + 0.5), into another meeting last at the main
   level (`agendaEnd`); the copy never carries a `number`. Re-open is for "closed by
   mistake".
+- **Amendments are voted before their motion** (voting-22, console prompts only).
+  `count.js passedAmendments` (amendments with a saved "pass", not trashed or replaced;
+  for a re-vote copy also the original's that passed after it opened) drives the
+  "An amendment to this motion passed" hint (Motions row, Results draft card) and Open's
+  question "Is its change already in this motion's wording?". Opening an amendment of an
+  open motion, or any close-to-open, says the closed motion's result is saved; an
+  amendment passed (or re-opened) after its motion was voted points to Re-vote.
 - **Agenda numbers are kept** (voting-21, `count.js agendaOrder`). Once a motion opens,
   the number saved then (`number`, written by `openPoll`) is its number everywhere, for
   good: console rows and questions, phones, the projector, voters' earlier results,
@@ -350,9 +394,48 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   from `order` and `amends` (`count.js agendaOrder`, kept as above) and are saved as
   `number` when a motion opens. The board shows the open meeting, else the one that ended
   last (never a trashed or archived one). One meeting open at a time; End meeting closes
-  the open motion with its result first. "Delete meeting permanently" works only from the
+  the open motion with its result first. **The one open meeting is checked against the
+  server** (voting-22, G97): Start, Resume and an Open that starts its meeting are
+  transactions that read the board (`db.js refuseOtherMeeting`); if it names another
+  meeting still open on the server they refuse before writing (why `meeting-open`,
+  "Another meeting is still open. End it first."), so two laptops never leave two
+  meetings open. A board a step behind (naming a meeting already ended) is no reason to
+  refuse. Start fails at once offline, as Close does. **End and Trash read the meeting on
+  the server too** (voting-22, G70): End meeting leaves a meeting another laptop already
+  ended as it is (its `endedAt` and the change history do not change; `endMeeting`
+  returns false), Start leaves one already started or ended (`startMeeting` returns false;
+  only Resume opens an ended meeting again), and an open meeting never goes to the Trash
+  (`setMeetingDeleted` refuses with why `meeting-open`, from the console's list and again
+  in the transaction: "End the meeting first."). End and Trash, like Start, fail at once
+  offline; Restore is one write as before. While someone types in Edit details the
+  Meeting card's status, Start or End and Trash are redrawn in place (the fields are not),
+  and Start, End and Trash look at the meeting again when pressed: if another laptop
+  changed it, they say so ("This meeting was started on another laptop.") instead of
+  acting. The Meeting tab names every open
+  meeting when two or more are open (older pages, leftovers). **Resume meeting**
+  (`resumeMeeting`): a meeting that started and ended today and is not in the Trash can be opened
+  again after a question (an End pressed by mistake or too early), ending any other open
+  meeting first as Start does; it keeps its first `startedAt`, clears `endedAt`, logs
+  "Meeting resumed", and phones get check-in back. An earlier day's meeting is never
+  offered. **A vote left open past its meeting** (opened before today and more than 8
+  hours ago, `admin-state.js voteLeftOpenAt`) keeps taking votes from anyone with the ED
+  password: a line at the top of every tab says since when, Who voted adds "Last change"
+  (the ballot's `lastAt`, the server's time) so a late vote can be removed before Close,
+  and Start, Open and Add motion name that vote with the day it opened before ending its
+  meeting. Nothing counts only the votes before a time (that would change how votes are
+  counted). Motion rows and those questions show the day with a time that was not today
+  (`count.js dayTime`; `clockTime` stays as it is for the modules that import it). "Delete meeting permanently" works only from the
   Trash: motions first, the meeting last, so running it again finishes a half-done delete.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
+  **Trashing a meeting hides its motions with it** (voting-22, G20), except one still
+  open, which stays under "Earlier motions" with Close and "Its meeting is in the Trash".
+  The motions are not written: Restore brings them all back as they were. The confirm and
+  the Meetings in Trash row count them; Open and Re-open refuse a motion whose meeting is
+  in the Trash ("Restore the meeting first"), and the Results picker leaves them out.
+  Stored and compared dates are Toronto dates (`count.js localDate`, `ED_TIME_ZONE`),
+  whatever the device's zone (voting-22): past results, the board's day, today's
+  meeting, "Earlier motions" and file names agree on every laptop; times on screen are
+  the device's own. Change history and sign-in problem lines always show the year.
   **The console's meeting on screen follows the date** (voting-21, `selectedMeeting`):
   this laptop's pick (`pinMeeting`, kept for that day only), else the open one, else a
   planned one dated today, else one that ended today, else the next planned one, else the
@@ -368,8 +451,24 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   phones. It keeps its `number`, so that number is not handed on. A first vote that lands
   meanwhile refuses it (why `voted`). One an older console left open in the Trash with no
   vote comes back from Restore as a draft, and Open, Re-open and End meeting make it a
-  draft first (`admin.js draftTrashedOpen`) instead of closing it. Amendments go to the
+  draft first (`admin.js draftTrashedOpen`) instead of closing it. **An open motion with
+  a vote cannot go to the Trash; close it first** (voting-22, G20): no Delete on its row,
+  `trashPoll` refuses (why `voted`), `purgePoll` refuses any open motion (why `open`), and
+  the rules never let a write leave a motion open in the Trash (`openInTrash`: no Trash
+  while open, no Open or Re-open while in the Trash; one an older page left so can still
+  be closed, restored or edited). Such a leftover shows in the Trash as "Still open" with
+  Close and no Delete permanently, Open and Re-open name it ("A motion in the Trash is
+  still open"), and a meeting holding one is not trashed. Delete of a motion refuses while
+  one of its amendments is being voted, so nothing in the group goes. Amendments go to the
   Trash before their motion, deepest first, so none stands alone as a motion on the way.
+  **The projector shows the last closed motion's verdict only while that motion is
+  visible** (`board.js buildBoard`, voting-22): `lastClosedId` is the motion closed last,
+  Trash and Archived included, or null when that one is hidden, so the projector waits
+  (QR code) and never puts up the motion before it as the latest; phones drop the "Latest
+  result" tag the same way. `closeMotion` writes null for a motion closed in the Trash.
+  Trash and Archive of a saved result ask first and say when the projector goes back to
+  the QR code. Known limit: once that motion is deleted permanently, the board falls back
+  to the one before (nothing remembers the newer close).
   Archived and Trash rows show the saved number and meeting. Console toasts stay up as
   long as it takes to read them (`util.js toastMs`: about 2 s for a short one, up to
   12 s). Up/Down steps over an archived motion (fix round 11: it keeps its place and
@@ -425,20 +524,57 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the live count", and never a verdict before the result is saved (or, with an Admin
   sign-in only, counted once after 30 s; with the ED password it waits). Its timer never
   closes a vote.
-- **The console waits for its data (the load gate).** Nothing that saves a result, and no
-  Open or Close, runs until roster, settings and motions have each arrived from the
-  server. Every wait has a plain message for refused, offline and timeout (no bare
+- **The console waits for its data (the load gate).** No change in the console runs
+  until roster, settings, motions and meetings have each arrived from the server: not
+  only saving a result, Open and Close, but every meeting action (Save details, Trash,
+  Restore, Delete permanently, Add meeting) and every new motion or pasted agenda
+  (voting-22; before it, a Restore in the first seconds rebuilt the voters' screen from
+  an empty list). Their buttons stay off until then, and `assertLoaded()` in `db.js`
+  (called by `withBoard`, `healBoard`, `writeHistory`, `purgeMeeting`, `createMeeting`,
+  `addPoll`, `addPolls`) refuses with `why: "loading"` on a page that declared a gate;
+  the voter page, the projector and the rules tests declare none, so it does nothing
+  there. The Meeting card says "Loading meetings and motions…" (never "Add your first
+  meeting" before the server has said there are none), and an unsaved count (Results,
+  Who voted, the projector) says "Counting votes" until the list of who votes has
+  arrived (`R.rosterKnown`, `db.js rosterKnown`). After 15 s the banner says the
+  connection is slow, or "No connection" only when the browser reports being offline.
+  Every wait has a plain message for refused, offline and timeout (no bare
   "Loading"). A page newer than the published rules says it "needs a database update"
   (`DB_UPDATE_MSG`): on load, and after any refusal, `rulesNeedUpdate()` reads the change
   log and gets `rulesVersion/<RULES_NEEDED>` (`js/config.js`); the rules answer that only
   for numbers up to their own, so rules not yet published or rolled back show the banner
   even when the Admin account can still read everything.
+- **A lost answer is not a failure (voting-22, G59).** A change can land on the server
+  while its answer is lost (Wi-Fi drops, the laptop roams); Firebase then sends a batch
+  again (the rules refuse the copy: its change-log entry already exists) or runs a
+  transaction again (that run sees its own change: Open says "changed", Close "already
+  closed"). Before the console says an action failed, it looks for that action's log
+  entry on the server (`db.js commitLogged` for batches, `loggedTx` for transactions:
+  the entry's id is made once on the laptop and every run writes the same one, so a run
+  again never adds a second entry). A batch or transaction is all or nothing, so if the
+  entry is there the action worked. Every write that logs goes through one of the two.
+  Start and End meeting (transactions since G70) find the meeting already started or
+  ended on the run after a lost answer: `ownMeetingTx` checks the log entry, so this
+  laptop is told "Meeting started." or "Meeting ended.", not "on another laptop". Trash
+  writes nothing when the meeting is already in the Trash, so it never logs twice.
+  `saveResult` refused because another save of the same result won returns "skipped";
+  the console runs one save per motion (`admin.js runSave`): Try again, Save result now
+  and the retry join a save still running, and after 20 s the sheet says "Still saving"
+  and later how it ended (End meeting does not wait for it). A motion found already
+  closed (another laptop, or this one's lost answer) is the goal reached: its result is
+  saved and End meeting, Open and Start carry on. "Not closed: no connection" waits for
+  Try again or Cancel inside the same action, so Try again finishes it; a cancelled or
+  failed close says what did not happen ("The meeting was not ended."). End meeting
+  waits for an Open or Re-open from this laptop still on its way (`openingDone`), so it
+  never ends the meeting with that vote left open. Re-vote and Run-off refused because
+  another laptop re-opened or replaced the motion say so (why `reopened`, `replaced`);
+  "needs a database update" only when `rulesNeedUpdate()` says so.
 - **Rules first, then the page.** Each upgrade step's rules are published before its page
   is merged, and are written so the previous page still works with them. One exception,
   voting-14 (closed ballots Admin only): a rule that takes a read away goes the other way,
   page first, because an older projector page treated the refusal as a sign-out.
   A release whose page needs a rules change raises the number in the rules'
-  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 21 since voting-21),
+  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 22 since voting-22),
   the rules first.
 - **All asset paths are relative**: never hardcode `/mgh-ed-motion-voting/`, so
   the app keeps working wherever it's served.
@@ -455,6 +591,19 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   on each redraw. Each message is said once, when it is new, through `announce` /
   `notify` in `vote.js` (the `#sr-say` line outside `#app`); the voter page's toast is
   hidden from screen readers so nothing is read twice. Names in the picker are buttons.
+- **The console's redraws wait for the mouse** (voting-22, `admin-state.js holdable`).
+  Listener redraws go through `R.*`, at most once per frame (`admin.js soon`). While a
+  click is pressed (`pointerdown` to `pointerup`, at most 3 s) they wait and run once
+  right after it, so a click on Close voting or End meeting is never lost to a vote
+  arriving. Who voted (with the count above it) and the Physicians tab also wait while
+  the mouse is in them and moved in the last 1.5 s (at most 10 s): a new ballot or
+  write-in never moves the row being aimed at. Remove a vote names the person and the
+  vote; a category tap shows at once and its toast names the person. A redraw that
+  would draw the same thing is skipped (`renderMotions`, `renderMeeting`, the Results
+  picker, `setBanner`, a live region), and past the first vote a vote count going up
+  does not redraw the Motions or Meeting tab or recheck the board. Redraws from a
+  listener or an answer go through `R.*`, never a module's own render function, or they
+  would not wait; a click's own handler may draw at once.
 - **Everything stored is shown as text.** Ballot fields are typed by voters, so any
   value put into `innerHTML` goes through `escapeHtml` (js/util.js). Both pages
   also carry a Content-Security-Policy `<meta>`: a new script host or Firebase

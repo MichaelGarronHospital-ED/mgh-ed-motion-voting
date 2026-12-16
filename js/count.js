@@ -246,17 +246,55 @@ export function tsMillis(t) {
 }
 export function sameTime(a, b) { return tsMillis(a) === tsMillis(b); }
 // "12:14" in the device's local time.
+// One formatter, made once (voting-22): the console shows two times per motion
+// row. The same words as toLocaleTimeString with these options.
+let clockFormat = null;
 export function clockTime(t) {
   const ms = tsMillis(t);
   if (ms === null) return "";
-  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (!clockFormat) clockFormat = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+  return clockFormat.format(new Date(ms));
 }
-// Local calendar date YYYY-MM-DD of a stored time.
+// The ED's time zone. Every stored or compared date (past results, the board's
+// day, today's meeting, "Earlier motions") is the calendar date there, so two
+// laptops in different zones agree (voting-22). Clock times on screen
+// (clockTime) stay in the device's own zone.
+export const ED_TIME_ZONE = "America/Toronto";
+let edDateFormat;
+function edDateParts(d) {
+  if (edDateFormat === undefined) {
+    try {
+      edDateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: ED_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" });
+    } catch (e) { edDateFormat = null; }
+  }
+  if (!edDateFormat) return null;
+  try {
+    const p = Object.fromEntries(edDateFormat.formatToParts(d).map((x) => [x.type, x.value]));
+    return p.year && p.month && p.day ? p : null;
+  } catch (e) { return null; }
+}
+// Calendar date YYYY-MM-DD of a stored time, in the ED's zone (a browser that
+// cannot work that out uses the device's own date).
 export function localDate(t) {
   const ms = tsMillis(t);
   if (ms === null) return "";
   const d = new Date(ms);
+  const p = edDateParts(d);
+  if (p) return `${p.year}-${p.month}-${p.day}`;
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+// A time with its day when that was not today (voting-22): "7:40 PM" today,
+// "Fri, Dec 11, 7:40 PM" on another day, with the year when it was another
+// year. The day is the ED's (localDate), the time the device's (clockTime).
+export function dayTime(t, now = Date.now()) {
+  const ms = tsMillis(t);
+  if (ms === null) return "";
+  const d = localDate(ms), today = localDate(now);
+  if (d === today) return clockTime(ms);
+  const [y, m, day] = d.split("-").map(Number);
+  const date = new Date(y, m - 1, day).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric",
+    ...(d.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) });
+  return `${date}, ${clockTime(ms)}`;
 }
 
 // ---- order ---------------------------------------------------------------------
@@ -447,6 +485,28 @@ export function groupOpened(polls, id) {
 export function draftsToMove(polls, topId) {
   return groupOpened(polls, topId) ? [] : groupIds(polls, topId);
 }
+// The amendments of a motion that passed (voting-22): a saved "pass" result,
+// not in the Trash, not replaced by a re-vote. For a re-vote copy, also the
+// amendments of the motion it re-votes (and so on back) that passed after
+// that motion opened: its wording, copied from the original, never had them.
+// One voted before the original opened was put in its wording then.
+// Returns the amendments, by their place on the agenda.
+export function passedAmendments(polls, id) {
+  const byId = Object.fromEntries(polls.map((p) => [p.id, p]));
+  const passed = (a) => !a.deleted && !a.supersededBy && a.result && a.result.outcome === "pass";
+  const out = polls.filter((a) => a.amends === id && passed(a));
+  const seen = new Set([id]);
+  let anc = byId[id] && byId[id].revoteOf ? byId[byId[id].revoteOf] : null;
+  while (anc && !seen.has(anc.id)) {
+    seen.add(anc.id);
+    const opened = tsMillis(anc.openedAt);
+    const from = anc;
+    polls.filter((a) => a.amends === from.id && passed(a) && !(opened && tsMillis(a.closedAt) && tsMillis(a.closedAt) < opened))
+      .forEach((a) => out.push(a));
+    anc = anc.revoteOf ? byId[anc.revoteOf] : null;
+  }
+  return out.sort((x, y) => (Number(x.order) || 0) - (Number(y.order) || 0));
+}
 // Agenda numbers to save (voting-21): opened motions in a meeting (open or
 // closed, not in the Trash) whose number on the agenda is not the one saved.
 // That is a motion with none (closed in Earlier motions, then moved into a
@@ -512,8 +572,8 @@ export function parseAgenda(text) {
   });
   return { rows, tooMany: lines.length > 50 };
 }
-// Today's local date as YYYY-MM-DD (meeting dates are local text, so time
-// zones never shift them).
+// Today's date in the ED's zone as YYYY-MM-DD (meeting dates are local text,
+// so time zones never shift them).
 export function todayLocal() { return localDate(Date.now()); }
 
 // ---- vote receipts (voting upgrade, step 7) ------------------------------------------

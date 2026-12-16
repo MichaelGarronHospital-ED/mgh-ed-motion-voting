@@ -3,16 +3,21 @@
 import {
   onVotesFor, clearVote, weightForVote, groupForVote, resultOf, outcomeWords, outcomeKind, clockTime,
   classify, rulesNeedUpdate, DB_UPDATE_MSG, sortMotions, getVotesFor, getLogFor, currentMeetings,
-} from "./db.js?v=voting-21";
-import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-21";
-import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-21";
-import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping } from "./admin-state.js?v=voting-21";
-import { tsMillis } from "./count.js?v=voting-21";
+  passedAmendments, dayTime,
+} from "./db.js?v=voting-22";
+import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-22";
+import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-22";
+import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping, inTrashedMeeting, voteLeftOpenAt } from "./admin-state.js?v=voting-22";
+import { tsMillis } from "./count.js?v=voting-22";
 
 let hideLive = false;
 try { hideLive = localStorage.getItem("mv_hide_live") === "1"; } catch (e) { /* private mode */ }
 export function wireResults() {
   $("export").addEventListener("click", exportCsv);
+  // The motion picker is not rebuilt while it is in use; once it is left, it catches up.
+  $("results-selector").addEventListener("focusout", () => setTimeout(() => {
+    if (selStale && !$("results-selector").contains(document.activeElement)) renderSelector();
+  }, 0));
 }
 // The eye on the result card: keeps the live count off this screen (for when
 // it is on the projector). Kept on this laptop.
@@ -38,7 +43,9 @@ function displayPoll() {
   return closed.reduce((best, p) => (!best || t(p) >= t(best) ? p : best), null);
 }
 function motionSelectorHTML() {
-  const choosable = sortMotions(S.polls.filter((p) => !p.deleted));
+  // A meeting in the Trash takes its motions with it (voting-22), except one still open.
+  const ms = currentMeetings();
+  const choosable = sortMotions(S.polls.filter((p) => !p.deleted && (p.status === "open" || !inTrashedMeeting(p, ms))));
   if (!choosable.length) return "";
   const opts = [`<option value="">The open motion, or the latest one</option>`].concat(
     choosable.map((p) => {
@@ -52,6 +59,19 @@ function motionSelectorHTML() {
 function wireMotionSelect(scope) {
   const s = scope.querySelector(".motion-select");
   if (s) s.addEventListener("change", () => { S.selectedPollId = s.value || null; renderResults(); renderVoters(); });
+}
+// Rebuilt only when its list changed, and never while it is open or focused
+// (voting-22: every vote used to rebuild it, closing it under the mouse).
+let selHtml = null, selStale = false;
+function renderSelector() {
+  const sel = $("results-selector");
+  const html = motionSelectorHTML();
+  if (html === selHtml) { selStale = false; return; }
+  if (sel.contains(document.activeElement)) { selStale = true; return; }
+  selHtml = html; selStale = false;
+  sel.innerHTML = html;
+  sel.classList.toggle("hide", !html);
+  wireMotionSelect(sel);
 }
 
 // Ballots for the motion on screen. The open motion: the live listener.
@@ -76,7 +96,7 @@ function ensureDisplay(needVotes = true) {
     if (needVotes && !closedLoading.has(key)) {
       closedLoading.add(key);
       getVotesFor(poll.id).then((vs) => {
-        closedCache.set(key, vs); R.collectWriteins(vs); renderResults(); renderVoters();
+        closedCache.set(key, vs); R.collectWriteins(vs); R.results(); R.voters();
       }).catch((e) => { console.warn(e); toast("Could not load the ballots. Check your connection and try again."); })
         .finally(() => closedLoading.delete(key));
     }
@@ -85,17 +105,14 @@ function ensureDisplay(needVotes = true) {
   if (poll.id !== displayId) {                          // a draft (or an archived open motion): listen
     stopListener();
     displayId = poll.id; displayVotes = []; displayLoaded = false;
-    displayUnsub = onVotesFor(poll.id, (vs) => { displayVotes = vs; displayLoaded = true; R.collectWriteins(vs); renderResults(); renderVoters(); });
+    displayUnsub = onVotesFor(poll.id, (vs) => { displayVotes = vs; displayLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); });
   }
   return { poll, votes: displayVotes, loaded: displayLoaded };
 }
 
 export function renderResults() {
   renderCatchUp();
-  const sel = $("results-selector");
-  sel.innerHTML = motionSelectorHTML();
-  sel.classList.toggle("hide", !sel.innerHTML);
-  wireMotionSelect(sel);
+  renderSelector();
   const el = $("results-body");
   const shown = displayPoll();
   renderRecords();
@@ -139,6 +156,7 @@ function ruleHint(rule, r) {
     : "Passes when weighted In favour beats weighted Against; abstentions count only toward quorum.";
   return pass;
 }
+const rosterReady = () => !R.rosterKnown || R.rosterKnown();
 function paintResults(el, poll, votes, loaded) {
   // An empty tally scores as "No quorum: cannot pass". Shown before the
   // ballots arrive that is a wrong result on a shared screen, so hold off.
@@ -148,14 +166,19 @@ function paintResults(el, poll, votes, loaded) {
   const top = `<div class="result-head">${statusPill(poll.status)}${eye}</div><h2 class="motion-text">${escapeHtml(poll.text)}</h2>`;
   // A draft has no count yet: no verdict, just the way to open it.
   if (poll.status === "draft") {
-    el.innerHTML = `${top}<p class="ed-hint">Not open yet.</p>
+    // As on its Motions row (voting-22): a passed amendment goes into the wording first.
+    const amended = passedAmendments(S.polls, poll.id).length
+      ? `<p class="ed-hint">An amendment to this motion passed. Edit this motion's wording (Motions tab) to include it before opening.</p>` : "";
+    el.innerHTML = `${top}<p class="ed-hint">Not open yet.</p>${amended}
       <div class="row"><button type="button" class="ed-btn ed-btn-filled" id="r-open" ${R.canOpenClose() ? "" : "disabled"}>Open voting</button></div>`;
     $("r-open").addEventListener("click", () => R.openFlow(poll.id));
     if ($("hide-live")) $("hide-live").addEventListener("click", toggleHideLive);
     return;
   }
   const saved = poll.status === "closed" && poll.result ? poll.result : null;
-  if (!saved && !loaded) {
+  // The same until the list of who votes has arrived (voting-22): the built-in
+  // list would count with the wrong categories.
+  if (!saved && (!loaded || !rosterReady())) {
     el.innerHTML = `${top}<p class="ed-hint">Counting votes…</p>`;
     if ($("hide-live")) $("hide-live").addEventListener("click", toggleHideLive);
     return;
@@ -334,9 +357,10 @@ const ACTION_WORDS = {
   "history-purge": "Old history deleted", "remove-vote": "Vote removed",
 };
 R.logAction = (a) => ACTION_WORDS[a] || a;
+// Every line carries the year: the history is kept for years (voting-22).
 export function logLine(e) {
   const ms = tsMillis(e.at);
-  const when = ms === null ? "" : new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const when = ms === null ? "" : new Date(ms).toLocaleString([], { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   let s = `${when}. ${ACTION_WORDS[e.action] || e.action}${e.by ? ` by ${e.by}` : ""}.`;
   if (e.text) s += ` ${e.text}`;
   if (e.reason && e.action !== "catch-up") s += ` Reason: ${e.reason}`;
@@ -382,7 +406,7 @@ export function renderVoters() {
     return;
   }
   if (d.poll.status === "draft" && !d.votes.length) { $("voters-card").classList.add("hide"); return; }
-  if (!d.loaded) {
+  if (!d.loaded || !rosterReady()) {
     $("voters-table").innerHTML = "";
     $("voters-note").textContent = "Loading ballots…";
     $("voters-note").classList.remove("hide");
@@ -418,7 +442,7 @@ function meetingDeviceEntries(meetingId, { except = null, load = false } = {}) {
       else if (load && !closedLoading.has(key)) {
         closedLoading.add(key);
         getVotesFor(p.id).then((got) => {
-          closedCache.set(key, got); R.collectWriteins(got); renderVoters();
+          closedCache.set(key, got); R.collectWriteins(got); R.voters();
           if (R.attendanceCard) R.attendanceCard();
         }).catch((e) => console.warn("shared-phone check", e && e.code))
           .finally(() => closedLoading.delete(key));
@@ -456,6 +480,10 @@ function paintVoters(poll, votes) {
   const sorted = [...votes].sort((a, b) => a.name.localeCompare(b.name));
   // Submissions only when someone is flagged; the weight is what the category says.
   const anyFlag = sorted.some((v) => v.flagged || sharedDevice.has(v.slug));
+  // A vote left open past its meeting (voting-22): when each ballot last
+  // changed (the server's time), so a late vote can be found and removed
+  // before Close.
+  const late = !!voteLeftOpenAt(poll);
   const rows = sorted.map((v, i) => {
     const g = v.isWriteIn ? "Write-in" : groupLabel(groupForVote(v, poll));
     const same = sharedDevice.has(v.slug) ? sharedDeviceWords(shared.get(v.slug)) : "";
@@ -467,12 +495,13 @@ function paintVoters(poll, votes) {
       <td class="cat">${g}</td>
       <td class="choice" title="Receipt code: ${escapeHtml(receipt)}"><button type="button" class="vote-btn" id="vr-${escapeHtml(v.id)}" data-receipt="${escapeHtml(v.id)}" aria-expanded="${open}" aria-controls="rc-${i}">${escapeHtml(voteWords(v, poll))}<span class="sr">, receipt code</span></button><span class="receipt-inline${open ? "" : " hide"}" id="rc-${i}">Receipt <code>${escapeHtml(receipt)}</code></span></td>
       ${anyFlag ? `<td class="num subs">${(v.flagged || same) ? escapeHtml(v.submissionCount || 1) : ""}</td>` : ""}
+      ${late ? `<td class="when">${escapeHtml(dayTime(v.lastAt))}</td>` : ""}
       ${frozen ? "" : `<td class="act">${removing.has(`${poll.id}/${v.id}`) ? '<span class="ed-muted removing" role="status">Removing…</span> ' : ""}${iconBtn("x", `Remove ${v.name}'s vote`, `id="rm-${escapeHtml(v.id)}" data-del="${escapeHtml(v.id)}"${removing.has(`${poll.id}/${v.id}`) ? " disabled" : ""}`, "btn-quiet", "Remove this vote")}</td>`}
     </tr>`;
   }).join("");
-  const cols = 3 + (anyFlag ? 1 : 0) + (frozen ? 0 : 1);
+  const cols = 3 + (anyFlag ? 1 : 0) + (late ? 1 : 0) + (frozen ? 0 : 1);
   redrawKeeping($("voters-table"), () => { $("voters-table").innerHTML =
-    `<thead><tr><th>Name</th><th>Category${frozen ? `${icon("lock", 14)}<span class="sr">, frozen</span>` : ""}</th><th>Vote</th>${anyFlag ? `<th class="num">Submissions</th>` : ""}${frozen ? "" : `<th><span class="sr">Remove</span></th>`}</tr></thead><tbody>${rows || `<tr><td colspan="${cols}" class="ed-muted">No votes yet.</td></tr>`}</tbody>`; });
+    `<thead><tr><th>Name</th><th>Category${frozen ? `${icon("lock", 14)}<span class="sr">, frozen</span>` : ""}</th><th>Vote</th>${anyFlag ? `<th class="num">Submissions</th>` : ""}${late ? "<th>Last change</th>" : ""}${frozen ? "" : `<th><span class="sr">Remove</span></th>`}</tr></thead><tbody>${rows || `<tr><td colspan="${cols}" class="ed-muted">No votes yet.</td></tr>`}</tbody>`; });
   $("voters-table").querySelectorAll("button[data-receipt]").forEach((b) => b.addEventListener("click", () => {
     const key = `${poll.id}/${b.dataset.receipt}`;
     const open = !receiptOpen.has(key);
@@ -482,18 +511,26 @@ function paintVoters(poll, votes) {
   }));
   $("voters-table").querySelectorAll("button[data-del]").forEach((b) =>
     b.addEventListener("click", () => {
-      const v = votes.find((x) => x.id === b.dataset.del);
+      // The ballot of the row clicked, as it is now: the question names the
+      // person and their vote (voting-22), so a click that landed on another
+      // row is seen before anything is removed.
+      const now = S.activePoll && S.activePoll.id === poll.id ? S.activeVotes : poll.id === displayId ? displayVotes : votes;
+      const v = now.find((x) => x.id === b.dataset.del) || votes.find((x) => x.id === b.dataset.del);
       const name = v && v.name;
-      if (!confirm(name ? `Remove ${name}'s vote? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
+      if (!confirm(name ? `Remove ${name}'s vote (${voteWords(v, poll)})? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
         : "Remove this vote? This changes the result for this motion.")) return;
-      // The X stays off and the row says "Removing…" until the answer (voting-21).
+      // The X stays off and the row says "Removing…" until the answer (voting-21),
+      // shown on the row itself: the other rows stay where they are.
       const key = `${poll.id}/${b.dataset.del}`;
       if (removing.has(key)) return;
       removing.add(key);
-      renderVoters();
+      if (b.isConnected) {
+        b.disabled = true;
+        b.insertAdjacentHTML("beforebegin", '<span class="ed-muted removing" role="status">Removing…</span> ');
+      } else renderVoters();
       clearVote(poll.id, b.dataset.del, v && v.name)
         .catch((e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked."))
-        .finally(() => { removing.delete(key); renderVoters(); });
+        .finally(() => { removing.delete(key); R.voters(); });
     }));
 }
 
@@ -502,7 +539,7 @@ function exportCsv() {
   if (!d) { toast("No motion selected."); return; }
   // Exporting before the ballots land would write a confident, empty, wrong
   // result to a file someone then circulates.
-  if (!d.loaded) { toast("Still loading ballots. Try again in a moment."); return; }
+  if (!d.loaded || !rosterReady()) { toast("Still loading ballots. Try again in a moment."); return; }
   const poll = d.poll, list = d.votes || [];
   const t = poll.status === "closed" && poll.result ? poll.result : resultOf(poll, list);
   const header = ["Name", "Category", "Weight", "Vote", "Submissions", "Flagged", "WriteIn", "Receipt"];

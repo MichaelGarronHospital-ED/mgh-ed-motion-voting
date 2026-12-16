@@ -32,7 +32,7 @@
 //  it and a reload does not skip a wait. Refused passwords are kept only in
 //  memory, for the page that tried them, and only for 5 minutes.
 // ============================================================================
-import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-21";
+import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-22";
 
 const WAIT_S = [0, 0, 5, 15, 60];   // seconds to wait after the nth wrong try in a row
 const PAUSE_MS = 5 * 60 * 1000;     // after auth/too-many-requests

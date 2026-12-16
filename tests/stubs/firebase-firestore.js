@@ -40,6 +40,8 @@ const TX_HOLDS = [];        // { prefix, armed, res }: the next transaction read
 let ORDER = [];             // path prefixes whose first snapshots arrive in this order
 let TX_FAIL = null;         // { code, n }: the next n transactions fail with code (failTx)
 let BEFORE_COMMIT = null;   // run before each transaction attempt's stale check (beforeCommit)
+let LOSE_REPLY = 0;         // the next n transactions that write land, then run again (loseReply)
+let APPLY_FAIL = null;      // the next batch lands, then is refused with this code (applyThenFail)
 const LATENCY = 2;          // ms before a write is confirmed by the "server"
 
 const INC = Symbol("inc");
@@ -236,17 +238,23 @@ function flush() {
   PENDING = [];
   const done = [];
   for (const p of batch) {
-    try { commitToServer(p.ops); done.push(() => p.resolve()); }
-    catch (e) { done.push(() => p.reject(e)); }
+    try {
+      commitToServer(p.ops);
+      // Landed, but the answer was lost and the copy sent again was refused.
+      if (p.failAfter) { const code = p.failAfter; done.push(() => p.reject(err(code, `${code}: the batch was sent again`))); }
+      else done.push(() => p.resolve());
+    } catch (e) { done.push(() => p.reject(e)); }
   }
   recomputeLocal();
   notify();
   done.forEach((f) => f());
 }
-function enqueue(ops) {
+function enqueue(ops, isBatch) {
   try { checkOps(ops); } catch (e) { return Promise.reject(e); }
+  const failAfter = isBatch && APPLY_FAIL ? APPLY_FAIL : null;
+  if (failAfter) APPLY_FAIL = null;
   return new Promise((resolveP, rejectP) => {
-    PENDING.push({ ops, resolve: resolveP, reject: rejectP });
+    PENDING.push({ ops, resolve: resolveP, reject: rejectP, failAfter });
     recomputeLocal();
     notify();
     scheduleFlush();
@@ -466,7 +474,7 @@ export function writeBatch() {
     set: (ref, data, opts) => { ops.push(checkOp(setOp(ref, data, opts), "WriteBatch.set")); return b; },
     update: (ref, ...args) => { ops.push(checkOp(updOp(ref, args), "WriteBatch.update")); return b; },
     delete: (ref) => { ops.push({ type: "delete", path: ref.__path }); return b; },
-    commit: () => enqueue(ops),
+    commit: () => enqueue(ops, true),
   };
   return b;
 }
@@ -507,6 +515,9 @@ export async function runTransaction(db, fn) {
       commitToServer(ops);
       recomputeLocal();
       notify();
+      // The answer was lost ("unavailable"): the SDK runs the transaction
+      // again, and this run sees what the first one wrote.
+      if (LOSE_REPLY > 0) { LOSE_REPLY--; continue; }
     }
     return r;
   }
@@ -578,6 +589,14 @@ window.__store = {
   // fn() runs in every transaction attempt after its reads and before its
   // stale check (another device's write landing meanwhile); null ends it.
   beforeCommit: (fn) => { BEFORE_COMMIT = typeof fn === "function" ? fn : null; },
+  // The next n transactions that write land on the server, but the answer is
+  // lost on the way back, so Firebase runs them again (as the SDK does after
+  // "unavailable"), and the second run sees what the first one wrote.
+  loseReply: (n = 1) => { LOSE_REPLY = n; },
+  // The next batch lands on the server, but the answer is lost and the copy
+  // the SDK sends again on reconnect is refused ("permission-denied": its
+  // change-log entry already exists), so its promise fails with this code.
+  applyThenFail: (code = "permission-denied") => { APPLY_FAIL = code; },
   pending: () => PENDING.length,
   // Documents delivered to the page by reads and snapshots (not from the cache).
   reads: (prefix = "") => READS.filter((p) => p.startsWith(prefix)).length,

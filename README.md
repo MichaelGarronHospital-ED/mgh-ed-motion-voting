@@ -107,6 +107,11 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    in its meeting: its results belong there; re-vote it in the other meeting instead).
    Use **Up** and **Down** to reorder; **Add amendment** on a motion; **Details** for the
    mover, seconder and notes (editable any time, even after the vote).
+   **Amendments are voted before their motion.** When one passes, **Edit** the motion's
+   wording to include it before you open the motion (the wording locks at the first
+   vote); Open asks first. Opening an amendment while its motion is open closes that
+   motion and saves its result. If the motion was already voted, use **Re-vote** on it
+   and edit the re-vote's wording before opening it.
    **Numbers are kept:** once a motion opens, its number never changes, wherever it
    moves on the agenda, in the Trash, or archived. A motion not yet opened takes the next
    free number, so the agenda may skip a number or read out of order (1, 3, 2). An
@@ -132,9 +137,15 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    use **Re-vote** (same two places) instead: everyone votes again on a copy, the original stays on record
    marked "Replaced by a re-vote", and voters see the reason. **Settings** (top right)
    has the change history and your name for it.
+   A motion opened by mistake: before anyone votes, **More** → **Delete** puts it in the
+   Trash as a draft. Once someone has voted there is no Delete: **Close** it (its result
+   is saved), then delete it if it should not stand. Deleting or archiving the result on
+   the projector sends the projector back to the QR code, never to the motion before.
+   A meeting moved to the Trash takes its motions with it; **Restore** brings them all back.
 6. If the console says "The voters' screen is out of date", tap **Fix it**.
    If the console shows a yellow line at the top, read it: "No connection" fixes itself
-   when the connection is back; "needs a database update" means the live rules are older
+   when the connection is back (until then Open, Re-open, Archive, Trash and Save in
+   Settings say "no connection" at once and save nothing, so nothing lands later); "needs a database update" means the live rules are older
    than the page (not published yet, or rolled back; see below): some phones may not be
    able to vote, and Open and Close stay off until the right rules are published.
    **Check-in:** when a meeting is open, phones ask "In the room or Remote?" (one tap,
@@ -170,6 +181,24 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    amendments (a motion of which anything was opened or voted that day stays and opens in
    that meeting, asked first, so its results stay together). This goes by when the meeting started:
    one started today, whatever its date, or one running past midnight, is not asked about.
+   **Close the open motion and End meeting the same day**, even after the meeting went to
+   paper: a motion left open keeps taking votes from anyone with the ED password. If one
+   was left open overnight, the console says so at the top ("has been open since" that
+   day), Results → **Who voted** shows when each vote last changed, so a late vote can be
+   removed before you close it, and Start, Open and Add motion name that vote before they
+   end its meeting (ending it saves its result from every vote it has then).
+   **Ended too early or by mistake?** The same day, Meeting tab → **Resume meeting**: phones
+   and the projector show it open again (check-in comes back), it keeps its first start
+   time, and saved results do not change. An earlier day's meeting cannot be resumed,
+   even one left open and ended today.
+   Only one meeting is open at a time: Start and Resume check with the database first and
+   say "Another meeting is still open. End it first." if another laptop started one.
+   Start, End and Move meeting to Trash also check the meeting itself: pressed on a
+   meeting another laptop just started or ended, they say so and change nothing, and an
+   open meeting cannot go to the Trash ("End the meeting first.").
+   **Typed notes are kept until you press Save details** (meeting notes and chair, a
+   motion's mover, seconder and notes): the form says "Not saved yet", stays open while
+   votes come in, and Log out or closing the tab asks first.
 8. A test meeting: move it to the Trash (Meeting tab), then **Delete meeting permanently**
    from the Trash. A few lines stay in the change history, which is intended.
 
@@ -178,7 +207,9 @@ Trash on its own keeps its number reserved there until it is deleted permanently
 - **Settings** (top right of the console) → **Voting rules**: points per vote for each
   category, quorum percent, the default pass rule for new motions, how a tie is shown,
   and how long the change history is kept (7 years at least). A change applies only to
-  motions opened afterwards; closed motions keep their results.
+  motions opened afterwards; closed motions keep their results. If another laptop saved
+  the rules after your form was filled in, Save says so, shows their values and saves
+  nothing: make your change again.
 - **Physicians** tab → **Write-ins to review**: people who typed their own name. Add them
   with a category, or mark "Not a physician" (their votes stay at 0 points). That phone
   then says the name is not on the list, with a **Find my name** button. A phone whose

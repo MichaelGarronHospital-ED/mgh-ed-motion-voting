@@ -9,17 +9,17 @@
 //  never after the motion closes. Coming back to the page (unlocked, back from
 //  another app, back online) reads the board once from the server.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-21";
-import { ORG_NAME } from "./config.js?v=voting-21";
+import { slugify } from "./roster.js?v=voting-22";
+import { ORG_NAME } from "./config.js?v=voting-22";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
   receiptCode, ballotReceipt, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
   leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState, rosterWriteins, isBusy,
-} from "./db.js?v=voting-21";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
-import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-21";
+} from "./db.js?v=voting-22";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-22";
+import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-22";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
@@ -1024,11 +1024,15 @@ function pickBar(open, { busy, off, dirty, valid, mine, recordedNow }) {
 }
 
 // ---- results tab (from the board; earlier ones on a tap) -------------------
+// An entry with no wording is never shown (voting-22): a laptop a step behind
+// can leave a part-entry ({ number, pos }) for a motion another laptop moved
+// to the Trash or archived.
+const shownEntry = (e) => !!e && typeof e.text === "string";
 function resultsBody() {
-  const entries = board && board.results ? Object.entries(board.results).sort((a, b) => b[1].pos - a[1].pos) : [];
+  const entries = board && board.results ? Object.entries(board.results).filter(([, e]) => shownEntry(e)).sort((a, b) => b[1].pos - a[1].pos) : [];
   // The motion that closed last comes first (after an amendment, or a re-open,
   // agenda order would put another motion's verdict on top).
-  const latest = board && board.lastClosedId && board.results && board.results[board.lastClosedId] ? board.lastClosedId : null;
+  const latest = board && board.lastClosedId && board.results && shownEntry(board.results[board.lastClosedId]) ? board.lastClosedId : null;
   if (latest) entries.sort((a, b) => (b[0] === latest) - (a[0] === latest));
   const title = board && board.meeting ? "This meeting" : "Latest results";
   const cards = entries.map(([id, e]) => resultCard(id, e, { latest: id === latest, onBoard: true })).join("");

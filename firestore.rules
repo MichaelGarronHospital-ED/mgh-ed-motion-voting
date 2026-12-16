@@ -16,6 +16,13 @@ rules_version = '2';
 //     entry with a reason, and only once its result is saved; a result is
 //     written only to a motion already closed, in its own write; open and
 //     close times are the server's (no back-dating).
+//   • Since voting-22: a motion is opened (or re-opened) only while the voters'
+//     board shows no other motion still open, and an open motion is never
+//     archived, nor moved to the Trash once it has a vote, so a change from a
+//     laptop a step behind (or one that waited offline) cannot land on a vote
+//     in progress. A motion is never left open in the Trash: Trash before the
+//     first vote makes it a draft in the same write, and a motion in the Trash
+//     is never opened or re-opened (close it first, or restore it).
 //   • The change log (log/) is readable and writable by leadership only, and
 //     an entry can never be edited.
 //   • The voters' board (config/live), past results (config/history) and the
@@ -157,6 +164,19 @@ service cloud.firestore {
         && getAfter(logPath(id)).data.pollId == poll
         && getAfter(logPath(id)).data.action in actions;
     }
+    // Opening a motion (a draft, or a re-open; voting-22): the voters' board, as
+    // it was before this write, must not show another motion that is still
+    // open. A laptop that missed another laptop's Open, or whose Open waited
+    // offline, would otherwise leave two motions open and move every phone to
+    // its own. A board a step behind (it names a motion already closed), the
+    // board naming this motion, or no board yet, are all fine. Two reads, only
+    // on an opening.
+    function livePath() { return /databases/$(database)/documents/config/live; }
+    function noOtherOpen(poll) {
+      let o = exists(livePath()) ? get(livePath()).data.get('open', null) : null;
+      return o == null || !(o is map) || !(o.get('id', null) is string) || o.id == poll
+        || !exists(pollPath(o.id)) || get(pollPath(o.id)).data.get('status', '') != 'open';
+    }
     // Closed to open: always logged, only once the result is saved (so the
     // earlier count is never lost), never on a motion already replaced by a
     // re-vote. The saved result moves to priorResults; the frozen categories
@@ -171,7 +191,8 @@ service cloud.firestore {
         && a.status == 'open' && !('result' in a) && !('lockedGroups' in a)
         && a.get('priorResults', []) == b.get('priorResults', []).concat([b.result])
         && timeOk(a, b, 'openedAt')
-        && newLog(a.get('lastLog', ''), poll, ['reopen']);
+        && newLog(a.get('lastLog', ''), poll, ['reopen'])
+        && noOtherOpen(poll);
     }
     // A re-vote or run-off links the original to its replacement (R2): only
     // supersededBy and lastLog change, with a "revote" or "runoff" log entry
@@ -214,8 +235,23 @@ service cloud.firestore {
              && a.get('closeOfOpenedAt', null) != b.get('openedAt', null))
         // once voting has started, nothing that changes what people are voting on
         && !(b.get('status', '') == 'open' && b.get('voteCount', 0) > 0
-             && ch.hasAny(['kind', 'options', 'optionIds', 'seats', 'threshold', 'rule', 'text']));
+             && ch.hasAny(['kind', 'options', 'optionIds', 'seats', 'threshold', 'rule', 'text']))
+        // a motion people are voting on is never archived (voters would lose
+        // it mid-vote), nor moved to the Trash once it has a vote (voting-22).
+        // Trash before the first vote stays (the console offers it, as a
+        // draft: openInTrash, below), and an open motion an older page left
+        // archived can still be unarchived.
+        && !(b.get('status', '') == 'open' && a.get('archived', false) == true && b.get('archived', false) != true)
+        && !(b.get('status', '') == 'open' && b.get('voteCount', 0) > 0
+             && a.get('deleted', false) == true && b.get('deleted', false) != true)
+        // opening: no other motion still open on the voters' board (above)
+        && (b.get('status', '') == 'open' || a.get('status', '') != 'open' || noOtherOpen(poll));
     }
+
+    // Open and in the Trash at once (voting-22): voters could still vote on a
+    // motion nobody can see. A write never makes a motion so; one an older
+    // page left that way can still be closed, restored or edited.
+    function openInTrash(d) { return d.get('status', '') == 'open' && d.get('deleted', false) == true; }
 
     match /polls/{poll} {
       allow read: if signedIn();
@@ -224,7 +260,8 @@ service cloud.firestore {
         && choiceShapeOk(request.resource.data);
       allow delete: if isLeader() && resource.data.get('deleted', false) == true;   // Trash only
       // leadership edits within the limits above; a voter may only +1 the voteCount counter
-      allow update: if (isLeader() && (hasResult(resource.data) ? lockedPollUpdate(poll) : unlockedPollUpdate(poll)))
+      allow update: if (isLeader() && (!openInTrash(request.resource.data) || openInTrash(resource.data))
+                        && (hasResult(resource.data) ? lockedPollUpdate(poll) : unlockedPollUpdate(poll)))
                     || (signedIn() && voterBumpsVoteCount(poll));
 
       match /votes/{vote} {
@@ -342,7 +379,7 @@ service cloud.firestore {
       allow create: if signedIn() && signinReportOk(request.resource.data);
     }
 
-    // ---- which page these rules are for (voting-21) ----
+    // ---- which page these rules are for (voting-21; 22 since voting-22) ----
     // Nothing is stored here. A signed-in page may get rulesVersion/N for N up
     // to these rules' own number; the console asks for its RULES_NEEDED
     // (js/config.js), so rules older than the page (not yet published, or
@@ -350,7 +387,7 @@ service cloud.firestore {
     // Each rules change that a page needs raises this number and RULES_NEEDED,
     // the rules first.
     match /rulesVersion/{n} {
-      allow get: if signedIn() && n.matches('^[0-9]{1,6}$') && int(n) <= 21;
+      allow get: if signedIn() && n.matches('^[0-9]{1,6}$') && int(n) <= 22;
     }
   }
 }
@@ -420,4 +457,10 @@ service cloud.firestore {
 //    that never signs in sends nothing (the database takes nothing from a
 //    signed-out device), so the reports undercount; Google's request counts
 //    (RUNBOOK) see every try.
+//
+//  • An open motion cannot go to the Trash once it has a vote: close it first
+//    (before its first vote, Trash makes it a draft). The ballot rules check
+//    only that a motion is open, so a motion an older page left open in the
+//    Trash takes ballots until it is closed; the console lists it as "Still
+//    open" with Close (voting-22).
 // ---------------------------------------------------------------------------

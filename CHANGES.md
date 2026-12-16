@@ -4,6 +4,68 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Two laptops, slow answers and typed details (voting-22, Dec 2026)
+
+Rules first, then the page. The rules refuse three things: opening a motion while the
+voters' board shows another motion still open, archiving an open motion, and moving an
+open motion that has a vote to the Trash. A write never leaves a motion both open and in
+the Trash. They answer `rulesVersion/N` up to 22. The live voting-21 console never makes
+the refused writes (its Open closes the open motion first; its Trash of an open motion
+with no vote makes it a draft, which still passes), so it keeps working under them. Tag
+the publish `rules-voting-22-<date>`.
+
+**A laptop a step behind never undoes another laptop's change**
+- Open, Re-open, Archive, Trash, Start meeting, Resume meeting, Fix it and Settings
+  read the server first, in one transaction. If another laptop opened a motion or a
+  meeting, changed this motion, or saved the voting rules in the meantime, the console
+  says so and changes nothing ("Not opened: another laptop has a motion open. Close it
+  first."). Each of these refuses at once when offline, so it is never saved up to land
+  later. The console shows "No connection" whenever its lists come from the cache.
+- Fix it rebuilds the voters' board from the server, not from this laptop's list, and
+  stands down if the board changes while it reads.
+- Phones and the projector never show a result entry with no text.
+
+**A lost answer is not a failure**
+- When a save's answer is lost and the change did land, the console says it worked.
+  Close that finds the motion already closed saves its result and carries on. "Not
+  closed: no connection" waits for Try again or Cancel, so End meeting, Open and Start
+  finish or say what did not happen. One save per motion at a time; a slow save says
+  "Still saving: the connection is slow. Keep this page open."
+- A re-vote or run-off on a motion another laptop re-opened says so plainly.
+- End meeting pressed right after Open waits for the Open to finish.
+
+**Meetings**
+- **Resume meeting** for a meeting ended by mistake today (not for an earlier day's
+  meeting). Start and Resume check the server for another open meeting. Times from
+  another day show the day ("Fri, Dec 11, 7:40 PM").
+- A motion in a meeting moved to the Trash, but still open, is listed as "Still open"
+  with Close. The meeting Trash question counts its motions. The projector never falls
+  back to an older result.
+- No Delete on an open motion that has a vote: Close is the way out. Trash or Archive
+  of a saved result asks first.
+
+**The console waits for its data and keeps what you type**
+- Every change waits until the meetings and motions have arrived ("Still loading the
+  meetings and motions."). A slow start never offers "Add your first meeting". Counts
+  wait for the list of who votes, so a quorum is never worked out from the built-in list.
+- Mover, Seconder, Notes, a new amendment's wording and a meeting's details are kept as
+  you type, through redraws, until Save or Cancel ("Not saved yet. Press Save details.").
+  Log out and closing the tab ask once if something typed is not saved.
+- Lists do not redraw under the mouse while you aim at a button. Remove a vote names the
+  vote ("Remove <name>'s vote (Against)?"); a category tap shows at once.
+
+**Dates and amendments**
+- Dates are Toronto dates on every device; history lines show the year.
+- Open on a draft whose amendment passed asks whether the change is already in the
+  wording. Opening an amendment while its main motion is open says that motion closes
+  with a saved result. Re-open of an amendment whose main motion was voted asks first.
+
+Moved to voting-23: double-tap guards on console buttons, the console's dialogs and
+toasts, the Settings form save, the Log out safety checks and the Results tab motion
+picker (groups G19, G71, G75, G56, G69 of the December review).
+
+---
+
 ## Sending votes, meetings by date, kept agenda numbers (voting-21, Dec 2026)
 
 Rules first, then the page. The rules add `remove-vote` to the change log's actions and
