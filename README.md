@@ -189,7 +189,8 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    end its meeting (ending it saves its result from every vote it has then).
    **Ended too early or by mistake?** The same day, Meeting tab → **Resume meeting**: phones
    and the projector show it open again (check-in comes back), it keeps its first start
-   time, and saved results do not change. An earlier day's meeting cannot be resumed.
+   time, and saved results do not change. An earlier day's meeting cannot be resumed,
+   even one left open and ended today.
    Only one meeting is open at a time: Start and Resume check with the database first and
    say "Another meeting is still open. End it first." if another laptop started one.
    Start, End and Move meeting to Trash also check the meeting itself: pressed on a

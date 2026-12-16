@@ -408,7 +408,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   changed it, they say so ("This meeting was started on another laptop.") instead of
   acting. The Meeting tab names every open
   meeting when two or more are open (older pages, leftovers). **Resume meeting**
-  (`resumeMeeting`): a meeting that ended today and is not in the Trash can be opened
+  (`resumeMeeting`): a meeting that started and ended today and is not in the Trash can be opened
   again after a question (an End pressed by mistake or too early), ending any other open
   meeting first as Start does; it keeps its first `startedAt`, clears `endedAt`, logs
   "Meeting resumed", and phones get check-in back. An earlier day's meeting is never

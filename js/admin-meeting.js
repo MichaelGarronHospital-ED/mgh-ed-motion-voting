@@ -538,9 +538,11 @@ async function startFlow(id) {
 }
 // An ended meeting can be resumed the same day (voting-22), after an End
 // pressed by mistake or too early: phones get check-in back and the projector
-// shows it open. An earlier day's meeting is never put back on phones.
+// shows it open. An earlier day's meeting is never put back on phones, even
+// one left open and ended today: it must have started today too.
 function resumable(m) {
-  return !!m && m.status === "closed" && !m.deleted && localDate(m.endedAt) === todayLocal();
+  const today = todayLocal();
+  return !!m && m.status === "closed" && !m.deleted && localDate(m.endedAt) === today && localDate(m.startedAt) === today;
 }
 async function resumeFlow(id) {
   const m = live().find((x) => x.id === id);

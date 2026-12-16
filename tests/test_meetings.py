@@ -1073,6 +1073,21 @@ class TestStartEndChecks(Console):
         self.assertIn("Ended", pg.inner_text("#meeting-card"))
         self.assertEqual(pg.locator("#meeting-resume").count(), 0)
 
+    def test_resume_not_offered_for_an_earlier_days_meeting_ended_today(self):
+        # The chair forgot End meeting last week and ends it now: ended today,
+        # but it is still last week's meeting, so it never goes back on phones.
+        pg = self.console(lambda pg: seed_meeting(pg, "old", title="Last week", date=day(-7), status="open",
+                                                  startedAt=h.ts(NOW - 7 * DAY_MS)))
+        self.dialogs(pg, [True, True, True])
+        h.tab(pg, "meeting")
+        self.assertIn("Still open from", pg.inner_text("#meeting-card"))
+        pg.click("#meeting-end")
+        pg.wait_for_function("() => window.__store.get('meetings/old').status === 'closed'")
+        pg.wait_for_timeout(300)
+        self.assertIn("Ended", pg.inner_text("#meeting-card"))
+        self.assertEqual(pg.locator("#meeting-resume").count(), 0)
+        self.assertEqual(h.get(pg, "meetings/old")["status"], "closed")
+
     def test_resume_not_offered_for_a_meeting_in_the_trash(self):
         def seed(pg):
             seed_meeting(pg, "m1", title="Today", status="closed", deleted=True,
