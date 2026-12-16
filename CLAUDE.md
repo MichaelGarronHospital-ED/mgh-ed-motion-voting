@@ -515,6 +515,27 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   log and gets `rulesVersion/<RULES_NEEDED>` (`js/config.js`); the rules answer that only
   for numbers up to their own, so rules not yet published or rolled back show the banner
   even when the Admin account can still read everything.
+- **A lost answer is not a failure (voting-22, G59).** A change can land on the server
+  while its answer is lost (Wi-Fi drops, the laptop roams); Firebase then sends a batch
+  again (the rules refuse the copy: its change-log entry already exists) or runs a
+  transaction again (that run sees its own change: Open says "changed", Close "already
+  closed"). Before the console says an action failed, it looks for that action's log
+  entry on the server (`db.js commitLogged` for batches, `loggedTx` for transactions:
+  the entry's id is made once on the laptop and every run writes the same one, so a run
+  again never adds a second entry). A batch or transaction is all or nothing, so if the
+  entry is there the action worked. Every write that logs goes through one of the two.
+  `saveResult` refused because another save of the same result won returns "skipped";
+  the console runs one save per motion (`admin.js runSave`): Try again, Save result now
+  and the retry join a save still running, and after 20 s the sheet says "Still saving"
+  and later how it ended (End meeting does not wait for it). A motion found already
+  closed (another laptop, or this one's lost answer) is the goal reached: its result is
+  saved and End meeting, Open and Start carry on. "Not closed: no connection" waits for
+  Try again or Cancel inside the same action, so Try again finishes it; a cancelled or
+  failed close says what did not happen ("The meeting was not ended."). End meeting
+  waits for an Open or Re-open from this laptop still on its way (`openingDone`), so it
+  never ends the meeting with that vote left open. Re-vote and Run-off refused because
+  another laptop re-opened or replaced the motion say so (why `reopened`, `replaced`);
+  "needs a database update" only when `rulesNeedUpdate()` says so.
 - **Rules first, then the page.** Each upgrade step's rules are published before its page
   is merged, and are written so the previous page still works with them. One exception,
   voting-14 (closed ballots Admin only): a rule that takes a read away goes the other way,
