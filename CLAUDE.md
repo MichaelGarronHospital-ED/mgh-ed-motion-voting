@@ -497,6 +497,19 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   on each redraw. Each message is said once, when it is new, through `announce` /
   `notify` in `vote.js` (the `#sr-say` line outside `#app`); the voter page's toast is
   hidden from screen readers so nothing is read twice. Names in the picker are buttons.
+- **The console's redraws wait for the mouse** (voting-22, `admin-state.js holdable`).
+  Listener redraws go through `R.*`, at most once per frame (`admin.js soon`). While a
+  click is pressed (`pointerdown` to `pointerup`, at most 3 s) they wait and run once
+  right after it, so a click on Close voting or End meeting is never lost to a vote
+  arriving. Who voted (with the count above it) and the Physicians tab also wait while
+  the mouse is in them and moved in the last 1.5 s (at most 10 s): a new ballot or
+  write-in never moves the row being aimed at. Remove a vote names the person and the
+  vote; a category tap shows at once and its toast names the person. A redraw that
+  would draw the same thing is skipped (`renderMotions`, `renderMeeting`, the Results
+  picker, `setBanner`, a live region), and past the first vote a vote count going up
+  does not redraw the Motions or Meeting tab or recheck the board. Redraws from a
+  listener or an answer go through `R.*`, never a module's own render function, or they
+  would not wait; a click's own handler may draw at once.
 - **Everything stored is shown as text.** Ballot fields are typed by voters, so any
   value put into `innerHTML` goes through `escapeHtml` (js/util.js). Both pages
   also carry a Content-Security-Policy `<meta>`: a new script host or Firebase

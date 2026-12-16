@@ -14,7 +14,7 @@ import {
   trashPoll, saveMissingNumbers, numbersToSave, passedAmendments,
 } from "./db.js?v=voting-21";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
-import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate } from "./admin-state.js?v=voting-21";
+import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable } from "./admin-state.js?v=voting-21";
 import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-21";
 import { wireMotions } from "./admin-motions.js?v=voting-21";
 import { wireResults } from "./admin-results.js?v=voting-21";
@@ -147,6 +147,10 @@ const banners = new Map();
 let connT = null, connSilent = false;   // see connWatch
 function setBanner(key, html, kind = "warn") {
   if (key === "conn") { connWatch(!!html); if (html && connSilent) html = escapeHtml(DB_SILENT_MSG); }
+  // Nothing changed: the line is a live region, so rewriting it would have a
+  // screen reader read it again, and would turn a pressed Fix it back on (voting-22).
+  const was = banners.get(key);
+  if (html ? was && was.html === html && was.kind === kind : !was) return;
   if (html) banners.set(key, { html, kind }); else banners.delete(key);
   const el = $("banners");
   el.innerHTML = [...banners.entries()].map(([k, b]) =>
@@ -184,6 +188,24 @@ R.rosterKnown = () => !gateMissing().includes("roster");
 
 // ----------------------------------------------------------------- boot
 let votesUnsub = null;
+let pollsKey = null;           // the motions as the Motions tab sees them (see onPolls)
+// What the listeners redraw goes once per frame, however many snapshots came
+// in it (the room's votes come in bursts). A hidden tab gets no frames: the
+// timer draws it anyway.
+const soonFns = new Set();
+let soonF = 0, soonT = null;
+function soon(...fns) {
+  fns.forEach((f) => { if (f) soonFns.add(f); });
+  if (soonF) return;
+  const go = () => {
+    cancelAnimationFrame(soonF); clearTimeout(soonT); soonF = 0;
+    const list = [...soonFns];
+    soonFns.clear();
+    list.forEach((f) => f());
+  };
+  soonF = requestAnimationFrame(go);
+  soonT = setTimeout(go, 200);
+}
 function boot() {
   // share tab
   const url = location.origin + location.pathname.replace(/[^/]*$/, "") + "index.html";
@@ -196,13 +218,23 @@ function boot() {
   wireRecords();
   wireSettings();
   wireMeeting();
+  // Redraws wait while a click is pressed, and the two name tables (Who voted,
+  // with the count above it, and the Physicians tab) while the mouse aims in
+  // them (admin-state.js holdable, voting-22).
+  R.motions = holdable(R.motions);
+  R.meeting = holdable(R.meeting);
+  R.results = holdable(R.results, "voters-card");
+  R.voters = holdable(R.voters, "voters-card");
+  R.roster = holdable(R.roster, "tab-roster");
+  R.writeins = holdable(R.writeins, "tab-roster");
+  R.attendanceCard = holdable(R.attendanceCard);
 
   // The load gate: these three, each from the server, before anything that
   // saves a result or opens and closes runs.
   ["roster", "settings", "polls", "meetings"].forEach(gateNeed);
   const onErr = (src) => (e) => sourceFailed(src, e);
   // category changes re-weight everything live
-  onRosterOverrides(() => { R.roster(); R.results(); R.voters(); }, { gate: "roster", onError: onErr("roster") });
+  onRosterOverrides(() => soon(R.roster, R.results, R.voters, R.meeting), { gate: "roster", onError: onErr("roster") });
   onSettings(() => {
     R.roster(); R.results(); R.syncDefaultThreshold();
     if (!$("tab-settings").classList.contains("hide")) R.renderSettings();
@@ -225,23 +257,30 @@ function boot() {
     if (changed) {
       if (votesUnsub) { votesUnsub(); votesUnsub = null; }
       S.activeVotes = []; S.activeLoaded = false;
-      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); if (R.attendanceCard) R.attendanceCard(); });
+      if (S.activePoll) votesUnsub = onVotesFor(S.activePoll.id, (vs) => { S.activeVotes = vs; S.activeLoaded = true; R.collectWriteins(vs); soon(R.results, R.voters, R.attendanceCard); });
     }
-    R.motions();
-    R.results();
-    R.voters();
-    R.writeins();
-    R.meeting();
+    // A vote only raises a motion's voteCount. Past the first vote (the edit
+    // lock) that changes nothing on the Motions and Meeting tabs, the write-ins
+    // or the voters' board (board.js never reads voteCount), so those are not
+    // redrawn or checked again on every vote (voting-22). The frozen
+    // categories are read only by the Results tab, which is always redrawn:
+    // whether there are any is enough here (and keeps this quick).
+    const key = JSON.stringify([p.map((x) => ({ ...x, voteCount: (x.voteCount || 0) > 0, lockedGroups: !!x.lockedGroups })),
+      S.offline, !!snap.metadata.hasPendingWrites]);
+    const same = key === pollsKey;
+    pollsKey = key;
+    if (same) soon(R.results, R.voters);
+    else soon(R.motions, R.results, R.voters, R.writeins, R.meeting);
     S.pending = !!snap.metadata.hasPendingWrites;
     if (S.ready && !S.offline) healResults();
     // Past results are written in their own write after an action, once the
     // server has confirmed it (so every copied time is real).
     if (S.ready && !S.pending && !S.offline && S.historyDirty) flushHistory();
-    checkBoard();
+    if (!same) checkBoard();
   }, { gate: "polls", onError: onErr("polls") });
 
   // Meetings (from the step-4 rules on): part of the gate.
-  onMeetings(() => { R.meeting(); R.motions(); R.results(); checkBoard(); }, { gate: "meetings", onError: onErr("meetings") });
+  onMeetings(() => { soon(R.meeting, R.motions, R.results); checkBoard(); }, { gate: "meetings", onError: onErr("meetings") });
 
   // The voters' board and past results: compared with what the motions say.
   onLive(() => checkBoard(), { meta: true, onError: onErr("live") });
@@ -310,12 +349,14 @@ function showFix(which) {
 $("banners").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-fix]");
   if (!b) return;
+  if (b.disabled) return;
   b.disabled = true;
   // Past results: write them again now. The board: the heal (at most every 30 s).
-  if (b.dataset.fix === "history") { await flushHistory(); return; }
-  const r = await fixBoard();
-  if (r === "wait") toast("Just fixed. Try again in a moment if it is still out of date.");
-  if (r === "moved" && b.isConnected) b.disabled = false;     // nothing written: it can be pressed again
+  if (b.dataset.fix === "history") await flushHistory();
+  else if ((await fixBoard()) === "wait") toast("Just fixed. Try again in a moment if it is still out of date.");
+  // Still showing once it has finished: it can be pressed again (the line is
+  // no longer rewritten by every vote, which used to turn it back on).
+  if (b.isConnected) b.disabled = false;
 });
 async function fixBoard() {
   try {

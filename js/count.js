@@ -246,10 +246,14 @@ export function tsMillis(t) {
 }
 export function sameTime(a, b) { return tsMillis(a) === tsMillis(b); }
 // "12:14" in the device's local time.
+// One formatter, made once (voting-22): the console shows two times per motion
+// row. The same words as toLocaleTimeString with these options.
+let clockFormat = null;
 export function clockTime(t) {
   const ms = tsMillis(t);
   if (ms === null) return "";
-  return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (!clockFormat) clockFormat = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+  return clockFormat.format(new Date(ms));
 }
 // The ED's time zone. Every stored or compared date (past results, the board's
 // day, today's meeting, "Earlier motions") is the calendar date there, so two
