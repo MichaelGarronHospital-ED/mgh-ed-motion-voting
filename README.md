@@ -137,6 +137,11 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    use **Re-vote** (same two places) instead: everyone votes again on a copy, the original stays on record
    marked "Replaced by a re-vote", and voters see the reason. **Settings** (top right)
    has the change history and your name for it.
+   A motion opened by mistake: before anyone votes, **More** → **Delete** puts it in the
+   Trash as a draft. Once someone has voted there is no Delete: **Close** it (its result
+   is saved), then delete it if it should not stand. Deleting or archiving the result on
+   the projector sends the projector back to the QR code, never to the motion before.
+   A meeting moved to the Trash takes its motions with it; **Restore** brings them all back.
 6. If the console says "The voters' screen is out of date", tap **Fix it**.
    If the console shows a yellow line at the top, read it: "No connection" fixes itself
    when the connection is back (until then Open, Re-open, Archive, Trash and Save in
