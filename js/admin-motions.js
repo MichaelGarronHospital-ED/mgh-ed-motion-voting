@@ -5,8 +5,8 @@
 // Trash. Each row shows only the actions needed now; the rest are under More.
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
-  movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, groupIds, groupOpened, gateIsOpen,
-  passedAmendments, currentLive,
+  movePoll, moveToMeeting, agendaOrder, parseAgenda, localDate, tsMillis, groupIds, groupOpened, gateIsOpen,
+  passedAmendments, currentLive, dayTime,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
 import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting } from "./admin-state.js?v=voting-21";
@@ -280,7 +280,8 @@ function motionRow(p, agenda) {
   const orphan = agenda && p.amends ? S.polls.find((x) => x.id === p.amends && x.archived && !x.deleted) : null;
   // A re-vote copy is reminded too (voting-22): it copied the old wording.
   const amendPassed = p.status === "draft" && passedAmendments(S.polls, p.id).length > 0;
-  const times = [p.status !== "draft" && p.openedAt && `Opened ${clockTime(p.openedAt)}`, p.status === "closed" && p.closedAt && `closed ${clockTime(p.closedAt)}`].filter(Boolean).join(", ");
+  // With the day when it was not today (voting-22): a vote left open overnight shows it.
+  const times = [p.status !== "draft" && p.openedAt && `Opened ${dayTime(p.openedAt)}`, p.status === "closed" && p.closedAt && `closed ${dayTime(p.closedAt)}`].filter(Boolean).join(", ");
   const meetings = currentMeetings().filter((m) => !m.deleted && m.id !== p.meetingId);
   // A main motion can be moved (a motion filed under the wrong meeting):
   // "Move to a meeting" in More shows the choice. Never once it or one of its

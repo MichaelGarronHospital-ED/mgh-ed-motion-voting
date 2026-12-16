@@ -453,9 +453,51 @@ export async function updateMeeting(id, patch) {
   const m = knownMeetings.find((x) => x.id === id) || {};
   await meetingWrite(id, patch, `Meeting details changed: ${patch.title || m.title || ""}`);
 }
+// One meeting open at a time, checked against the server (voting-22): the
+// board read in the transaction names the open meeting. If that is another
+// meeting and it is still open on the server, refuse (why "meeting-open")
+// before anything is written. A board a step behind (it names a meeting
+// already ended) is no reason to refuse. Voters never write the board, so
+// reading it never waits on the room's votes.
+async function refuseOtherMeeting(tx, board, id) {
+  const bm = board && board.meeting;
+  const o = bm && bm.status === "open" && typeof bm.id === "string" ? bm.id : null;
+  if (!o || o === id) return;
+  const os = await tx.get(meetingRef(o));
+  if (os.exists() && os.data().status === "open" && os.data().deleted !== true) throw refusedWhy("meeting-open");
+}
+const meetingGone = () => Object.assign(new Error("meeting not found"), { code: "not-found", notBoard: true });
+// Start: a transaction (voting-22) that reads the board and the meeting.
+// Another meeting still open refuses it; a meeting another laptop already
+// started is left as it is. Offline it fails at once, as Close does.
 export async function startMeeting(id) {
-  const m = knownMeetings.find((x) => x.id === id) || {};
-  await meetingWrite(id, { status: "open", startedAt: serverTimestamp() }, `Meeting started: ${m.title || ""}`);
+  await boardTx(async (tx, board) => {
+    const ms = await tx.get(meetingRef(id));
+    if (!ms.exists()) throw meetingGone();
+    await refuseOtherMeeting(tx, board, id);
+    const d = ms.data();
+    if (d.status === "open") return;
+    tx.update(meetingRef(id), { status: "open", startedAt: serverTimestamp() });
+    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting started: ${d.title || ""}` });
+    patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, status: "open", startedAt: Date.now() } })));
+  });
+}
+// Resume a meeting that ended (by mistake or too early): open again, with the
+// same guard as Start. It keeps its first start time and loses its end time;
+// saved results are untouched. The console offers it the same day only.
+export async function resumeMeeting(id) {
+  await boardTx(async (tx, board) => {
+    const ms = await tx.get(meetingRef(id));
+    if (!ms.exists()) throw meetingGone();
+    const d = ms.data();
+    if (d.status === "open") return;
+    if (d.status !== "closed" || d.deleted === true) throw refusedWhy("changed");
+    await refuseOtherMeeting(tx, board, id);
+    const patch = { status: "open", endedAt: null, ...(d.startedAt ? {} : { startedAt: serverTimestamp() }) };
+    tx.update(meetingRef(id), patch);
+    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting resumed: ${d.title || ""}` });
+    patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, status: "open", endedAt: null, startedAt: d.startedAt || Date.now() } })));
+  });
 }
 // The console closes any open motion of the meeting first (with its result).
 export async function endMeeting(id) {
@@ -1326,6 +1368,9 @@ export async function openPoll(pollId) {
     const ps = await tx.get(pollRef(pollId));
     if (!ps.exists() || ps.data().status !== seen || ps.data().deleted === true) throw refusedWhy("changed");
     await refuseOtherOpen(tx, board, pollId);
+    // Starting its meeting: never while another meeting is open on the server
+    // (voting-22), which this laptop may not have heard of yet.
+    if (startIt) await refuseOtherMeeting(tx, board, m.id);
     const ms = startIt ? await tx.get(meetingRef(m.id)) : null;
     const stillPlanned = !!ms && ms.exists() && ms.data().status === "planned";
     tx.update(pollRef(pollId), patch);

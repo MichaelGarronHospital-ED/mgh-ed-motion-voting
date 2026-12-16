@@ -393,3 +393,83 @@ describe("opening a motion in a planned meeting (the real page code)", () => {
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
 });
+
+// Start and End checks (voting-22, G97). One meeting open at a time is checked
+// against the server inside the start transaction (the board names the open
+// meeting), and an ended meeting can be resumed.
+describe("starting and resuming a meeting (the real page code)", () => {
+  const polls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const meetings = async () => (await getDocs(collection(leader(), "meetings"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+  async function load(a) {
+    a.forgetBoard();
+    a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings());
+    await a.ensureBoard();
+  }
+  it("the real meeting code: resume an ended meeting", async () => {
+    const a = await app();
+    as(leader());
+    await load(a);
+    await assertSucceeds(a.startMeeting("m1"));
+    const started = (await readRaw("meetings/m1")).startedAt;
+    await load(a);
+    await assertSucceeds(a.endMeeting("m1"));
+    assert.equal((await readRaw("config/live")).meeting.status, "closed");
+    await load(a);
+    await assertSucceeds(a.resumeMeeting("m1"));
+    const m = await readRaw("meetings/m1");
+    assert.equal(m.status, "open");
+    assert.equal(m.endedAt, null);
+    assert.ok(m.startedAt.isEqual(started), "keeps its first start time");
+    assert.equal((await readRaw("config/live")).meeting.status, "open");
+    const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).filter((e) => e.action === "meeting");
+    assert.ok(logs.some((e) => /^Meeting resumed: /.test(e.text) && e.meetingId === "m1"));
+    // Phones can check in again.
+    as(ed());
+    await assertSucceeds(a.checkIn("m1", { name: "Pat Example", slug: "pat-example" }, "room", "dev-1"));
+    as(leader());
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+  it("a second meeting is never started while another is open (two laptops)", async () => {
+    await seed("meetings/m2", { title: "Another meeting", date: "2026-11-20", status: "planned", deleted: false });
+    await seed("polls/d2", { text: "A draft in the other meeting", order: 0, status: "draft", voteCount: 0, meetingId: "m2", archived: false, deleted: false });
+    const a = await app();
+    as(leader());
+    await load(a);
+    const stale = await meetings();                  // laptop B's list: both planned
+    await assertSucceeds(a.startMeeting("m1"));       // laptop A
+    a.setKnownPolls(await polls()); a.setKnownMeetings(stale);
+    await assert.rejects(a.openPoll("d2"), (e) => e.why === "meeting-open");
+    a.setKnownMeetings(stale);
+    await assert.rejects(a.startMeeting("m2"), (e) => e.why === "meeting-open");
+    a.setKnownMeetings(stale);
+    await assert.rejects(a.resumeMeeting("m2"), (e) => e.why === "meeting-open" || e.why === "changed");
+    assert.equal((await readRaw("meetings/m2")).status, "planned");
+    assert.equal((await readRaw("polls/d2")).status, "draft");
+    const live = await readRaw("config/live");
+    assert.equal(live.meeting.id, "m1");
+    assert.equal(live.open, null);
+    // Starting the meeting already open changes nothing.
+    await load(a);
+    const before = (await readRaw("meetings/m1")).startedAt;
+    await assertSucceeds(a.startMeeting("m1"));
+    assert.ok((await readRaw("meetings/m1")).startedAt.isEqual(before));
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+  it("a board a step behind (it names a meeting already ended) is no reason to refuse", async () => {
+    await seed("meetings/m2", { title: "Another meeting", date: "2026-11-20", status: "planned", deleted: false });
+    const a = await app();
+    as(leader());
+    await load(a);
+    await assertSucceeds(a.startMeeting("m1"));
+    // m1 ended on the server, but the board still names it open.
+    await seed("meetings/m1", { ...(await readRaw("meetings/m1")), status: "closed", endedAt: past() });
+    await load(a);
+    await testEnv.withSecurityRulesDisabled(async (c) => {
+      const { updateDoc: up, doc: d } = await import("firebase/firestore");
+      await up(d(c.firestore(), "config/live"), { "meeting.status": "open", "meeting.id": "m1" });
+    });
+    await assertSucceeds(a.startMeeting("m2"));
+    assert.equal((await readRaw("meetings/m2")).status, "open");
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+});

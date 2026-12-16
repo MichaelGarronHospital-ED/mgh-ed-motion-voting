@@ -11,7 +11,7 @@ import {
   setKnownPolls, tsMillis, resultSaved, onLive, onHistoryDoc, ensureBoard, healBoard, writeHistory, boardIsCurrent,
   historyIsCurrent, revoteMotion, runoffMotion, setLogName, currentLive, onMeetings, currentMeetings,
   isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
-  trashPoll, saveMissingNumbers, numbersToSave, passedAmendments,
+  trashPoll, saveMissingNumbers, numbersToSave, passedAmendments, localDate, dayTime,
 } from "./db.js?v=voting-21";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
 import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable, inTrashedMeeting } from "./admin-state.js?v=voting-21";
@@ -646,6 +646,7 @@ function nameOf(p) {
   const num = (r && r.number) || (typeof p.number === "string" && p.number) || "";
   return num ? `${p.amends ? "amendment" : "motion"} ${num}` : p.amends ? "the amendment" : "the main motion";
 }
+R.nameOf = nameOf;
 const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
 // Opening or re-opening closes the motion that is open, with its result
@@ -731,8 +732,10 @@ async function openFlow(id) {
   if (otherM) {
     const vote = S.polls.find((x) => x.status === "open" && x.meetingId === otherM.id && !x.deleted);
     const item = vote && n(vote.id) ? `item ${n(vote.id)}` : "a motion";
+    // The day it opened, when not today (voting-22): a vote left open overnight.
+    const since = vote && tsMillis(vote.openedAt) !== null && localDate(vote.openedAt) !== todayLocal() ? ` (opened ${dayTime(vote.openedAt)})` : "";
     const notToday = m.date !== todayLocal() ? `, which is dated ${niceDate(m.date)}, not today` : "";
-    if (!confirm(`${meetingLabel(otherM)} is still open${vote ? ` and its vote on ${item} is open` : ""}. Opening this ends that meeting${vote ? ", closes that vote and saves its result," : ""} and starts ${meetingLabel(m)}${notToday}. Continue?`)) return;
+    if (!confirm(`${meetingLabel(otherM)} is still open${vote ? ` and its vote on ${item} is open${since}` : ""}. Opening this ends that meeting${vote ? ", closes that vote and saves its result from every vote it has now," : ""} and starts ${meetingLabel(m)}${notToday}. Continue?`)) return;
     if (!(await R.endFlow(otherM.id))) return;
   } else if (m && m.status === "planned" && !R.confirmMeetingDate(m, "Open this motion and start the meeting today")) return;
   const drafted = await draftTrashedOpen();

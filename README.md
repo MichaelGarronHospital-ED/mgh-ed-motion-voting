@@ -181,6 +181,17 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    amendments (a motion of which anything was opened or voted that day stays and opens in
    that meeting, asked first, so its results stay together). This goes by when the meeting started:
    one started today, whatever its date, or one running past midnight, is not asked about.
+   **Close the open motion and End meeting the same day**, even after the meeting went to
+   paper: a motion left open keeps taking votes from anyone with the ED password. If one
+   was left open overnight, the console says so at the top ("has been open since" that
+   day), Results → **Who voted** shows when each vote last changed, so a late vote can be
+   removed before you close it, and Start, Open and Add motion name that vote before they
+   end its meeting (ending it saves its result from every vote it has then).
+   **Ended too early or by mistake?** The same day, Meeting tab → **Resume meeting**: phones
+   and the projector show it open again (check-in comes back), it keeps its first start
+   time, and saved results do not change. An earlier day's meeting cannot be resumed.
+   Only one meeting is open at a time: Start and Resume check with the database first and
+   say "Another meeting is still open. End it first." if another laptop started one.
 8. A test meeting: move it to the Trash (Meeting tab), then **Delete meeting permanently**
    from the Trash. A few lines stay in the change history, which is intended.
 

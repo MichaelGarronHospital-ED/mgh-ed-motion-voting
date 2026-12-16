@@ -283,6 +283,19 @@ export function localDate(t) {
   if (p) return `${p.year}-${p.month}-${p.day}`;
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
+// A time with its day when that was not today (voting-22): "7:40 PM" today,
+// "Fri, Dec 11, 7:40 PM" on another day, with the year when it was another
+// year. The day is the ED's (localDate), the time the device's (clockTime).
+export function dayTime(t, now = Date.now()) {
+  const ms = tsMillis(t);
+  if (ms === null) return "";
+  const d = localDate(ms), today = localDate(now);
+  if (d === today) return clockTime(ms);
+  const [y, m, day] = d.split("-").map(Number);
+  const date = new Date(y, m - 1, day).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric",
+    ...(d.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) });
+  return `${date}, ${clockTime(ms)}`;
+}
 
 // ---- order ---------------------------------------------------------------------
 // Everywhere motions are listed or numbered: by meeting date (a motion with no

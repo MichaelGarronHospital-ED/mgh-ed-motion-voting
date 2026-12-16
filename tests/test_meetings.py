@@ -1024,6 +1024,171 @@ class TestMeetingByDate(Console):
         self.assertFalse([k for k in h.store(pg) if k.startswith("meetings/m2/attendance/")])
 
 
+class TestStartEndChecks(Console):
+    """Start and End checks (voting-22, G97): an ended meeting can be resumed
+    the same day, two open meetings are named, and a vote left open past its
+    day is flagged before anyone closes it."""
+
+    def dialogs(self, pg, answers=()):
+        msgs, left = [], list(answers)
+        pg.on("dialog", lambda d: (msgs.append(d.message), d.accept() if (left.pop(0) if left else False) else d.dismiss()))
+        return msgs
+
+    def label(self, pg, mid):
+        return pg.evaluate("""async (id) => { const s = await import('./js/admin-state.js?v=' + window.__V);
+            return s.meetingLabel(window.__store.get('meetings/' + id)); }""", mid)
+
+    def day_time(self, pg, ms):
+        return pg.evaluate("async (t) => (await import('./js/count.js?v=' + window.__V)).dayTime(t)", ms)
+
+    # F168
+    def test_ended_meeting_can_be_resumed_the_same_day(self):
+        started = NOW - 600000
+        pg = self.console(lambda pg: seed_meeting(pg, "m1", title="Today", status="open", startedAt=h.ts(started)))
+        msgs = self.dialogs(pg, [True, True, True])
+        h.tab(pg, "meeting")
+        pg.click("#meeting-end")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'closed'")
+        pg.wait_for_function("() => (window.__store.get('config/live').meeting || {}).status === 'closed'")
+        before = len(msgs)
+        pg.click("#meeting-resume")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'open'")
+        self.assertEqual(len(msgs), before + 1)
+        self.assertIn(f"Resume {self.label(pg, 'm1')}?", msgs[-1])
+        self.assertIn("keeps its first start time", msgs[-1])
+        m = h.get(pg, "meetings/m1")
+        self.assertEqual(m["startedAt"]["__ts"], started)          # the first start time
+        self.assertIsNone(m.get("endedAt"))
+        pg.wait_for_function("() => (window.__store.get('config/live').meeting || {}).status === 'open'")
+        self.assertTrue(any(e.get("text") == "Meeting resumed: Today" for e in self.logs(pg, "meeting")))
+        pg.wait_for_selector("#meeting-end")
+        self.assertEqual(pg.locator("#meeting-resume").count(), 0)
+
+    def test_resume_not_offered_for_an_earlier_days_meeting(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Yesterday", date=day(-1), status="closed",
+                         startedAt=h.ts(NOW - DAY_MS - 3600000), endedAt=h.ts(NOW - DAY_MS))
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        self.assertIn("Ended", pg.inner_text("#meeting-card"))
+        self.assertEqual(pg.locator("#meeting-resume").count(), 0)
+
+    def test_resume_not_offered_for_a_meeting_in_the_trash(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", status="closed", deleted=True,
+                         startedAt=h.ts(NOW - 600000), endedAt=h.ts(NOW - 60000))
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        self.assertEqual(pg.locator("#meeting-resume").count(), 0)
+
+    def test_resume_asks_to_end_the_other_open_meeting_first(self):
+        def seed(pg):
+            seed_meeting(pg, "m0", title="Ended by mistake", status="closed",
+                         startedAt=h.ts(NOW - 900000), endedAt=h.ts(NOW - 300000))
+            seed_meeting(pg, "m1", title="Started since", status="open", startedAt=h.ts(NOW - 200000))
+        pg = self.console(seed)
+        msgs = self.dialogs(pg, [True, False])
+        h.tab(pg, "meeting")
+        pg.select_option("#meeting-pick", "m0")
+        pg.click("#meeting-resume")
+        pg.wait_for_timeout(400)
+        self.assertEqual(len(msgs), 2)
+        self.assertIn(self.label(pg, "m1"), msgs[1])
+        self.assertIn("End it first?", msgs[1])
+        self.assertEqual((h.get(pg, "meetings/m0")["status"], h.get(pg, "meetings/m1")["status"]), ("closed", "open"))
+
+    # F335
+    def test_two_open_meetings_show_a_warning(self):
+        def seed(pg):
+            seed_meeting(pg, "a", title="Meeting A", status="open", startedAt=h.ts(NOW - 600000))
+            seed_meeting(pg, "b", title="Meeting B", status="open", startedAt=h.ts(NOW - 500000))
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        card = pg.inner_text("#meeting-card")
+        self.assertIn(f"Two meetings are open: {self.label(pg, 'a')} and {self.label(pg, 'b')}. End the one you are not using.", card)
+
+    def test_start_refused_by_the_server_says_end_the_other_first(self):
+        """Another laptop started a meeting a moment ago and this console has
+        not heard yet: Start reads the board first and says so."""
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Here")
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        # The other laptop's start, on the server only (this console hears of it later).
+        pg.evaluate("""() => { window.__store.set('meetings/m2', { title: 'There', date: window.__store.get('meetings/m1').date,
+            status: 'open', startedAt: { __ts: Date.now(), seconds: Math.floor(Date.now() / 1000), nanoseconds: 0 },
+            chair: '', notes: '', checkIn: true, archived: false, deleted: false });
+            const live = window.__store.get('config/live');
+            window.__store.set('config/live', { ...live, meeting: { id: 'm2', title: 'There', date: live.meeting ? live.meeting.date : '', status: 'open', checkIn: true } }); }""")
+        r = pg.evaluate("""async () => { const db = await import('./js/db.js?v=' + window.__V);
+            db.setKnownMeetings(db.currentMeetings().filter((m) => m.id !== 'm2'));
+            try { await db.startMeeting('m1'); return 'started'; } catch (e) { return e.why || e.code; } }""")
+        self.assertEqual(r, "meeting-open")
+        self.assertEqual(h.get(pg, "meetings/m1")["status"], "planned")
+
+    # F303
+    def test_motion_open_since_yesterday_is_flagged(self):
+        opened = NOW - DAY_MS
+        def seed(pg):
+            seed_meeting(pg, "old", title="Yesterday", date=day(-1), status="open", startedAt=h.ts(opened - 3600000))
+            seed_open(pg, "o1", text="Left open overnight", meetingId="old", order=0, openedAt=h.ts(opened),
+                      ballots=h.GROUP1[:2], number="1")
+            pg.evaluate("""([p, t]) => { const k = 'polls/' + p + '/votes/' + Object.keys(window.__store.dump())
+                .filter((x) => x.startsWith('polls/' + p + '/votes/'))[0].split('/').pop();
+                window.__store.set(k, { ...window.__store.get(k), lastAt: t }); }""", ["o1", h.ts(NOW - 3600000)])
+            seed_meeting(pg, "m1", title="Today")
+        pg = self.console(seed)
+        when = self.day_time(pg, opened)
+        self.assertIn(self.nice_day(pg, -1), when)
+        banner = pg.inner_text("#banners")
+        self.assertIn(f"Motion 1 has been open since {when}. Votes may have come in after the meeting. Check Who voted before you close it.", banner)
+        h.tab(pg, "motions")
+        self.assertIn(f"Opened {when}", pg.text_content("#motion-list"))     # under the row's Details
+        h.tab(pg, "results")
+        pg.wait_for_selector("#voters-table th:has-text('Last change')")
+        self.assertIn(self.day_time(pg, NOW - 3600000), pg.inner_text("#voters-table"))
+        msgs = self.dialogs(pg)
+        h.tab(pg, "meeting")
+        pg.select_option("#meeting-pick", "m1")
+        pg.click("#meeting-start")
+        pg.wait_for_timeout(300)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn(self.label(pg, "old"), msgs[0])
+        self.assertIn("item 1", msgs[0])
+        self.assertIn(f"opened {when}", msgs[0])
+        self.assertIn("saves its result from every vote it has now", msgs[0])
+        self.assertEqual(h.get(pg, "polls/o1")["status"], "open")
+        self.assertEqual(h.get(pg, "meetings/m1")["status"], "planned")
+
+    def test_motion_opened_today_is_not_flagged(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", status="open", startedAt=h.ts(NOW - 600000))
+            seed_open(pg, "o1", text="Being voted on", meetingId="m1", ballots=h.GROUP1[:1], number="1")
+        pg = self.console(seed)
+        self.assertNotIn("has been open since", pg.inner_text("#banners"))
+        h.tab(pg, "results")
+        pg.wait_for_selector("#voters-table th:has-text('Vote')")
+        self.assertNotIn("Last change", pg.inner_text("#voters-table"))
+
+    def nice_day(self, pg, n):
+        return pg.evaluate("""(d) => { const [y, m, day] = d.split('-').map(Number);
+            return new Date(y, m - 1, day).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); }""", day(n))
+
+    def test_day_time_unit(self):
+        pg = self.console()
+        r = pg.evaluate("""async () => { const c = await import('./js/count.js?v=' + window.__V);
+            const now = new Date(2026, 11, 12, 15, 0).getTime();
+            const t = new Date(2026, 11, 11, 19, 40).getTime();
+            return [c.dayTime(new Date(2026, 11, 12, 9, 5).getTime(), now), c.clockTime(new Date(2026, 11, 12, 9, 5).getTime()),
+              c.dayTime(t, now), c.dayTime(new Date(2025, 11, 11, 19, 40).getTime(), now), c.clockTime(t),
+              c.dayTime(null, now)]; }""")
+        self.assertEqual(r[0], r[1])                                   # today: the time only
+        self.assertEqual(r[2], f"Fri, Dec 11, {r[4]}")                  # another day: with the date
+        self.assertEqual(r[3], f"Thu, Dec 11, 2025, {r[4]}")            # another year: with the year
+        self.assertIn("7:40", r[4])
+        self.assertEqual(r[5], "")
+
+
 # Every change in the console waits for its data (voting-22): before the
 # motions have arrived, a meeting action would rebuild the voters' screen from
 # an empty list, and a delete would miss the meeting's motions.
