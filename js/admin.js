@@ -14,7 +14,7 @@ import {
   trashPoll, saveMissingNumbers, numbersToSave, passedAmendments, localDate, dayTime,
 } from "./db.js?v=voting-21";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
-import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable, inTrashedMeeting } from "./admin-state.js?v=voting-21";
+import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable, inTrashedMeeting, hasDrafts } from "./admin-state.js?v=voting-21";
 import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-21";
 import { wireMotions } from "./admin-motions.js?v=voting-21";
 import { wireResults } from "./admin-results.js?v=voting-21";
@@ -87,13 +87,16 @@ watchAuth((user) => { if (isLeader(user)) unlock(); });
 
 // Log out (the ED standard): the button says "Logging out…" and is disabled;
 // with a meeting open it asks first (one sign-in per browser, so the projector
-// and any voting page in this browser are logged out too); a result being
-// saved finishes first; then the page reloads to the Admin password screen.
+// and any voting page in this browser are logged out too), and with details
+// typed and not saved yet (voting-22); a result being saved finishes first;
+// then the page reloads to the Admin password screen.
 const logoutBtn = $("logout");
 function logoutReset() { logoutBtn.disabled = false; logoutBtn.textContent = "Log out"; }
-function askLogout() {
+const UNSAVED_LINE = "Details you typed are not saved yet.";
+function askLogout(meetingOpen, unsaved) {
   return new Promise((resolve) => {
-    sheet.open("Log out?", "A meeting is open. Logging out also logs out the projector screen and any voting page open in this browser.");
+    sheet.open("Log out?", [meetingOpen ? "A meeting is open. Logging out also logs out the projector screen and any voting page open in this browser." : "",
+      unsaved ? UNSAVED_LINE : ""].filter(Boolean).join(" "));
     sheet.actions([["Log out anyway", () => { sheet.close(); resolve(true); }],
       ["Stay", () => { sheet.close(); resolve(false); }]]);
     $("sheet-actions").querySelectorAll("button")[1].focus();   // Enter keeps you logged in
@@ -104,7 +107,8 @@ logoutBtn.addEventListener("click", async (e) => {
   if (logoutBtn.disabled) return;
   logoutBtn.disabled = true; logoutBtn.textContent = "Logging out…";
   const meetingOpen = (currentMeetings() || []).some((m) => m.status === "open" && !m.deleted);
-  if (meetingOpen && !(await askLogout())) { logoutReset(); logoutBtn.focus(); return; }
+  const unsaved = hasDrafts();
+  if ((meetingOpen || unsaved) && !(await askLogout(meetingOpen, unsaved))) { logoutReset(); logoutBtn.focus(); return; }
   if (S.busy > 0) {
     toast("Saving the result first...");
     while (S.busy > 0) await new Promise((r) => setTimeout(r, 200));
@@ -112,9 +116,10 @@ logoutBtn.addEventListener("click", async (e) => {
   try { sessionStorage.setItem("mv_logged_out", "1"); } catch (x) { /* private mode */ }
   leaderSignOut().finally(() => location.reload());
 });
-// A result being saved must not be lost by closing the tab. Desktop browsers
-// ask first; iPad and iPhone Safari skip this, so the saving sheet says so.
-window.addEventListener("beforeunload", (e) => { if (S.busy > 0) { e.preventDefault(); e.returnValue = ""; } });
+// A result being saved, or details typed and not saved yet (voting-22), must
+// not be lost by closing the tab. Desktop browsers ask first; iPad and iPhone
+// Safari skip this, so the saving sheet says so.
+window.addEventListener("beforeunload", (e) => { if (S.busy > 0 || hasDrafts()) { e.preventDefault(); e.returnValue = ""; } });
 
 // ----------------------------------------------------------------- tabs
 let lastTab = "meeting";      // the tab Settings' Done goes back to

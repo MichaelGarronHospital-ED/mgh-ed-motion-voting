@@ -253,6 +253,34 @@ export function holdable(fn, zone) {
   };
 }
 
+// ---- typed but not saved (voting-22) -----------------------------------------
+// What is typed into a details form (the meeting's Edit details, a motion's
+// Details, Attendance's Add someone) is kept here as it is typed, so a redraw
+// from the stored values never drops it. Keys: "meeting:<id>", "row:<pollId>",
+// "att:<meetingId>". A field typed back to what is stored is no longer a
+// draft; Save details clears the key. Log out and closing the tab ask while
+// there is one (hasDrafts).
+const drafts = new Map();               // key -> { field: value }
+// Record one field. `stored`: what is saved for it (undefined: never compared).
+export function setDraft(key, field, value, stored) {
+  const d = { ...(drafts.get(key) || {}) };
+  if (stored !== undefined && value === stored) delete d[field]; else d[field] = value;
+  if (Object.keys(d).length) drafts.set(key, d); else drafts.delete(key);
+}
+// The draft for a key, with every field now equal to what is stored dropped
+// (another laptop may have saved the same words). `stored`: { field: value }.
+// null when nothing typed differs.
+export function draftOf(key, stored) {
+  const d = drafts.get(key);
+  if (!d) return null;
+  if (stored) Object.keys(d).forEach((f) => { if (f in stored && d[f] === stored[f]) setDraft(key, f, d[f], stored[f]); });
+  return drafts.get(key) || null;
+}
+export function clearDraft(key) { drafts.delete(key); }
+// Anything typed and not saved, in a form whose key is still shown or not.
+// `only`: a key prefix ("meeting:", "row:").
+export function hasDrafts(only) { return [...drafts.keys()].some((k) => !only || k.startsWith(only)); }
+
 // Shown on screen? checkVisibility() is missing before Safari 17.4.
 export function isVisible(el) {
   return typeof el.checkVisibility === "function" ? el.checkVisibility() : el.getClientRects().length > 0;
