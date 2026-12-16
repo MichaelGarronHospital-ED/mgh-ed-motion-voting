@@ -99,6 +99,10 @@ export function wireMeeting() {
   // The records card is on the Results tab and follows the motion picked there.
   $("meeting-export").addEventListener("click", () => { const m = R.recordsMeeting(); if (m) exportMeeting(m.id); else toast("Add a meeting first."); });
   $("meeting-print").addEventListener("click", () => { const m = R.recordsMeeting(); if (m) printMeeting(m.id); else toast("Add a meeting first."); });
+  // A redraw skipped while the picker or a field had focus happens when focus leaves the card.
+  $("meeting-card").addEventListener("focusout", () => setTimeout(() => {
+    if (meetingStale && !$("meeting-card").contains(document.activeElement)) R.meeting();
+  }, 0));
   // A console left open overnight: redraw when the day changes (yesterday's
   // pick goes), or when an open meeting becomes left open from an earlier day.
   const dayKey = () => `${todayLocal()} ${(staleOpenMeeting() || {}).id || ""}`;
@@ -121,7 +125,9 @@ function syncMeetingButtons() {
   document.querySelectorAll("#meeting-new-form button[type=submit]").forEach((b) => { b.disabled = !S.ready; });
 }
 
-export function renderMeeting() {
+let lastHtml = null;           // what #meeting-card was last drawn from
+let meetingStale = false;      // a redraw was skipped while something in it had focus
+export function renderMeeting(force = false) {
   const el = $("meeting-card");
   const m = selectedMeeting();
   const ms = live().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -133,9 +139,13 @@ export function renderMeeting() {
   $("share-card").classList.toggle("hide", firstRun);
   $("projector-card").classList.toggle("hide", firstRun);
   renderMeetingTrash();
-  // Keep typing in the details form when another device changes something.
-  if (el.contains(document.activeElement) && document.activeElement.matches("input, textarea")) { syncMeetingButtons(); return; }
+  // Keep typing in the details form, and the meeting picker open, when another
+  // device changes something (the picker since voting-22). `force`: the
+  // picker's own choice.
+  if (!force && el.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")) { meetingStale = true; syncMeetingButtons(); return; }
+  meetingStale = false;
   if (loading) {
+    lastHtml = null;
     // From the cache only: the database said it is offline, so say what it waits for.
     el.innerHTML = `<h2>Meeting</h2><p class="ed-hint">${S.offline ? "Waiting for the connection: meetings and motions show once they arrive." : "Loading meetings and motions…"}</p>`;
     $("attendance-card").classList.add("hide");
@@ -186,7 +196,12 @@ export function renderMeeting() {
           ${m.status !== "open" ? `<button type="button" id="meeting-trash-btn" class="ed-btn btn-quiet btn-sm" ${can}>${icon("trash", 18)}Move meeting to Trash</button>` : ""}</div>
       </form>`;
   }
-  el.innerHTML = `<div class="spread"><h2>Meeting</h2>${newBtn}</div>${picker}${newForm}${details}<datalist id="roster-names">${names}</datalist>`;
+  const html = `<div class="spread"><h2>Meeting</h2>${newBtn}</div>${picker}${newForm}${details}<datalist id="roster-names">${names}</datalist>`;
+  // The same as on screen (a vote that changed nothing here): leave it, so a
+  // press on End meeting is never lost to a redraw (voting-22).
+  if (html === lastHtml) { syncMeetingButtons(); renderAttendance(); return; }
+  lastHtml = html;
+  el.innerHTML = html;
   const ed = $("meeting-edit");
   if (ed) ed.addEventListener("click", () => {
     const open = ed.getAttribute("aria-expanded") === "true";
@@ -196,7 +211,7 @@ export function renderMeeting() {
     if (!open) $("meeting-title").focus();
   });
   const pick = $("meeting-pick");
-  if (pick) pick.addEventListener("change", () => { pinMeeting(pick.value); renderAll(); });
+  if (pick) pick.addEventListener("change", () => { pinMeeting(pick.value); renderAll(true); if ($("meeting-pick")) $("meeting-pick").focus(); });
   const nb = $("meeting-new"); if (nb) nb.addEventListener("click", () => { newOpen = true; renderMeeting(); $("meeting-new-title").focus(); });
   const nc = $("meeting-new-cancel"); if (nc) nc.addEventListener("click", () => { newOpen = false; renderMeeting(); });
   const nf = $("meeting-new-form");
@@ -406,5 +421,5 @@ export function addTarget() {
 }
 R.addTarget = addTarget;
 
-function renderAll() { renderMeeting(); R.motions(); R.results(); R.voters(); }
+function renderAll(force = false) { renderMeeting(force); R.motions(); R.results(); R.voters(); }
 R.meeting = renderMeeting;

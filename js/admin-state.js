@@ -158,6 +158,86 @@ export function redrawKeeping(el, paint) {
   }
 }
 
+// ---- redraws wait for the mouse (voting-22) ----------------------------------
+// Every vote redraws parts of the console. A click pressed on a button that a
+// redraw then replaces is lost (the release lands on the new one), and a name
+// table re-sorted while the mouse aims at a row puts the click on another
+// person's row. So a redraw made through holdable() waits:
+//  - while a click is being pressed (any pointer): it runs once, right after
+//    the click has reached the button it was pressed on;
+//  - for a `zone` (element ids): while the mouse is in it and has moved in the
+//    last 1.5 s since its last click (aiming). It runs when the mouse leaves,
+//    stops for 1.5 s, clicks, or 10 s after it was first held. After a click
+//    the answer to it shows at once (until the mouse moves again). Touch has
+//    no hover, so taps only wait for the press.
+// A redraw that waits runs once, however many were asked for. Calls made by a
+// click's own handler run at once (the press is over by then).
+const AIM_MS = 1500, AIM_MAX_MS = 10000, PRESS_MAX_MS = 3000;
+let pressed = false, pressT = null, aimT = null;
+let aimAt = 0, aimEl = null, aimXY = null;   // the mouse's last move: when, over what, where
+const waiting = new Map();                   // redraw -> { zone, since }
+function inZone(zone) {
+  if (!zone || !aimEl) return false;
+  // Over something a redraw has since replaced: what is there now.
+  const el = aimEl.isConnected ? aimEl : document.elementFromPoint(aimXY[0], aimXY[1]);
+  return !!el && zone.some((id) => { const z = document.getElementById(id); return !!z && z.contains(el); });
+}
+const aiming = (zone) => inZone(zone) && Date.now() - aimAt < AIM_MS;
+function runWaiting(all) {
+  if (pressed) return;
+  const now = Date.now();
+  [...waiting].forEach(([fn, w]) => {
+    if (!all && aiming(w.zone) && now - w.since < AIM_MAX_MS) return;
+    waiting.delete(fn);
+    try { fn(); } catch (e) { setTimeout(() => { throw e; }, 0); }
+  });
+  clearTimeout(aimT); aimT = null;
+  if (waiting.size) aimT = setTimeout(() => runWaiting(false), 250);
+}
+function release() {
+  if (!pressed) return;
+  pressed = false;
+  clearTimeout(pressT);
+  setTimeout(() => runWaiting(false), 0);    // after the click has been dispatched
+}
+let holdWired = false;
+function wireHold() {
+  if (holdWired) return;
+  holdWired = true;
+  document.addEventListener("pointerdown", () => {
+    pressed = true;
+    clearTimeout(pressT);
+    pressT = setTimeout(() => { pressed = false; runWaiting(false); }, PRESS_MAX_MS);   // a lost pointerup
+  }, true);
+  // A click ends the aiming: what it changes shows at once, until the mouse moves again.
+  document.addEventListener("pointerup", () => { aimAt = 0; release(); }, true);
+  ["pointercancel", "click", "change"].forEach((t) => document.addEventListener(t, release, true));
+  window.addEventListener("blur", release);
+  document.addEventListener("visibilitychange", release);
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;
+    const was = aimEl;
+    aimAt = Date.now(); aimEl = e.target; aimXY = [e.clientX, e.clientY];
+    // Left a zone: what waited for it runs now.
+    if (waiting.size && was !== aimEl && [...waiting.values()].some((w) => w.zone && !inZone(w.zone))) setTimeout(() => runWaiting(false), 0);
+  }, { capture: true, passive: true });
+  document.addEventListener("pointerout", (e) => {
+    if (e.pointerType !== "touch" && !e.relatedTarget) { aimEl = null; if (waiting.size) setTimeout(() => runWaiting(false), 0); }   // left the page
+  }, true);
+}
+export function holdable(fn, zone) {
+  if (typeof fn !== "function") return fn;
+  const ids = zone ? [].concat(zone) : null;
+  const run = () => fn();
+  wireHold();
+  return function held(...args) {
+    if (!pressed && !aiming(ids)) { waiting.delete(run); return fn(...args); }   // this run covers one that waited
+    if (!waiting.has(run)) waiting.set(run, { zone: ids, since: Date.now() });
+    if (!pressed && !aimT) aimT = setTimeout(() => runWaiting(false), 250);
+    return undefined;
+  };
+}
+
 // Shown on screen? checkVisibility() is missing before Safari 17.4.
 export function isVisible(el) {
   return typeof el.checkVisibility === "function" ? el.checkVisibility() : el.getClientRects().length > 0;

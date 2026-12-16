@@ -527,8 +527,9 @@ class TestLeadershipActions(Base):
         self.assertEqual(h.get(pg, "polls/p1")["voteCount"], 2)
 
     def test_remove_vote_names_person_and_logs_it(self):
-        """voting-21 (F7): the confirm says whose vote it is, and the removal is
-        in the change history with what the vote said."""
+        """voting-21 (F7): the confirm says whose vote it is (and, since voting-22,
+        what it says), and the removal is in the change history with what the
+        vote said."""
         pg = self.admin()
         h.seed_poll(pg, vote_count=1)
         h.seed_ballots(pg, "p1", h.GROUP1[:1], choice="against")
@@ -540,7 +541,7 @@ class TestLeadershipActions(Base):
         pg.wait_for_function("() => !window.__store.get('polls/p1/votes/%s')" % h.slugify(h.GROUP1[0]))
         name = h.GROUP1[0]
         self.assertEqual(pg.evaluate("window.__asked"),
-                         [f"Remove {name}'s vote? This changes the result for this motion. {name}'s phone will ask them to vote again."])
+                         [f"Remove {name}'s vote (Against)? This changes the result for this motion. {name}'s phone will ask them to vote again."])
         logs = [v for k, v in h.store(pg).items() if k.startswith("log/") and v.get("action") == "remove-vote"]
         self.assertEqual(len(logs), 1)
         self.assertEqual(logs[0]["pollId"], "p1")

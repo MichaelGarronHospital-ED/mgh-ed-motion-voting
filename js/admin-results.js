@@ -14,6 +14,10 @@ let hideLive = false;
 try { hideLive = localStorage.getItem("mv_hide_live") === "1"; } catch (e) { /* private mode */ }
 export function wireResults() {
   $("export").addEventListener("click", exportCsv);
+  // The motion picker is not rebuilt while it is in use; once it is left, it catches up.
+  $("results-selector").addEventListener("focusout", () => setTimeout(() => {
+    if (selStale && !$("results-selector").contains(document.activeElement)) renderSelector();
+  }, 0));
 }
 // The eye on the result card: keeps the live count off this screen (for when
 // it is on the projector). Kept on this laptop.
@@ -54,6 +58,19 @@ function wireMotionSelect(scope) {
   const s = scope.querySelector(".motion-select");
   if (s) s.addEventListener("change", () => { S.selectedPollId = s.value || null; renderResults(); renderVoters(); });
 }
+// Rebuilt only when its list changed, and never while it is open or focused
+// (voting-22: every vote used to rebuild it, closing it under the mouse).
+let selHtml = null, selStale = false;
+function renderSelector() {
+  const sel = $("results-selector");
+  const html = motionSelectorHTML();
+  if (html === selHtml) { selStale = false; return; }
+  if (sel.contains(document.activeElement)) { selStale = true; return; }
+  selHtml = html; selStale = false;
+  sel.innerHTML = html;
+  sel.classList.toggle("hide", !html);
+  wireMotionSelect(sel);
+}
 
 // Ballots for the motion on screen. The open motion: the live listener.
 // A closed motion: read once and kept (closed ballots cannot change), and only
@@ -77,7 +94,7 @@ function ensureDisplay(needVotes = true) {
     if (needVotes && !closedLoading.has(key)) {
       closedLoading.add(key);
       getVotesFor(poll.id).then((vs) => {
-        closedCache.set(key, vs); R.collectWriteins(vs); renderResults(); renderVoters();
+        closedCache.set(key, vs); R.collectWriteins(vs); R.results(); R.voters();
       }).catch((e) => { console.warn(e); toast("Could not load the ballots. Check your connection and try again."); })
         .finally(() => closedLoading.delete(key));
     }
@@ -86,17 +103,14 @@ function ensureDisplay(needVotes = true) {
   if (poll.id !== displayId) {                          // a draft (or an archived open motion): listen
     stopListener();
     displayId = poll.id; displayVotes = []; displayLoaded = false;
-    displayUnsub = onVotesFor(poll.id, (vs) => { displayVotes = vs; displayLoaded = true; R.collectWriteins(vs); renderResults(); renderVoters(); });
+    displayUnsub = onVotesFor(poll.id, (vs) => { displayVotes = vs; displayLoaded = true; R.collectWriteins(vs); R.results(); R.voters(); });
   }
   return { poll, votes: displayVotes, loaded: displayLoaded };
 }
 
 export function renderResults() {
   renderCatchUp();
-  const sel = $("results-selector");
-  sel.innerHTML = motionSelectorHTML();
-  sel.classList.toggle("hide", !sel.innerHTML);
-  wireMotionSelect(sel);
+  renderSelector();
   const el = $("results-body");
   const shown = displayPoll();
   renderRecords();
@@ -426,7 +440,7 @@ function meetingDeviceEntries(meetingId, { except = null, load = false } = {}) {
       else if (load && !closedLoading.has(key)) {
         closedLoading.add(key);
         getVotesFor(p.id).then((got) => {
-          closedCache.set(key, got); R.collectWriteins(got); renderVoters();
+          closedCache.set(key, got); R.collectWriteins(got); R.voters();
           if (R.attendanceCard) R.attendanceCard();
         }).catch((e) => console.warn("shared-phone check", e && e.code))
           .finally(() => closedLoading.delete(key));
@@ -490,18 +504,26 @@ function paintVoters(poll, votes) {
   }));
   $("voters-table").querySelectorAll("button[data-del]").forEach((b) =>
     b.addEventListener("click", () => {
-      const v = votes.find((x) => x.id === b.dataset.del);
+      // The ballot of the row clicked, as it is now: the question names the
+      // person and their vote (voting-22), so a click that landed on another
+      // row is seen before anything is removed.
+      const now = S.activePoll && S.activePoll.id === poll.id ? S.activeVotes : poll.id === displayId ? displayVotes : votes;
+      const v = now.find((x) => x.id === b.dataset.del) || votes.find((x) => x.id === b.dataset.del);
       const name = v && v.name;
-      if (!confirm(name ? `Remove ${name}'s vote? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
+      if (!confirm(name ? `Remove ${name}'s vote (${voteWords(v, poll)})? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
         : "Remove this vote? This changes the result for this motion.")) return;
-      // The X stays off and the row says "Removing…" until the answer (voting-21).
+      // The X stays off and the row says "Removing…" until the answer (voting-21),
+      // shown on the row itself: the other rows stay where they are.
       const key = `${poll.id}/${b.dataset.del}`;
       if (removing.has(key)) return;
       removing.add(key);
-      renderVoters();
+      if (b.isConnected) {
+        b.disabled = true;
+        b.insertAdjacentHTML("beforebegin", '<span class="ed-muted removing" role="status">Removing…</span> ');
+      } else renderVoters();
       clearVote(poll.id, b.dataset.del, v && v.name)
         .catch((e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked."))
-        .finally(() => { removing.delete(key); renderVoters(); });
+        .finally(() => { removing.delete(key); R.voters(); });
     }));
 }
 

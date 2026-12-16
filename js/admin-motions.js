@@ -52,8 +52,9 @@ export function wireMotions() {
   });
   $("add-motion-cancel").addEventListener("click", () => { addOpen = false; syncAddForm(); renderMotions(); $("add-motion-toggle").focus(); });
   // A redraw skipped while someone was typing in a row happens when they leave it.
+  // Through R: focus leaves at the press of a click, and the redraw waits until the click is done.
   $("motion-list").addEventListener("focusout", () => setTimeout(() => {
-    if (R.motionsStale && !$("motion-list").contains(document.activeElement)) renderMotions();
+    if (R.motionsStale && !$("motion-list").contains(document.activeElement)) R.motions();
   }, 0));
   syncDefaultThreshold();
   syncAddForm();
@@ -136,6 +137,7 @@ function syncAddForm(empty) {
 }
 let lastEmpty = true;
 let lastSelId;                 // the meeting the Add form's open state belongs to
+let lastHtml = null;           // what #motion-list was last drawn from
 // The actions a row's More menu offers, to tell whether it changed in a redraw.
 const itemsOf = (d) => [...d.querySelectorAll(".menu-item")].map((b) => b.dataset.act).join(",");
 
@@ -170,41 +172,51 @@ export function renderMotions() {
   let html = "";
   if (sel) {
     const rows = meetingRows(polls, sel.id);
+    // Rows are built only for an open card (voting-22): a folded one shows its count.
     html += collapsibleCard("agenda", "", `Agenda<span class="group-sub">${escapeHtml(meetingLabel(sel))}</span>`, rows.length, expanded.agenda, "",
-      rows.length ? rows.map((r) => motionRow(r.poll, r)).join("")
+      !expanded.agenda ? "" : rows.length ? rows.map((r) => motionRow(r.poll, r)).join("")
         : (sel.id === lastSelId && addOpen === false ? `<p class="ed-hint">No motions yet.</p>` : ""));
   }
   meetings.filter((m) => !sel || m.id !== sel.id).sort((a, b) => (b.date || "").localeCompare(a.date || "")).forEach((m) => {
     const rows = meetingRows(polls, m.id);
     if (!rows.length) return;
     const key = "m-" + m.id;
-    html += collapsibleCard(key, "folder", escapeHtml(meetingLabel(m)), rows.length, !!expanded[key], "", rows.map((r) => motionRow(r.poll, r)).join(""));
+    html += collapsibleCard(key, "folder", escapeHtml(meetingLabel(m)), rows.length, !!expanded[key], "", expanded[key] ? rows.map((r) => motionRow(r.poll, r)).join("") : "");
   });
   // Motions made before meetings existed (or whose meeting is gone), by the date added.
   const earlier = active.filter((p) => !p.meetingId || !mIds.has(p.meetingId));
   // Before any meeting or motion exists, the Add form above is the whole tab.
   if (earlier.length) {
-    const byDate = {};
-    earlier.forEach((p) => { const d = localDate(p.createdAt) || ""; (byDate[d] = byDate[d] || []).push(p); });
-    const body = earlier.length ? Object.keys(byDate).sort().reverse().map((d) => `${d ? `<h3 class="group-title">Added ${escapeHtml(niceDate(d))}</h3>` : ""}`
-      + byDate[d].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)).map((p) => motionRow(p, null)).join("")).join("")
-      : `<p class="ed-hint">No motions yet. Add one above.</p>`;
     // Before any meeting exists this is the whole list, so it starts open.
     const open = meetings.length ? !!expanded.earlier : expanded.earlier !== false;
+    const byDate = {};
+    if (open) earlier.forEach((p) => { const d = localDate(p.createdAt) || ""; (byDate[d] = byDate[d] || []).push(p); });
+    const body = !open ? "" : Object.keys(byDate).sort().reverse().map((d) => `${d ? `<h3 class="group-title">Added ${escapeHtml(niceDate(d))}</h3>` : ""}`
+      + byDate[d].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)).map((p) => motionRow(p, null)).join("")).join("");
     html += collapsibleCard("earlier", "", meetings.length ? "Earlier motions (before meetings)" : "Motions", earlier.length, open, "", body);
   }
   if (archived.length) {
     html += collapsibleCard("arch", "folder", "Archived", archived.length, expanded.arch,
       "Kept for reference, hidden from voters. Unarchive to see full results again.",
-      archived.map((p) => archivedRow(p, nums)).join(""));
+      expanded.arch ? archived.map((p) => archivedRow(p, nums)).join("") : "");
   }
   if (trashed.length) {
     html += collapsibleCard("trash", "trash", "Trash", trashed.length, expanded.trash,
       "Hidden from voters. Restore a motion, or delete it permanently.",
-      trashed.map(trashedRow).join(""));
+      expanded.trash ? trashed.map(trashedRow).join("") : "");
   }
-  el.innerHTML = html;
   R.motionsStale = false;
+  // The same as on screen (a vote that changed nothing here): leave it as it
+  // is, so a button under the mouse, an open menu or fold, and the focus stay (voting-22).
+  if (html === lastHtml && el.childElementCount) {
+    pendingFocus = null;
+    const selId = sel ? sel.id : null;
+    if (selId !== lastSelId) { lastSelId = selId; addOpen = null; }
+    syncAddForm(sel ? !active.some((p) => p.meetingId === sel.id) : !active.length);
+    return;
+  }
+  lastHtml = html;
+  el.innerHTML = html;
   const moreOf = (id) => el.querySelector(`details.row-more[data-id="${CSS.escape(id)}"]`);
   if (keepMore) { const d = moreOf(keepMore[0]); if (d && itemsOf(d) === keepMore[1]) d.open = true; }
   if (moreBtn && moreOf(moreBtn)) moreOf(moreBtn).querySelector("summary").focus();
