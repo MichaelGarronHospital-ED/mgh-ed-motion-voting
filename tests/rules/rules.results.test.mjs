@@ -733,3 +733,55 @@ describe("a laptop a step behind (G13)", () => {
     assert.equal((await readRaw("config/settings")).quorumPercent, 55);
   });
 });
+
+// ---- G59: look at the server before reporting a refusal ----------------------
+describe("saves at once, and refusals checked against the server (G59)", () => {
+  const serverPolls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+  async function laptop() {
+    const a = await app();
+    as(leader());
+    a.setKnownPolls(await serverPolls());
+    a.forgetBoard();
+    await a.ensureBoard();
+    return a;
+  }
+  it("overlapping saves of one result never report a refusal", async () => {
+    const a = await laptop();
+    await a.closeMotion("m1", { openedAt: OPENED, votes: await a.getVotesFromServer("m1") });
+    const r = await Promise.allSettled([a.saveResult("m1"), a.saveResult("m1"), a.saveResult("m1")]);
+    assert.deepEqual(r.map((x) => x.status), ["fulfilled", "fulfilled", "fulfilled"], JSON.stringify(r.map((x) => x.reason && x.reason.code)));
+    assert.equal(r.filter((x) => x.value === "saved").length, 1);
+    assert.ok((await readRaw("polls/m1")).result);
+    a.setKnownPolls([]);
+  });
+  it("a re-open while the same result is being saved re-opens once", async () => {
+    const a = await laptop();
+    await a.closeMotion("m1", { openedAt: OPENED, votes: await a.getVotesFromServer("m1") });
+    const [ro, sv] = await Promise.allSettled([a.reopenMotion("m1", "Closed early by mistake."), a.saveResult("m1")]);
+    assert.equal(ro.status, "fulfilled", String(ro.reason && ro.reason.code));
+    assert.equal(ro.value, "reopened");
+    assert.equal(sv.status, "fulfilled", String(sv.reason && sv.reason.code));
+    const p = await readRaw("polls/m1");
+    assert.equal(p.status, "open");
+    assert.equal(p.priorResults.length, 1);
+    a.setKnownPolls([]);
+  });
+  it("a re-vote from a list a step behind, after another laptop re-opened it, says so", async () => {
+    await closeAndSave();
+    const a = await laptop();                      // this laptop: closed, result saved
+    assert.equal(await a.reopenMotion("m1", "Closed early by mistake."), "reopened");   // "another laptop"
+    a.setKnownPolls((await serverPolls()).map((p) => (p.id === "m1"
+      ? { ...p, status: "closed", result: p.priorResults[0] } : p)));               // not heard yet
+    await assert.rejects(a.revoteMotion("m1", "Two ballots were cast under the wrong name."), (e) => e.why === "reopened");
+    assert.equal((await readRaw("polls/m1")).supersededBy, undefined);
+    a.setKnownPolls([]);
+  });
+  it("a close refused before the opening reached this laptop does not say re-opened", async () => {
+    const a = await laptop();
+    const why = await a.whyCloseRefused("m1", null);
+    assert.ok(!/re-opened/.test(why), why);
+    assert.match(why, /had not reached the server/);
+    assert.match(await a.whyCloseRefused("m1", past(5000)), /re-opened since/);
+    a.setKnownPolls([]);
+  });
+});

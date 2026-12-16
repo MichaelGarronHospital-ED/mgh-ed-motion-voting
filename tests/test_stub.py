@@ -191,6 +191,35 @@ class TestStub(Base):
         # 1 (third run) + 5 x 100 (the reader's attempts, all stale) + 100 + 1 (the blind one)
         self.assertEqual(r, {"failed": ["aborted", "aborted", "ok"], "reader": "aborted", "blind": "ok", "n": 602})
 
+    def test_lose_reply_and_apply_then_fail(self):
+        """loseReply: a transaction lands, its answer is lost, and it runs again
+        seeing what it wrote (as the SDK does after "unavailable").
+        applyThenFail: a batch lands, but its promise fails with that code (the
+        copy sent again after a lost answer was refused)."""
+        h.seed(self.page, "x/d", {"n": 0})
+        r = self.fs("""
+            const db = fs.getFirestore();
+            const ref = fs.doc(db, 'x/d');
+            const out = { runs: [] };
+            window.__store.loseReply();
+            out.tx = await fs.runTransaction(db, async (t) => {
+              const s = await t.get(ref);
+              out.runs.push(s.data().n);
+              if (s.data().n > 0) return 'already';
+              t.update(ref, { n: 1 });
+              return 'wrote';
+            });
+            window.__store.applyThenFail('permission-denied');
+            const b = fs.writeBatch(db);
+            b.update(ref, { n: 2 });
+            out.batch = await b.commit().then(() => 'ok', (e) => e.code);
+            const b2 = fs.writeBatch(db);
+            b2.update(ref, { n: 3 });
+            out.next = await b2.commit().then(() => 'ok', (e) => e.code);
+            out.n = window.__store.get('x/d').n;
+            return out;""")
+        self.assertEqual(r, {"runs": [0, 1], "tx": "already", "batch": "permission-denied", "next": "ok", "n": 3})
+
     def test_closed_ballots_are_refused_to_ed_like_the_rules(self):
         """firestore.rules (voting-14): ED reads a motion's ballots only while it is
         open; the stub refuses the rest so no ED page can come to depend on them."""

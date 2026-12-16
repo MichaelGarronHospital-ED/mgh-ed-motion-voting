@@ -1069,6 +1069,10 @@ class TestRevote(Base):
         wait_result(pg)
         pg.wait_for_timeout(200)
         pg.evaluate("window.__store.fail('polls/p1', 'permission-denied', 'w')")
+        # Older rules do not answer this page's rulesVersion (rulesNeedUpdate):
+        # since voting-22 (G59) the database-update text needs that, and any
+        # other refusal says the database refused the re-vote.
+        pg.evaluate("window.__store.fail('rulesVersion', 'permission-denied', 'r')")
         pg.click("#r-revote")
         pg.fill("#revote-reason", "Wrong names.")
         pg.click("#revote-go")
