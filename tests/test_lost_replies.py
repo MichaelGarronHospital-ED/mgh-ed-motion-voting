@@ -41,6 +41,10 @@ class TestLostReplies(Console):
 
     # ---- F431: a batch that landed, whose copy sent again was refused ----
     def test_end_meeting_reports_success_when_a_resend_is_refused(self):
+        """End meeting is a transaction since G70, so this batch case no longer
+        reaches it; kept as a guard. The lost answer of End, Start and Trash
+        is in test_end_meeting_reports_ended_when_its_answer_is_lost and the
+        tests after it."""
         pg = self.console(self.open_meeting)
         watch(pg)
         h.tab(pg, "meeting")
@@ -273,6 +277,44 @@ class TestLostReplies(Console):
         toast_has(pg, "re-opened on another laptop")
         pg.evaluate("window.__store.unmute('polls')")
         self.assertFalse([t for t in said(pg, "toast") if "database update" in t], said(pg, "toast"))
+
+    # ---- G59 with G70: End, Start and Trash read the meeting on the server ----
+    # They are transactions now: after a lost answer Firebase runs them again,
+    # and that run finds the meeting already ended, started or in the Trash.
+    # This laptop did it, so it says so, and the change history has one entry.
+    def test_end_meeting_reports_ended_when_its_answer_is_lost(self):
+        pg = self.console(self.open_meeting)
+        watch(pg)
+        h.tab(pg, "meeting")
+        pg.evaluate("window.__store.loseReply()")
+        pg.click("#meeting-end")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'closed'")
+        toast_has(pg, "Meeting ended.")
+        self.assertFalse([t for t in said(pg, "toast") if "another laptop" in t or "refused" in t], said(pg, "toast"))
+        self.assertEqual(len(self.logs(pg, "meeting")), 1)
+
+    def test_start_meeting_reports_started_when_its_answer_is_lost(self):
+        pg = self.console(lambda pg: seed_meeting(pg))
+        watch(pg)
+        h.tab(pg, "meeting")
+        pg.evaluate("window.__store.loseReply()")
+        pg.click("#meeting-start")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'open'")
+        toast_has(pg, "Meeting started.")
+        self.assertFalse([t for t in said(pg, "toast") if "another laptop" in t or "refused" in t], said(pg, "toast"))
+        self.assertEqual(len(self.logs(pg, "meeting")), 1)
+
+    def test_trash_meeting_logs_once_when_its_answer_is_lost(self):
+        pg = self.console(lambda pg: seed_meeting(pg))
+        watch(pg)
+        h.tab(pg, "meeting")
+        h.edit_meeting(pg)
+        pg.evaluate("window.confirm = () => true")
+        pg.evaluate("window.__store.loseReply()")
+        pg.click("#meeting-trash-btn")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').deleted === true")
+        toast_has(pg, "Meeting moved to Trash.")
+        self.assertEqual(len(self.logs(pg, "meeting")), 1)
 
 
 if __name__ == "__main__":

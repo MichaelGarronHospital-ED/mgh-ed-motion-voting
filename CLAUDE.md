@@ -548,6 +548,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the entry's id is made once on the laptop and every run writes the same one, so a run
   again never adds a second entry). A batch or transaction is all or nothing, so if the
   entry is there the action worked. Every write that logs goes through one of the two.
+  Start and End meeting (transactions since G70) find the meeting already started or
+  ended on the run after a lost answer: `ownMeetingTx` checks the log entry, so this
+  laptop is told "Meeting started." or "Meeting ended.", not "on another laptop". Trash
+  writes nothing when the meeting is already in the Trash, so it never logs twice.
   `saveResult` refused because another save of the same result won returns "skipped";
   the console runs one save per motion (`admin.js runSave`): Try again, Save result now
   and the retry join a save still running, and after 20 s the sheet says "Still saving"

@@ -472,7 +472,7 @@ const meetingGone = () => Object.assign(new Error("meeting not found"), { code: 
 // started or ended is left as it is (returns false; true when this laptop
 // started it). Offline it fails at once, as Close does.
 export async function startMeeting(id) {
-  return boardTx(async (tx, board) => {
+  return ownMeetingTx((logId) => boardTx(async (tx, board) => {
     const ms = await tx.get(meetingRef(id));
     if (!ms.exists()) throw meetingGone();
     await refuseOtherMeeting(tx, board, id);
@@ -482,10 +482,21 @@ export async function startMeeting(id) {
     // ended meeting opens again only through Resume.
     if (d.status === "open" || d.status === "closed") return false;
     tx.update(meetingRef(id), { status: "open", startedAt: serverTimestamp() });
-    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting started: ${d.title || ""}` });
+    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting started: ${d.title || ""}` }, logId);
     patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, status: "open", startedAt: Date.now() } })));
     return true;
+  }));
+}
+// Start and End with a lost answer (voting-22, G59 with G70): Firebase runs
+// the transaction again, and that run finds the meeting already started or
+// ended. If this laptop's log entry is on the server, this laptop did it:
+// true, not "on another laptop".
+async function ownMeetingTx(run) {
+  const r = await loggedTx(async (logId) => {
+    const did = await run(logId);
+    return did === false && (await landedByLog(logId)) ? true : did;
   });
+  return r === LANDED ? true : r;
 }
 // Resume a meeting that ended (by mistake or too early): open again, with the
 // same guard as Start. It keeps its first start time and loses its end time;
@@ -510,16 +521,16 @@ export async function resumeMeeting(id) {
 // are). Returns true when this laptop ended it, false when it had ended.
 // Offline it fails at once, as Start and Close do.
 export async function endMeeting(id) {
-  return boardTx(async (tx) => {
+  return ownMeetingTx((logId) => boardTx(async (tx) => {
     const ms = await tx.get(meetingRef(id));
     if (!ms.exists()) throw meetingGone();
     const d = ms.data();
     if (d.status === "closed") return false;
     tx.update(meetingRef(id), { status: "closed", endedAt: serverTimestamp() });
-    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting ended: ${d.title || ""}` });
+    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting ended: ${d.title || ""}` }, logId);
     patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, status: "closed", endedAt: Date.now() } })));
     return true;
-  });
+  }));
 }
 // Trash = hidden from the console's lists and never shown to voters; restorable.
 // A meeting with an open motion stays put: close the motion first. One an
@@ -548,6 +559,9 @@ export async function setMeetingDeleted(id, deleted) {
     if (!ms.exists()) throw meetingGone();
     const d = ms.data();
     if (d.status === "open") throw meetingOpenRefusal();
+    // Already in the Trash (this laptop's own write whose answer was lost, or
+    // another laptop's): nothing to write, so no second log entry (G59 with G70).
+    if (d.deleted === true) return;
     tx.update(meetingRef(id), { deleted: true });
     writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting moved to Trash: ${d.title || ""}` });
     patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, deleted: true } })));
