@@ -473,3 +473,53 @@ describe("starting and resuming a meeting (the real page code)", () => {
     a.setKnownPolls([]); a.setKnownMeetings([]);
   });
 });
+
+// End and Trash read the meeting on the server (voting-22, G70): a laptop a
+// step behind (its Meeting card still says Planned, or Open) never ends a
+// meeting twice or moves an open one to the Trash.
+describe("ending and trashing a meeting another laptop changed (the real page code)", () => {
+  const polls = async () => (await getDocs(collection(leader(), "polls"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const meetings = async () => (await getDocs(collection(leader(), "meetings"))).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const meetingLogs = async () => (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).filter((e) => e.action === "meeting");
+  it("an open meeting is never moved to the Trash, even by a laptop that has not seen it start", async () => {
+    const a = await app();
+    as(leader());
+    a.forgetBoard(); a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings());
+    await a.ensureBoard();
+    const planned = await meetings();                  // laptop B's list
+    await assertSucceeds(a.startMeeting("m1"));        // laptop A
+    a.setKnownMeetings(planned);
+    await assert.rejects(a.setMeetingDeleted("m1", true), (e) => e.why === "meeting-open");
+    assert.equal((await readRaw("meetings/m1")).deleted, false);
+    assert.equal((await readRaw("config/live")).meeting.id, "m1", "phones still show it");
+    // From this laptop's own list too, before anything is sent.
+    a.setKnownMeetings(await meetings());
+    await assert.rejects(a.setMeetingDeleted("m1", true), (e) => e.why === "meeting-open");
+    // Ended, it goes to the Trash and comes back as before.
+    await assertSucceeds(a.endMeeting("m1"));
+    a.setKnownMeetings(await meetings());
+    await assertSucceeds(a.setMeetingDeleted("m1", true));
+    assert.equal((await readRaw("meetings/m1")).deleted, true);
+    a.setKnownMeetings(await meetings());
+    await assertSucceeds(a.setMeetingDeleted("m1", false));
+    assert.equal((await readRaw("meetings/m1")).deleted, false);
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+  it("a meeting already ended keeps its end time and is not logged again", async () => {
+    const a = await app();
+    as(leader());
+    a.forgetBoard(); a.setKnownPolls(await polls()); a.setKnownMeetings(await meetings());
+    await a.ensureBoard();
+    assert.equal(await a.startMeeting("m1"), true);
+    const open = await meetings();                     // laptop B still sees it open
+    assert.equal(await a.endMeeting("m1"), true);      // laptop A ends it
+    const ended = (await readRaw("meetings/m1")).endedAt;
+    const logs = (await meetingLogs()).length;
+    a.setKnownMeetings(open);
+    assert.equal(await a.endMeeting("m1"), false);
+    assert.ok((await readRaw("meetings/m1")).endedAt.isEqual(ended));
+    assert.equal((await meetingLogs()).length, logs);
+    assert.equal(await a.startMeeting("m1"), false, "an ended meeting is not started again by Start (Resume does that)");
+    a.setKnownPolls([]); a.setKnownMeetings([]);
+  });
+});

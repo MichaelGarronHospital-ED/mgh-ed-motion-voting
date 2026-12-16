@@ -469,17 +469,22 @@ async function refuseOtherMeeting(tx, board, id) {
 const meetingGone = () => Object.assign(new Error("meeting not found"), { code: "not-found", notBoard: true });
 // Start: a transaction (voting-22) that reads the board and the meeting.
 // Another meeting still open refuses it; a meeting another laptop already
-// started is left as it is. Offline it fails at once, as Close does.
+// started or ended is left as it is (returns false; true when this laptop
+// started it). Offline it fails at once, as Close does.
 export async function startMeeting(id) {
-  await boardTx(async (tx, board) => {
+  return boardTx(async (tx, board) => {
     const ms = await tx.get(meetingRef(id));
     if (!ms.exists()) throw meetingGone();
     await refuseOtherMeeting(tx, board, id);
     const d = ms.data();
-    if (d.status === "open") return;
+    // Started (or started and ended) on another laptop: nothing written, so its
+    // start time and the change history stay as they are (voting-22). An
+    // ended meeting opens again only through Resume.
+    if (d.status === "open" || d.status === "closed") return false;
     tx.update(meetingRef(id), { status: "open", startedAt: serverTimestamp() });
     writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting started: ${d.title || ""}` });
     patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, status: "open", startedAt: Date.now() } })));
+    return true;
   });
 }
 // Resume a meeting that ended (by mistake or too early): open again, with the
@@ -500,9 +505,21 @@ export async function resumeMeeting(id) {
   });
 }
 // The console closes any open motion of the meeting first (with its result).
+// A transaction (voting-22) that reads the meeting: one another laptop already
+// ended is left as it is (its end time and the change history stay as they
+// are). Returns true when this laptop ended it, false when it had ended.
+// Offline it fails at once, as Start and Close do.
 export async function endMeeting(id) {
-  const m = knownMeetings.find((x) => x.id === id) || {};
-  await meetingWrite(id, { status: "closed", endedAt: serverTimestamp() }, `Meeting ended: ${m.title || ""}`);
+  return boardTx(async (tx) => {
+    const ms = await tx.get(meetingRef(id));
+    if (!ms.exists()) throw meetingGone();
+    const d = ms.data();
+    if (d.status === "closed") return false;
+    tx.update(meetingRef(id), { status: "closed", endedAt: serverTimestamp() });
+    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting ended: ${d.title || ""}` });
+    patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, status: "closed", endedAt: Date.now() } })));
+    return true;
+  });
 }
 // Trash = hidden from the console's lists and never shown to voters; restorable.
 // A meeting with an open motion stays put: close the motion first. One an
@@ -512,10 +529,29 @@ const openRefusal = () => Object.assign(new Error("a motion is open"), { code: "
 function refuseIfOpen(id) {
   if (knownPolls.some((p) => p.meetingId === id && p.status === "open")) throw openRefusal();
 }
+// An open meeting never goes to the Trash (voting-22): phones and the
+// projector would fall back to an earlier meeting while this one runs. Refused
+// with why "meeting-open" from this laptop's list, then checked again on the
+// server in the same transaction as the write (another laptop may have
+// started it a moment ago). Restore is one write, as before.
+const meetingOpenRefusal = () => refusedWhy("meeting-open");
 export async function setMeetingDeleted(id, deleted) {
   const m = knownMeetings.find((x) => x.id === id) || {};
-  if (deleted) refuseIfOpen(id);
-  await meetingWrite(id, { deleted }, `${deleted ? "Meeting moved to Trash" : "Meeting restored"}: ${m.title || ""}`);
+  if (!deleted) {
+    await meetingWrite(id, { deleted }, `Meeting restored: ${m.title || ""}`);
+    return;
+  }
+  refuseIfOpen(id);
+  if (m.status === "open") throw meetingOpenRefusal();
+  await boardTx(async (tx) => {
+    const ms = await tx.get(meetingRef(id));
+    if (!ms.exists()) throw meetingGone();
+    const d = ms.data();
+    if (d.status === "open") throw meetingOpenRefusal();
+    tx.update(meetingRef(id), { deleted: true });
+    writeLog(tx, { action: "meeting", meetingId: id, text: `Meeting moved to Trash: ${d.title || ""}` });
+    patchBoard(tx, live, buildBoard(knownPolls, simulateMeetings({ [id]: { ...d, deleted: true } })));
+  });
 }
 // Delete a trashed meeting permanently: its motions first (each through
 // purgePoll: a purge log entry keeps each saved result), then the meeting
