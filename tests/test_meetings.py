@@ -10,6 +10,7 @@ import io
 import time
 import unittest
 import zipfile
+from zoneinfo import ZoneInfo
 
 import harness as h
 from base import Base
@@ -426,6 +427,35 @@ def day(n):
 
 
 DAY_MS = 86400000
+
+
+def today_at(ago, now=None):
+    """A time ago ms before now (the clock when the test runs, not NOW from
+    import), but never before midnight today in Toronto: a seed that must be
+    today stays today when the run reaches just after midnight."""
+    now = int(time.time() * 1000) if now is None else now
+    zone = ZoneInfo(h.ED_TZ)
+    midnight = datetime.datetime.fromtimestamp(now / 1000, zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(int(midnight.timestamp() * 1000), now - ago)
+
+
+class TestSeedTimes(unittest.TestCase):
+    """Resume needs a meeting that started today in Toronto, so the Resume
+    tests seed their times with today_at. Run just after midnight, a plain
+    "ten minutes ago" falls on the day before and the button never shows."""
+
+    def test_times_stay_inside_today_just_after_midnight(self):
+        zone = ZoneInfo(h.ED_TZ)
+        now = int(datetime.datetime(2026, 12, 16, 0, 5, tzinfo=zone).timestamp() * 1000)
+        for ago in (600000, 900000, 300000, 200000):
+            t = today_at(ago, now)
+            self.assertEqual(datetime.datetime.fromtimestamp(t / 1000, zone).date(), datetime.date(2026, 12, 16))
+            self.assertLessEqual(t, now)
+        self.assertLess(today_at(900000, now), today_at(300000, now) + 1)   # order kept (or equal)
+
+    def test_times_are_unchanged_later_in_the_day(self):
+        now = int(datetime.datetime(2026, 12, 16, 14, 0, tzinfo=ZoneInfo(h.ED_TZ)).timestamp() * 1000)
+        self.assertEqual(today_at(600000, now), now - 600000)
 
 
 class TestMeetingByDate(Console):
@@ -1043,8 +1073,8 @@ class TestStartEndChecks(Console):
 
     # F168
     def test_ended_meeting_can_be_resumed_the_same_day(self):
-        started = NOW - 600000
-        pg = self.console(lambda pg: seed_meeting(pg, "m1", title="Today", status="open", startedAt=h.ts(started)))
+        started = today_at(600000)            # today in Toronto even just after midnight (TestSeedTimes)
+        pg = self.console(lambda pg: seed_meeting(pg, "m1", title="Today", date=day(0), status="open", startedAt=h.ts(started)))
         msgs = self.dialogs(pg, [True, True, True])
         h.tab(pg, "meeting")
         pg.click("#meeting-end")
@@ -1098,9 +1128,9 @@ class TestStartEndChecks(Console):
 
     def test_resume_asks_to_end_the_other_open_meeting_first(self):
         def seed(pg):
-            seed_meeting(pg, "m0", title="Ended by mistake", status="closed",
-                         startedAt=h.ts(NOW - 900000), endedAt=h.ts(NOW - 300000))
-            seed_meeting(pg, "m1", title="Started since", status="open", startedAt=h.ts(NOW - 200000))
+            seed_meeting(pg, "m0", title="Ended by mistake", date=day(0), status="closed",
+                         startedAt=h.ts(today_at(900000)), endedAt=h.ts(today_at(300000)))
+            seed_meeting(pg, "m1", title="Started since", date=day(0), status="open", startedAt=h.ts(today_at(200000)))
         pg = self.console(seed)
         msgs = self.dialogs(pg, [True, False])
         h.tab(pg, "meeting")
