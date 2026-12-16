@@ -379,6 +379,11 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the open motion with its result first. "Delete meeting permanently" works only from the
   Trash: motions first, the meeting last, so running it again finishes a half-done delete.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
+  **Trashing a meeting hides its motions with it** (voting-22, G20), except one still
+  open, which stays under "Earlier motions" with Close and "Its meeting is in the Trash".
+  The motions are not written: Restore brings them all back as they were. The confirm and
+  the Meetings in Trash row count them; Open and Re-open refuse a motion whose meeting is
+  in the Trash ("Restore the meeting first"), and the Results picker leaves them out.
   Stored and compared dates are Toronto dates (`count.js localDate`, `ED_TIME_ZONE`),
   whatever the device's zone (voting-22): past results, the board's day, today's
   meeting, "Earlier motions" and file names agree on every laptop; times on screen are
@@ -398,8 +403,24 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   phones. It keeps its `number`, so that number is not handed on. A first vote that lands
   meanwhile refuses it (why `voted`). One an older console left open in the Trash with no
   vote comes back from Restore as a draft, and Open, Re-open and End meeting make it a
-  draft first (`admin.js draftTrashedOpen`) instead of closing it. Amendments go to the
+  draft first (`admin.js draftTrashedOpen`) instead of closing it. **An open motion with
+  a vote cannot go to the Trash; close it first** (voting-22, G20): no Delete on its row,
+  `trashPoll` refuses (why `voted`), `purgePoll` refuses any open motion (why `open`), and
+  the rules never let a write leave a motion open in the Trash (`openInTrash`: no Trash
+  while open, no Open or Re-open while in the Trash; one an older page left so can still
+  be closed, restored or edited). Such a leftover shows in the Trash as "Still open" with
+  Close and no Delete permanently, Open and Re-open name it ("A motion in the Trash is
+  still open"), and a meeting holding one is not trashed. Delete of a motion refuses while
+  one of its amendments is being voted, so nothing in the group goes. Amendments go to the
   Trash before their motion, deepest first, so none stands alone as a motion on the way.
+  **The projector shows the last closed motion's verdict only while that motion is
+  visible** (`board.js buildBoard`, voting-22): `lastClosedId` is the motion closed last,
+  Trash and Archived included, or null when that one is hidden, so the projector waits
+  (QR code) and never puts up the motion before it as the latest; phones drop the "Latest
+  result" tag the same way. `closeMotion` writes null for a motion closed in the Trash.
+  Trash and Archive of a saved result ask first and say when the projector goes back to
+  the QR code. Known limit: once that motion is deleted permanently, the board falls back
+  to the one before (nothing remembers the newer close).
   Archived and Trash rows show the saved number and meeting. Console toasts stay up as
   long as it takes to read them (`util.js toastMs`: about 2 s for a short one, up to
   12 s). Up/Down steps over an archived motion (fix round 11: it keeps its place and

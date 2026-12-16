@@ -6,15 +6,15 @@
 import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
   movePoll, moveToMeeting, agendaOrder, parseAgenda, clockTime, localDate, tsMillis, groupIds, groupOpened, gateIsOpen,
-  passedAmendments,
+  passedAmendments, currentLive,
 } from "./db.js?v=voting-21";
 import { escapeHtml, toast, icon } from "./util.js?v=voting-21";
-import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn } from "./admin-state.js?v=voting-21";
+import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting } from "./admin-state.js?v=voting-21";
 
 let editingId = null;          // motion currently being edited (only allowed before first vote)
 let amendingId = null;         // motion getting a new amendment
 let movingId = null;           // agenda motion whose "Move to a meeting" choice is shown
-const expanded = { agenda: true, arch: false, trash: false };   // others: folded unless opened
+const expanded = { agenda: true, arch: false, trash: null };   // others: folded unless opened (trash: null = not chosen yet)
 let pendingFocus = null;       // [act, id] to focus after a redraw (Move up / down)
 let addOpen = null;            // the Add form: null = open only when the agenda is empty
 
@@ -183,12 +183,17 @@ export function renderMotions() {
     const key = "m-" + m.id;
     html += collapsibleCard(key, "folder", escapeHtml(meetingLabel(m)), rows.length, !!expanded[key], "", expanded[key] ? rows.map((r) => motionRow(r.poll, r)).join("") : "");
   });
-  // Motions made before meetings existed (or whose meeting is gone), by the date added.
-  const earlier = active.filter((p) => !p.meetingId || !mIds.has(p.meetingId));
+  // Motions made before meetings existed (or whose meeting is gone), by the
+  // date added. A meeting in the Trash takes its motions with it (voting-22),
+  // except one still open: phones can vote on it, so it stays here to be closed.
+  const all = currentMeetings();
+  const earlier = active.filter((p) => !p.meetingId || (!mIds.has(p.meetingId) && (!inTrashedMeeting(p, all) || p.status === "open")));
   // Before any meeting or motion exists, the Add form above is the whole tab.
   if (earlier.length) {
-    // Before any meeting exists this is the whole list, so it starts open.
-    const open = meetings.length ? !!expanded.earlier : expanded.earlier !== false;
+    // Before any meeting exists this is the whole list, so it starts open; so
+    // does a card holding an open motion, until it is folded.
+    const open = meetings.length ? (expanded.earlier === undefined ? earlier.some((p) => p.status === "open") : !!expanded.earlier)
+      : expanded.earlier !== false;
     const byDate = {};
     if (open) earlier.forEach((p) => { const d = localDate(p.createdAt) || ""; (byDate[d] = byDate[d] || []).push(p); });
     const body = !open ? "" : Object.keys(byDate).sort().reverse().map((d) => `${d ? `<h3 class="group-title">Added ${escapeHtml(niceDate(d))}</h3>` : ""}`
@@ -201,9 +206,11 @@ export function renderMotions() {
       expanded.arch ? archived.map((p) => archivedRow(p, nums)).join("") : "");
   }
   if (trashed.length) {
-    html += collapsibleCard("trash", "trash", "Trash", trashed.length, expanded.trash,
+    // One an older page left open in the Trash with votes shows at once (voting-22), until folded.
+    const tOpen = expanded.trash === null ? trashed.some((p) => p.status === "open" && (p.voteCount || 0) > 0) : expanded.trash;
+    html += collapsibleCard("trash", "trash", "Trash", trashed.length, tOpen,
       "Hidden from voters. Restore a motion, or delete it permanently.",
-      expanded.trash ? trashed.map(trashedRow).join("") : "");
+      tOpen ? trashed.map(trashedRow).join("") : "");
   }
   R.motionsStale = false;
   // The same as on screen (a vote that changed nothing here): leave it as it
@@ -325,6 +332,7 @@ function motionRow(p, agenda) {
       ${p.kind === "choice" ? `<p class="ed-hint">${escapeHtml((p.options || []).map((o) => o.label).join(", "))}. ${p.seats > 1 ? `Pick up to ${p.seats}.` : "Pick 1."}${p.seats === 1 && p.threshold === "majority" ? " Winner needs more than half." : ""}</p>` : ""}
       ${orphan ? `<p class="ed-hint">${escapeHtml(`Amendment to ${archivedName(orphan, numbers())}, which is archived (listed under Archived).`)}</p>` : ""}
       ${amendPassed ? `<p class="ed-hint">An amendment to this motion passed. Edit this motion's wording to include it before opening.</p>` : ""}
+      ${p.status === "open" && inTrashedMeeting(p, currentMeetings()) ? `<p class="ed-hint">Its meeting is in the Trash. Close this vote, then restore the meeting to see its results there.</p>` : ""}
       ${details}</div>
     <div class="row acts">
       ${p.status === "draft"
@@ -357,13 +365,24 @@ function archivedRow(p, nums) {
     </div>
   </div>`;
 }
+// A motion an older page left open in the Trash (voting-22) says so. With
+// votes: Close counts and saves them (Restore puts the vote back on phones).
+// With none: Restore makes it a draft (fix round 10). Never deleted
+// permanently while open.
 function trashedRow(p) {
   const where = whereWas(p, {});
+  const id = escapeHtml(p.id);
+  const open = p.status === "open";
+  const voted = open && (p.voteCount || 0) > 0;
+  const hint = !open ? "" : voted ? "Voters cannot see it, but its vote is still open. Close it to count and save its votes."
+    : "Voters cannot see it. Restore makes it a draft.";
   return `<div class="poll-item">
-    <div class="text"><div class="meta"><span class="ed-pill ed-pill-quiet">In trash</span>${where ? `<span class="ed-hint">${escapeHtml(where)}</span>` : ""}</div><p>${escapeHtml(p.text)}</p></div>
+    <div class="text"><div class="meta">${open ? '<span class="ed-pill ed-pill-warn">Still open</span>' : '<span class="ed-pill ed-pill-quiet">In trash</span>'}${where ? `<span class="ed-hint">${escapeHtml(where)}</span>` : ""}</div><p>${escapeHtml(p.text)}</p>
+      ${hint ? `<p class="ed-hint">${hint}</p>` : ""}</div>
     <div class="row">
-      <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="restore" data-id="${escapeHtml(p.id)}">Restore</button>
-      <button type="button" class="ed-btn ed-btn-danger btn-sm" data-act="purge" data-id="${escapeHtml(p.id)}">Delete permanently</button>
+      ${voted ? `<button type="button" class="ed-btn ed-btn-filled btn-sm" data-act="close" data-id="${id}" ${R.canOpenClose() ? "" : "disabled"}>Close</button>` : ""}
+      <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="restore" data-id="${id}">Restore</button>
+      ${open ? "" : `<button type="button" class="ed-btn ed-btn-danger btn-sm" data-act="purge" data-id="${id}">Delete permanently</button>`}
     </div>
   </div>`;
 }
@@ -445,7 +464,12 @@ export async function motionAction(act, id) {
     const kids = groupIds(polls.filter((p) => !p.deleted), id).slice(1).filter((k) => !pollOf(k).archived);
     const openKid = kids.map(pollOf).find((p) => p.status === "open");
     if (openKid) { toast(`Not archived: ${archivedName(openKid, nums)} is open for voting. Close it first.`); return; }
-    if (kids.length && !confirm(`Archive this motion and its ${kids.length} amendment${kids.length === 1 ? "" : "s"}? They are hidden from voters and keep their numbers. An amendment is never left on the agenda without its motion.`)) return;
+    if (kids.length && !confirm(`Archive this motion and its ${kids.length} amendment${kids.length === 1 ? "" : "s"}? They are hidden from voters and keep their numbers. An amendment is never left on the agenda without its motion.${onProjector(id)}`)) return;
+    // A saved result leaves phones (and the projector, if it is on it): ask
+    // first (voting-22). Archive sits right under Re-vote in the menu.
+    const me = pollOf(id);
+    if (!kids.length && me.status === "closed" && me.result
+      && !confirm(`Archive ${archivedName(me, nums).replace(/^[AM]/, (c) => c.toLowerCase())}? Its result leaves the phones' results until you unarchive it.${onProjector(id)}`)) return;
     await guard(setArchived(id, true, kids), kids.length ? "Motion and its amendments archived." : "Motion archived.");
   } else if (act === "unarchive") {
     // An amendment comes back only with its motion (fix round 11).
@@ -481,14 +505,18 @@ export async function motionAction(act, id) {
     const shown = polls.filter((p) => !p.deleted);
     const kids = groupIds(shown, id).slice(1).reverse();
     const p = polls.find((x) => x.id === id) || {};
+    // An amendment being voted is closed, never hidden (voting-22): nothing
+    // in the group goes to the Trash while one has a vote in.
+    const votedKid = kids.map((k) => polls.find((x) => x.id === k) || {}).find((x) => x.status === "open" && (x.voteCount || 0) > 0);
+    if (votedKid) { toast(`Not moved to Trash: ${archivedName(votedKid, nums)} is open for voting. Close it first.`); return; }
     const n = (typeof p.number === "string" && p.number) || (nums[id] && nums[id].number) || "";
     // An open one (no vote yet) stops being open in the same write and waits
     // in the Trash as a draft (db.js trashPoll, fix round 10).
     if (!confirm(p.status === "open"
       ? "Move this motion to Trash? Voting on it stops now. It's hidden from voters, and you can restore it from the Trash section below as a draft, to open again later."
       : p.status === "closed" && p.meetingId && n
-      ? `Move motion ${n} to the Trash? Its saved result leaves phones and this meeting's records until you restore it. Number ${n} stays reserved for it.`
-      : "Move this motion to Trash? It's hidden from voters but you can restore it from the Trash section below.")) return;
+      ? `Move motion ${n} to the Trash? Its saved result leaves phones and this meeting's records until you restore it. Number ${n} stays reserved for it.${onProjector(id)}`
+      : `Move this motion to Trash? It's hidden from voters but you can restore it from the Trash section below.${onProjector(id)}`)) return;
     const withKids = kids.length > 0 && confirm(`Also move its ${kids.length} amendment${kids.length === 1 ? "" : "s"} to Trash?`);
     // A first vote that reached the motion meanwhile keeps it open (why "voted").
     const trash = async (k) => {
@@ -514,7 +542,11 @@ export async function motionAction(act, id) {
     const poll = polls.find((p) => p.id === id);
     const n = poll && poll.voteCount ? poll.voteCount : 0;
     if (confirm(`Permanently delete this motion${n ? ` and its ${n} recorded vote(s)` : ""}? This cannot be undone.${poll && poll.number ? ` Its number, ${poll.number}, can then go to another motion.` : ""}`)) {
-      await guard(purgePoll(id), "Permanently deleted.", "Not allowed: only a motion in the Trash can be deleted permanently.");
+      try { await purgePoll(id); toast("Permanently deleted."); R.historyChanged(); }
+      catch (e) {
+        if (e && e.why === "open") toast("Close the motion first.");
+        else await R.actionFailed(e, "Not allowed: only a motion in the Trash can be deleted permanently.");
+      }
     }
   }
 }
@@ -551,6 +583,13 @@ async function addAgenda() {
     toast(`Added ${keep.length} motion${keep.length === 1 ? "" : "s"} to ${meetingLabel(m)}.`);
     $("agenda-text").value = ""; $("agenda-result").innerHTML = ""; agendaRows = null;
   } catch (e) { $("agenda-add").disabled = false; R.actionFailed(e, "Not allowed: the database refused the agenda."); }
+}
+
+// " The projector goes back to the QR code." when this motion's verdict is
+// what the projector shows now (nothing open, it closed last; voting-22).
+function onProjector(id) {
+  const live = currentLive();
+  return live && !live.open && live.lastClosedId === id ? " The projector goes back to the QR code." : "";
 }
 
 // Run a save; toast on success, or say in plain words why it failed.
