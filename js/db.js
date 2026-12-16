@@ -431,11 +431,11 @@ async function meetingWrite(id, patch, logText, extraPolls) {
   return withBoard(async () => {
     const b = writeBatch(db);
     b.update(meetingRef(id), patch);
-    writeLog(b, { action: "meeting", meetingId: id, text: logText });
+    const logId = writeLog(b, { action: "meeting", meetingId: id, text: logText });
     const sim = { ...patch };
     ["startedAt", "endedAt"].forEach((k) => { if (k in sim) sim[k] = Date.now(); });
     patchBoard(b, live, buildBoard(extraPolls || knownPolls, simulateMeetings({ [id]: sim })));
-    await b.commit();
+    await commitLogged(b, logId);
   });
 }
 export async function createMeeting(title, date) {
@@ -445,8 +445,8 @@ export async function createMeeting(title, date) {
   b.set(ref, { title: String(title || "ED department meeting").trim().slice(0, 200), date, status: "planned",
     chair: "", notes: "", checkIn: settings && settings.checkIn === false ? false : true,
     archived: false, deleted: false, createdAt: serverTimestamp() });
-  writeLog(b, { action: "meeting", meetingId: ref.id, text: `Meeting added: ${title}, ${date}` });
-  await b.commit();
+  const logId = writeLog(b, { action: "meeting", meetingId: ref.id, text: `Meeting added: ${title}, ${date}` });
+  await commitLogged(b, logId);
   return ref.id;
 }
 export async function updateMeeting(id, patch) {
@@ -537,9 +537,9 @@ export async function purgeMeeting(id) {
     await Promise.all(att.docs.map((d) => deleteDoc(d.ref)));
   } catch (e) { if (classify(e) !== "refused") throw e; }
   const b = writeBatch(db);
-  writeLog(b, { action: "purge", meetingId: id, text: `Meeting deleted permanently: ${m.title || ""}, ${m.date || ""}` });
+  const logId = writeLog(b, { action: "purge", meetingId: id, text: `Meeting deleted permanently: ${m.title || ""}, ${m.date || ""}` });
   b.delete(meetingRef(id));
-  await b.commit();
+  await commitLogged(b, logId);
 }
 
 // Move a motion (with its amendments) to another meeting, at the end of its
@@ -584,9 +584,9 @@ export async function moveToMeeting(pollId, meetingId, opts = {}) {
   await withBoard(async () => {
     const b = writeBatch(db);
     Object.entries(changes).forEach(([id, ch]) => b.update(pollRef(id), ch.number === null ? { ...ch, number: deleteField() } : ch));
-    roots.forEach((id) => writeLog(b, { action: "move", pollId: id, meetingId, text: `${textOf(id)} moved to ${m.title || "a meeting"}, ${m.date || ""}` }));
+    const logIds = roots.map((id) => writeLog(b, { action: "move", pollId: id, meetingId, text: `${textOf(id)} moved to ${m.title || "a meeting"}, ${m.date || ""}` }));
     patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));   // number null: none (count.js savedNum)
-    await b.commit();
+    await commitLogged(b, logIds[0]);
   });
   return group.length;
 }
@@ -801,8 +801,8 @@ async function rosterWrite(patch, log) {
   await freezeClosedMotions();
   const b = writeBatch(db);
   b.set(rosterRef(), patch, { merge: true });
-  writeLog(b, log);
-  await b.commit();
+  const logId = writeLog(b, log);
+  await commitLogged(b, logId);
 }
 const nameOf = (slug) => (ROSTER_BY_SLUG[slug] && ROSTER_BY_SLUG[slug].name) || (addedPeople[slug] && addedPeople[slug].name)
   || (writeinsSeen[slug] && writeinsSeen[slug].name) || slug;
@@ -870,7 +870,7 @@ export async function applyRosterChanges(diff, remove) {
 // log's "before" is what the server held. Fails at once offline.
 export async function saveSettings(next, base) {
   const ref = doc(db, "config", "settings");
-  await runTx(async (tx) => {
+  await loggedTx((logId) => runTx(async (tx) => {
     const cs = await tx.get(ref);
     const cur = cs.exists() ? cs.data() : null;
     if (base !== undefined && !sameTime(cur ? cur.updatedAt : null, base)) throw refusedWhy("settings-moved");
@@ -887,8 +887,8 @@ export async function saveSettings(next, base) {
     const before = cur ? { weights: cur.weights, quorumPercent: cur.quorumPercent, threshold: cur.threshold,
       tieRule: cur.tieRule, retentionYears: cur.retentionYears } : null;
     writeLog(tx, { action: "settings", text: "Voting rules changed", before,
-      after: { weights: s.weights, quorumPercent: s.quorumPercent, threshold: s.threshold, tieRule: s.tieRule, retentionYears: s.retentionYears } });
-  });
+      after: { weights: s.weights, quorumPercent: s.quorumPercent, threshold: s.threshold, tieRule: s.tieRule, retentionYears: s.retentionYears } }, logId);
+  }));
 }
 // The rule a motion opened now would get (today's settings).
 export function currentRule(threshold) { return ruleFromSettings(settings, threshold); }
@@ -973,14 +973,14 @@ export async function addAttendance(meetingId, person, mode, note) {
   const d = { name: String(person.name).slice(0, 200), slug: person.slug, mode, by: "leadership", at: serverTimestamp() };
   if (note) d.note = String(note).slice(0, 300);
   b.set(doc(db, "meetings", meetingId, "attendance", person.slug), d);
-  writeLog(b, { action: "attendance", meetingId, text: `Added to attendance: ${person.name} (${mode === "remote" ? "remote" : "in the room"})` });
-  await b.commit();
+  const logId = writeLog(b, { action: "attendance", meetingId, text: `Added to attendance: ${person.name} (${mode === "remote" ? "remote" : "in the room"})` });
+  await commitLogged(b, logId);
 }
 export async function removeAttendance(meetingId, slug, name) {
   const b = writeBatch(db);
   b.delete(doc(db, "meetings", meetingId, "attendance", slug));
-  writeLog(b, { action: "attendance", meetingId, text: `Removed from attendance: ${name || slug}` });
-  await b.commit();
+  const logId = writeLog(b, { action: "attendance", meetingId, text: `Removed from attendance: ${name || slug}` });
+  await commitLogged(b, logId);
 }
 export async function getAttendanceOnce(meetingId) {
   const snap = await getDocs(attendanceCol(meetingId));
@@ -1101,8 +1101,8 @@ export async function castVote({ pollId, name, slug, group, weight, isWriteIn, c
 // name typed on this laptop (not checked). Reasons are kept with the record.
 let byName = "";
 export function setLogName(n) { byName = String(n || "").trim().slice(0, 80); }
-export function writeLog(batchOrTx, entry) {
-  const ref = doc(logCol());
+export function writeLog(batchOrTx, entry, id) {
+  const ref = id ? doc(logCol(), id) : doc(logCol());
   const e = { at: serverTimestamp(), ...entry };
   if (e.pollId && !e.meetingId) {
     const p = knownPolls.find((x) => x.id === e.pollId);
@@ -1114,6 +1114,42 @@ export function writeLog(batchOrTx, entry) {
   Object.keys(e).forEach((k) => { if (e[k] === undefined) delete e[k]; });
   batchOrTx.set(ref, e);
   return ref.id;
+}
+// ---- answers lost on the way back (voting-22, G59) ----------------------------
+// A change can land on the server while its answer is lost (Wi-Fi drops,
+// the laptop roams). Firebase then sends a batch again, and its change-log
+// entry is already there, so the rules refuse the copy (an entry is never
+// edited) although the change was made; a transaction is run again, and that
+// run sees its own change (Open: "changed", Close: "already closed"). Before
+// saying an action failed, the console looks for its log entry (an id made on
+// this laptop) on the server: a batch or a transaction is all or nothing, so
+// if the entry is there, the whole change landed.
+const newLogId = () => doc(logCol()).id;
+async function landedByLog(logId) {
+  if (!logId) return false;
+  try { return (await getDocFromServer(doc(logCol(), logId))).exists(); } catch (e) { return false; }
+}
+// A batch that writes a log entry (logId: that entry's id).
+async function commitLogged(b, logId) {
+  try { await b.commit(); }
+  catch (e) {
+    if (classify(e) === "refused" && (await landedByLog(logId))) return;
+    throw e;
+  }
+}
+// A transaction that writes a log entry: run(logId) writes that entry with
+// this id on every run, so a run after a lost answer can never add a second
+// entry (the rules refuse it), and a refusal or a "why" (other than
+// "loading") is checked against the server. Returns run's value, or LANDED.
+const LANDED = "landed";
+async function loggedTx(run) {
+  const logId = newLogId();
+  try { return await run(logId); }
+  catch (e) {
+    const why = e && e.why;
+    if (((why && why !== "loading") || classify(e) === "refused") && (await landedByLog(logId))) return LANDED;
+    throw e;
+  }
 }
 export async function getRecentLog(n = 50) {
   const snap = await getDocs(query(logCol(), orderBy("at", "desc"), limit(n)));
@@ -1156,21 +1192,23 @@ export async function addPoll(text, threshold, meetingId, amends, choice) {
 // Without it (wording, Unarchive, Restore) a batch as before, so an edit
 // never waits on the room's votes.
 async function updateWithBoard(pollId, patch, log, expect) {
-  const write = (w) => {
+  const write = (w, logId) => {
     w.update(pollRef(pollId), patch);
-    if (log) writeLog(w, log);
+    const id = log ? writeLog(w, log, logId) : null;
     patchBoard(w, live, buildBoard(simulate({ [pollId]: patch }), knownMeetings));
+    return id;
   };
   if (expect !== undefined) {
-    return boardTx(async (tx) => {
+    return loggedTx((logId) => boardTx(async (tx) => {
       await refuseIfChanged(tx, { [pollId]: expect });
-      write(tx);
-    });
+      write(tx, logId);
+    }));
   }
   return withBoard(async () => {
     const b = writeBatch(db);
-    write(b);
-    await b.commit();
+    const logId = write(b);
+    if (logId) await commitLogged(b, logId);
+    else await b.commit();
   });
 }
 // Inside a transaction: each motion must still have the status this console
@@ -1202,26 +1240,27 @@ export async function setArchived(pollId, archived, alsoIds = []) {
     return;
   }
   const ids = [pollId, ...alsoIds.filter((k) => k !== pollId)];
-  const write = (w) => {
+  // The first motion's log entry is the one looked for after a lost answer.
+  const write = (w, logId) => {
     const changes = {};
-    ids.forEach((k) => {
+    const logIds = ids.map((k, i) => {
       w.update(pollRef(k), { archived });
-      writeLog(w, { action: archived ? "archive" : "unarchive", pollId: k, text: textOf(k) });
       changes[k] = { archived };
+      return writeLog(w, { action: archived ? "archive" : "unarchive", pollId: k, text: textOf(k) }, i === 0 ? logId : undefined);
     });
     patchBoard(w, live, buildBoard(simulate(changes), knownMeetings));
+    return logIds[0];
   };
   if (archived) {
-    await boardTx(async (tx) => {
+    await loggedTx((logId) => boardTx(async (tx) => {
       await refuseIfChanged(tx, Object.fromEntries(ids.map((k) => [k, seenStatus(k)])));
-      write(tx);
-    });
+      write(tx, logId);
+    }));
     return;
   }
   await withBoard(async () => {
     const b = writeBatch(db);
-    write(b);
-    await b.commit();
+    await commitLogged(b, write(b));
   });
 }
 
@@ -1237,17 +1276,17 @@ const openUnvoted = (d) => !!d && d.status === "open" && !((d.voteCount || 0) > 
 // `rule` goes too: a draft follows today's settings. openedAt stays (the rules
 // keep a server time once written).
 async function asDraftAgain(pollId, patch, log, refuseVoted) {
-  return withBoard(() => runTx(async (tx) => {
+  return loggedTx((logId) => withBoard(() => runTx(async (tx) => {
     const s = await tx.get(pollRef(pollId));
     const d = s.exists() ? s.data() : null;
     if (!d) throw Object.assign(new Error("gone"), { code: "not-found", notBoard: true });
     const reset = openUnvoted(d);
     if (refuseVoted && d.status === "open" && !reset) throw Object.assign(new Error("a vote arrived"), { code: "failed-precondition", why: "voted" });
     tx.update(pollRef(pollId), reset ? { ...patch, status: "draft", rule: deleteField() } : patch);
-    writeLog(tx, log);
+    writeLog(tx, log, logId);
     const next = { ...d, ...patch, ...(reset ? { status: "draft", rule: undefined } : {}) };
     patchBoard(tx, live, buildBoard(simulate({ [pollId]: next }), knownMeetings));
-  }));
+  })));
 }
 // Soft delete: moves a motion to the Trash (recoverable). Restore undoes it.
 // An open motion goes only before its first vote, as a draft (asDraftAgain).
@@ -1284,9 +1323,9 @@ export async function purgePoll(pollId) {
   if (p.status === "open") throw openRefusal();
   const b = writeBatch(db);
   // Its number goes in the log: once deleted, that number can go to another motion.
-  writeLog(b, { action: "purge", pollId, text: p.text, before: { ...(resultSummary(p.result) || {}), number: p.number || null } });
+  const logId = writeLog(b, { action: "purge", pollId, text: p.text, before: { ...(resultSummary(p.result) || {}), number: p.number || null } });
   b.delete(pollRef(pollId));
-  await b.commit();
+  await commitLogged(b, logId);
   setPurgeList([...new Set([...purgeList(), pollId])]);
   await purgeBallots(pollId);
 }
@@ -1364,7 +1403,7 @@ export async function openPoll(pollId) {
   // too: it is started (with its time and log entry) only if it is still
   // planned, so two laptops never start it twice.
   const seen = p.status || "draft";
-  await boardTx(async (tx, board) => {
+  await loggedTx((logId) => boardTx(async (tx, board) => {
     const ps = await tx.get(pollRef(pollId));
     if (!ps.exists() || ps.data().status !== seen || ps.data().deleted === true) throw refusedWhy("changed");
     await refuseOtherOpen(tx, board, pollId);
@@ -1374,7 +1413,7 @@ export async function openPoll(pollId) {
     const ms = startIt ? await tx.get(meetingRef(m.id)) : null;
     const stillPlanned = !!ms && ms.exists() && ms.data().status === "planned";
     tx.update(pollRef(pollId), patch);
-    writeLog(tx, { action: "open", pollId, text: p.text });
+    writeLog(tx, { action: "open", pollId, text: p.text }, logId);
     if (stillPlanned) {
       tx.update(meetingRef(m.id), { status: "open", startedAt: serverTimestamp() });
       writeLog(tx, { action: "meeting", meetingId: m.id, text: `Meeting started: ${m.title || ""}` });
@@ -1383,7 +1422,7 @@ export async function openPoll(pollId) {
       ? simulateMeetings({ [m.id]: ms.exists() ? { ...ms.data(), ...(stillPlanned ? { status: "open", startedAt: Date.now() } : {}) } : {} })
       : knownMeetings;
     patchBoard(tx, live, buildBoard(simulate({ [pollId]: { ...patch, openedAt: null } }), meetings));
-  });
+  }));
 }
 
 // Close, step 1: freeze the motion. From this moment the rules refuse every
@@ -1401,7 +1440,9 @@ export async function closeMotion(pollId, seen) {
   // close too, so a close that waited offline cannot land on a closed motion.
   if (p.status === "closed") throw Object.assign(new Error("already closed"), { code: "failed-precondition", why: "closed" });
   const lockedGroups = snapshotGroupsFor(seen && seen.votes);
-  return withBoard(() => runTx(async (tx) => {
+  // A run after a lost answer finds the board showing it closed: this
+  // laptop's own close, which landed (loggedTx), is not "already closed".
+  const r = await loggedTx((logId) => withBoard(() => runTx(async (tx) => {
     const ls = await tx.get(liveRef());
     if (!ls.exists()) throw notFound("board");
     const cur = ls.data();
@@ -1413,7 +1454,7 @@ export async function closeMotion(pollId, seen) {
       closeOfOpenedAt: seen && seen.openedAt !== undefined ? seen.openedAt : (p.openedAt === undefined ? null : p.openedAt),
       lockedGroups,
     });
-    writeLog(tx, { action: "close", pollId, text: p.text });
+    writeLog(tx, { action: "close", pollId, text: p.text }, logId);
     const isOpenHere = cur.open && cur.open.id === pollId;
     // The board (read in this transaction) already shows it closed: another
     // laptop closed it. Stop: nothing is written.
@@ -1440,7 +1481,8 @@ export async function closeMotion(pollId, seen) {
       }
     }
     writeOps(tx, ops);
-  }));
+  })));
+  return r === LANDED ? undefined : r;
 }
 
 // Close, step 2: count what the server froze and save it once. The ballots are
@@ -1454,7 +1496,21 @@ export async function saveResult(pollId, opts = {}) {
   const b0 = before.data();
   if (b0.status !== "closed" || b0.result) return "skipped";
   const votes = await getVotesFromServer(pollId);
-  return commitResult(pollId, votes, b0, { savedBy: "close", mergeMissing: true, ...opts });
+  try {
+    return await commitResult(pollId, votes, b0, { savedBy: "close", mergeMissing: true, ...opts });
+  } catch (e) {
+    // Two saves of the same result at once (Try again, a second laptop, or
+    // Re-open's save first): the rules refuse the one that comes second,
+    // because a result is saved once. If a result is there now, this save's
+    // goal is reached (voting-22, G59).
+    if (classify(e) === "refused") {
+      try {
+        const s = await getDocFromServer(pollRef(pollId));
+        if (s.exists() && s.data().result) return "skipped";
+      } catch (e2) { /* the refusal stands */ }
+    }
+    throw e;
+  }
 }
 // The transaction that saves a result. mergeMissing (a normal close): ballots
 // that landed after the in-memory list are added to the frozen categories
@@ -1550,10 +1606,10 @@ export async function saveMissingNumbers() {
   await withBoard(async () => {
     const b = writeBatch(db);
     rows.forEach((r) => b.update(pollRef(r.id), { number: r.number }));
-    writeLog(b, { action: "catch-up", text: `Saved the agenda numbers of ${rows.length} earlier motion${rows.length === 1 ? "" : "s"}`,
+    const logId = writeLog(b, { action: "catch-up", text: `Saved the agenda numbers of ${rows.length} earlier motion${rows.length === 1 ? "" : "s"}`,
       before: Object.fromEntries(rows.map((r) => [r.id, r.was])), after: Object.fromEntries(rows.map((r) => [r.id, r.number])) });
     patchBoard(b, live, buildBoard(simulate(changes), knownMeetings));
-    await b.commit();
+    await commitLogged(b, logId);
   });
   return rows.length;
 }
@@ -1565,6 +1621,15 @@ export async function saveMissingNumbers() {
 export async function reopenMotion(pollId, reason) {
   const cur = await getDocFromServer(pollRef(pollId));
   if (cur.exists() && cur.data().status === "closed" && !cur.data().result) await saveResult(pollId);
+  // A run after a lost answer finds the motion open again ("skipped"): if its
+  // log entry is on the server, this laptop's re-open landed (voting-22, G59).
+  const r = await loggedTx(async (logId) => {
+    const out = await reopenTx(pollId, reason, logId);
+    return out === "skipped" && (await landedByLog(logId)) ? "reopened" : out;
+  });
+  return r === LANDED ? "reopened" : r;
+}
+function reopenTx(pollId, reason, logId) {
   return withBoard(() => runTx(async (tx) => {
     const snap = await tx.get(pollRef(pollId));
     const ls = await tx.get(liveRef());
@@ -1578,8 +1643,8 @@ export async function reopenMotion(pollId, reason) {
     if (!p.result) throw Object.assign(new Error("not saved"), { code: "failed-precondition", why: "unsaved" });
     // Another laptop opened a motion this one has not heard of (voting-22).
     await refuseOtherOpen(tx, ls.data(), pollId);
-    const logId = writeLog(tx, { action: "reopen", pollId, text: p.text, reason,
-      before: { ...resultSummary(p.result), lockedGroups: p.lockedGroups || {} }, after: null });
+    writeLog(tx, { action: "reopen", pollId, text: p.text, reason,
+      before: { ...resultSummary(p.result), lockedGroups: p.lockedGroups || {} }, after: null }, logId);
     const priorResults = [...(p.priorResults || []), p.result];
     tx.update(pollRef(pollId), {
       status: "open", archived: false, openedAt: serverTimestamp(),
@@ -1633,15 +1698,30 @@ export async function runoffMotion(pollId, reason) {
     threshold: "majority", ...choiceFields({ style: p.style, options: top, seats: 1 }),
   };
   if (p.meetingId) copy.meetingId = p.meetingId;   // right after the original; it never carries a number
-  await withBoard(async () => {
+  await linkCopy(pollId, ref.id, () => withBoard(async () => {
     const b = writeBatch(db);
     b.set(ref, copy);
     const logId = writeLog(b, { action: "runoff", pollId, text: p.text, reason, before: resultSummary(p.result), after: { newPollId: ref.id } });
     b.update(pollRef(pollId), { supersededBy: ref.id, lastLog: logId });
     patchBoard(b, live, buildBoard(simulate({ [pollId]: { supersededBy: ref.id } }), knownMeetings));
-    await b.commit();
-  });
+    await commitLogged(b, logId);
+  }));
   return ref.id;
+}
+// A re-vote or run-off the rules refused, with the motion as the server has
+// it now (voting-22, G59): another laptop re-opened it (why "reopened") or
+// replaced it (why "replaced") a moment ago, before this laptop heard. Any
+// other refusal stands (rules older than the page, for example).
+async function linkCopy(pollId, newId, write) {
+  try { await write(); }
+  catch (e) {
+    if (classify(e) !== "refused") throw e;
+    let p = null;
+    try { const s = await getDocFromServer(pollRef(pollId)); p = s.exists() ? s.data() : null; } catch (e2) { /* the refusal stands */ }
+    const why = !p ? null : p.status !== "closed" ? "reopened" : p.supersededBy && p.supersededBy !== newId ? "replaced" : null;
+    if (why) throw Object.assign(new Error(why), { code: "failed-precondition", why, cause: e });
+    throw e;
+  }
 }
 
 // A clean re-vote of a closed motion with a saved result (the normal way to
@@ -1664,14 +1744,14 @@ export async function revoteMotion(pollId, reason, meetingId) {
     copy.meetingId = meetingId; delete copy.amends;
     copy.order = agendaEnd(knownPolls, meetingId, null) + 1;
   }   // else right after the original (order + 0.5); the copy never carries a number
-  await withBoard(async () => {
+  await linkCopy(pollId, ref.id, () => withBoard(async () => {
     const b = writeBatch(db);
     b.set(ref, copy);
     const logId = writeLog(b, { action: "revote", pollId, text: p.text, reason, before: resultSummary(p.result), after: { newPollId: ref.id } });
     b.update(pollRef(pollId), { supersededBy: ref.id, lastLog: logId });
     patchBoard(b, live, buildBoard(simulate({ [pollId]: { supersededBy: ref.id } }), knownMeetings));
-    await b.commit();
-  });
+    await commitLogged(b, logId);
+  }));
   return ref.id;
 }
 
@@ -1701,8 +1781,8 @@ export async function purgeOldHistory() {
     deleted += Math.min(400, snap.docs.length - i);
   }
   const b = writeBatch(db);
-  writeLog(b, { action: "history-purge", text: `Deleted ${deleted} change-history entr${deleted === 1 ? "y" : "ies"} older than ${n} years` });
-  await b.commit();
+  const logId = writeLog(b, { action: "history-purge", text: `Deleted ${deleted} change-history entr${deleted === 1 ? "y" : "ies"} older than ${n} years` });
+  await commitLogged(b, logId);
   return deleted;
 }
 // Change history of one meeting (its own entries and its motions'), newest first.
@@ -1749,6 +1829,9 @@ export async function whyCloseRefused(pollId, openedAtSeen) {
     if (!s.exists()) return "it was deleted";
     const p = s.data();
     if (p.status === "closed") return "it is already closed";
+    // This laptop had no opening time yet (its Open had not reached the
+    // server when Close was pressed): nothing was re-opened (voting-22, G59).
+    if (openedAtSeen === null && p.status === "open" && tsMillis(p.openedAt) !== null) return "the opening had not reached the server yet. Try again";
     if (!sameTime(p.openedAt, openedAtSeen)) return "it was re-opened since";
   } catch (e) { /* fall through */ }
   return "the database refused it";

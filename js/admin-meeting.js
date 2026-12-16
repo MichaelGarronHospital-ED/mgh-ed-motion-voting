@@ -419,11 +419,14 @@ async function busyWhile(fn) {
 // Only one meeting is open at a time: another open meeting is ended first,
 // after asking. The server is checked again inside Start and Resume (another
 // laptop may have started one a moment ago): why "meeting-open".
-async function endOtherFirst(id) {
+async function endOtherFirst(id, verb = "started") {
   const other = currentMeetings().find((x) => x.status === "open" && !x.deleted && x.id !== id);
   if (!other) return true;
   if (!confirm(END_OTHER_ASK(other))) return false;
-  return endFlow(other.id);
+  if (await endFlow(other.id)) return true;
+  // Say what did not happen (voting-22, G59).
+  toast(`The other meeting was not ended, so this one was not ${verb}.`);
+  return false;
 }
 function startRefused(e) {
   if (e && e.why === "meeting-open") toast("Another meeting is still open. End it first.");
@@ -447,17 +450,21 @@ async function resumeFlow(id) {
   const m = live().find((x) => x.id === id);
   if (!resumable(m)) return;
   if (!confirm(`Resume ${meetingLabel(m)}? Phones and the projector will show it as open again. It keeps its first start time.`)) return;
-  if (!(await endOtherFirst(id))) return;
+  if (!(await endOtherFirst(id, "resumed"))) return;
   try { await resumeMeeting(id); pinMeeting(id); toast("Meeting resumed."); }
   catch (e) { startRefused(e); }
 }
 // End: any open motion is closed (both steps), saves are waited for, then the
 // meeting ends; past results are written after it, in their own write.
 async function endFlow(id) {
+  // An Open pressed a moment ago, still on its way: wait for it, so its vote
+  // is closed with the meeting (voting-22, G59).
+  await R.openingDone();
   const drafted = await R.draftTrashedOpen();    // fix round 10
   if (!drafted) return false;
   for (const p of S.polls.filter((x) => x.status === "open" && !drafted.has(x.id))) {
-    if (!(await R.closeFlow(p.id))) return false;
+    // The sheet says why; say what did not happen (voting-22, G59).
+    if (!(await R.closeFlow(p.id))) { toast("The meeting was not ended."); return false; }
   }
   while (S.busy > 0) await new Promise((r) => setTimeout(r, 200));
   try {
