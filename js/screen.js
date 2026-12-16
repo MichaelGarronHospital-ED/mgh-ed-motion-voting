@@ -132,7 +132,9 @@ function render() {
     <span>${m ? `${escapeHtml(m.title)}, ${escapeHtml(niceDate(m.date))}` : "Motion Voting"}</span></header>`;
   const open = board && board.open;
   const closedId = board && board.lastClosedId;
-  const closed = !open && closedId && board.results && board.results[closedId] ? board.results[closedId] : null;
+  // An entry with no wording (a part-entry from a laptop a step behind) is not shown (voting-22).
+  const entry = closedId && board.results ? board.results[closedId] : null;
+  const closed = !open && entry && typeof entry.text === "string" ? entry : null;
   let body;
   if (open) body = openHTML(open);
   else if (closed) body = closedHTML(closedId, closed);
