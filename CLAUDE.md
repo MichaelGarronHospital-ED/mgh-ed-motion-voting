@@ -135,8 +135,8 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the dashboard link. All three pages carry `<meta name="robots" content="noindex">`.
   Its header ends with **Log out** (words, the ED tools' standard since voting-15; it was
   a lock icon): "Logging out…", waits for a save, asks first while a meeting is open
-  (one sign-in per browser: the projector and voting pages go too), then the gate says
-  "You are logged out." The `lock` icon now only means saved or frozen.
+  (one sign-in per browser: the projector and voting pages go too) or details typed are
+  not saved yet (voting-22), then the gate says "You are logged out." The `lock` icon now only means saved or frozen.
 - **"Admin" is the word people see** (since step 11, Oct 2026; it was "Leadership"): the
   Admin password, the Admin console, Admin only. Code and data keep the old names: the
   account `leadership@mgh-ed-voting.invalid`, `LEADER_UID`, `isLeader`, `by: "leadership"`
@@ -173,6 +173,19 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   focus and tap, Escape closes; one `wireInfo` for the page), `iconBtn` (icon-only buttons
   always get `aria-label` and `title`) and `wireMenus` (`<details class="menu">` drop-downs).
   In the page, `data-icon` and `<span data-info>` are filled in by `admin.js`.
+  `admin-state.js` also keeps what is typed and not saved yet (voting-22, G70: `setDraft`, `draftOf`,
+  `clearDraft`, `hasDrafts`): the meeting's Edit details (`meeting:<id>`), a motion's
+  Details (mover, seconder, notes: `row:<id>`), a new amendment (`amend:<id>`) and
+  Attendance's Add someone (`att:<id>`) are recorded as they are typed, so a redraw from
+  the stored values (a vote arriving, a tab switch, focus leaving) never drops them. The
+  form is drawn from the draft, stays open (a Details fold too; open folds are kept
+  through redraws anyway) and says "Not saved yet. Press Save details." A field typed
+  back to what is stored is no longer a draft; Save details clears it. Log out asks
+  first while there is one ("Details you typed are not saved yet.", focus on Stay), and
+  so does closing the tab. While a field in the Motions list has focus the list is not
+  redrawn, but each row's Open, Close, Re-open and Re-vote buttons follow the console's
+  state in place, so a Close waiting for an opening to reach the server works as soon
+  as it does.
   `js/util.js` → helpers shared by both pages (and the line icons), and since voting-21
   the version checks every page runs: `watchRelease` (another version on the site) and
   `sayIfMixedPage` (the page's `mv-version` differs from its code).
@@ -382,7 +395,18 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   meeting still open on the server they refuse before writing (why `meeting-open`,
   "Another meeting is still open. End it first."), so two laptops never leave two
   meetings open. A board a step behind (naming a meeting already ended) is no reason to
-  refuse. Start fails at once offline, as Close does. The Meeting tab names every open
+  refuse. Start fails at once offline, as Close does. **End and Trash read the meeting on
+  the server too** (voting-22, G70): End meeting leaves a meeting another laptop already
+  ended as it is (its `endedAt` and the change history do not change; `endMeeting`
+  returns false), Start leaves one already started or ended (`startMeeting` returns false;
+  only Resume opens an ended meeting again), and an open meeting never goes to the Trash
+  (`setMeetingDeleted` refuses with why `meeting-open`, from the console's list and again
+  in the transaction: "End the meeting first."). End and Trash, like Start, fail at once
+  offline; Restore is one write as before. While someone types in Edit details the
+  Meeting card's status, Start or End and Trash are redrawn in place (the fields are not),
+  and Start, End and Trash look at the meeting again when pressed: if another laptop
+  changed it, they say so ("This meeting was started on another laptop.") instead of
+  acting. The Meeting tab names every open
   meeting when two or more are open (older pages, leftovers). **Resume meeting**
   (`resumeMeeting`): a meeting that ended today and is not in the Trash can be opened
   again after a question (an End pressed by mistake or too early), ending any other open

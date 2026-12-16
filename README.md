@@ -192,6 +192,12 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    time, and saved results do not change. An earlier day's meeting cannot be resumed.
    Only one meeting is open at a time: Start and Resume check with the database first and
    say "Another meeting is still open. End it first." if another laptop started one.
+   Start, End and Move meeting to Trash also check the meeting itself: pressed on a
+   meeting another laptop just started or ended, they say so and change nothing, and an
+   open meeting cannot go to the Trash ("End the meeting first.").
+   **Typed notes are kept until you press Save details** (meeting notes and chair, a
+   motion's mover, seconder and notes): the form says "Not saved yet", stays open while
+   votes come in, and Log out or closing the tab asks first.
 8. A test meeting: move it to the Trash (Meeting tab), then **Delete meeting permanently**
    from the Trash. A few lines stay in the change history, which is intended.
 
