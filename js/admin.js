@@ -14,7 +14,7 @@ import {
   trashPoll, saveMissingNumbers, numbersToSave, passedAmendments,
 } from "./db.js?v=voting-21";
 import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-21";
-import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable } from "./admin-state.js?v=voting-21";
+import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable, inTrashedMeeting } from "./admin-state.js?v=voting-21";
 import { signInGuard, holdButton, watchFilled, ADMIN_WORDS } from "./signin-guard.js?v=voting-21";
 import { wireMotions } from "./admin-motions.js?v=voting-21";
 import { wireResults } from "./admin-results.js?v=voting-21";
@@ -653,6 +653,14 @@ const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 // amends. Returns whether to go on. `again`: Re-open.
 function closeOthersOk(p, others, again) {
   if (!others.length) return true;
+  // One nobody can see (an older page left it open in the Trash, or its
+  // meeting is in the Trash): name it, so nobody is asked about a motion they
+  // cannot find (voting-22).
+  const hidden = others.find((o) => o.deleted || inTrashedMeeting(o, currentMeetings()));
+  if (hidden) {
+    const t = String(hidden.text || "");
+    return confirm(`A motion in the Trash is still open: "${t.length > 80 ? t.slice(0, 80) + "..." : t}". Close it and continue?`);
+  }
   const main = p.amends ? others.find((o) => o.id === p.amends) : null;
   if (main) {
     const mn = nameOf(main);
@@ -661,9 +669,18 @@ function closeOthersOk(p, others, again) {
   return confirm(others.length === 1 ? `This closes ${nameOf(others[0])} and saves its result. Continue?` : "This closes the open motions and saves their results. Continue?");
 }
 
+// Its meeting is in the Trash (voting-22): restore the meeting first. Its
+// motions are not listed, but a second laptop's list may still offer one.
+function meetingTrashed(p) {
+  if (!inTrashedMeeting(p, currentMeetings())) return false;
+  toast("Its meeting is in the Trash. Restore the meeting first.");
+  return true;
+}
+
 // Open a draft motion (closing any other open motion first, with its result).
 async function openFlow(id) {
   const p = S.polls.find((x) => x.id === id) || {};
+  if (meetingTrashed(p)) return;
   const nums = R.numbers();
   const n = (x) => (nums[x] ? nums[x].number : "");
   const draftKids = S.polls.filter((a) => a.amends === id && !a.deleted && !a.archived && a.status === "draft");
@@ -736,6 +753,7 @@ R.openFlow = openFlow;
 // Re-open a closed motion with a reason (its result is saved first).
 async function reopenFlow(id, reason) {
   const p = S.polls.find((x) => x.id === id) || {};
+  if (meetingTrashed(p)) return false;
   const m = currentMeetings().find((x) => x.id === p.meetingId);
   if (m && m.status === "closed" && !confirm("This meeting has ended. Re-open anyway?")) return false;
   // As Open asks (voting-22): the main motion was decided on its old wording.

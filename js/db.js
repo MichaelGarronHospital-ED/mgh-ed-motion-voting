@@ -463,11 +463,12 @@ export async function endMeeting(id) {
   await meetingWrite(id, { status: "closed", endedAt: serverTimestamp() }, `Meeting ended: ${m.title || ""}`);
 }
 // Trash = hidden from the console's lists and never shown to voters; restorable.
-// A meeting with an open motion stays put: close the motion first.
+// A meeting with an open motion stays put: close the motion first. One an
+// older page left open in the Trash counts too (voting-22): the meeting's
+// permanent delete would otherwise stop halfway at it (purgePoll).
+const openRefusal = () => Object.assign(new Error("a motion is open"), { code: "failed-precondition", why: "open" });
 function refuseIfOpen(id) {
-  if (knownPolls.some((p) => p.meetingId === id && p.status === "open" && !p.deleted)) {
-    throw Object.assign(new Error("a motion is open"), { code: "failed-precondition", why: "open" });
-  }
+  if (knownPolls.some((p) => p.meetingId === id && p.status === "open")) throw openRefusal();
 }
 export async function setMeetingDeleted(id, deleted) {
   const m = knownMeetings.find((x) => x.id === id) || {};
@@ -1236,6 +1237,9 @@ function purgeList() { try { return JSON.parse(localStorage.getItem(PURGE_KEY) |
 function setPurgeList(l) { try { localStorage.setItem(PURGE_KEY, JSON.stringify(l)); } catch (e) { /* private mode */ } }
 export async function purgePoll(pollId) {
   const p = knownPolls.find((x) => x.id === pollId) || {};
+  // Never a motion still open (one an older page left open in the Trash):
+  // close it first, so its votes are counted and kept (voting-22).
+  if (p.status === "open") throw openRefusal();
   const b = writeBatch(db);
   // Its number goes in the log: once deleted, that number can go to another motion.
   writeLog(b, { action: "purge", pollId, text: p.text, before: { ...(resultSummary(p.result) || {}), number: p.number || null } });
@@ -1375,7 +1379,10 @@ export async function closeMotion(pollId, seen) {
     const mine = boardFrom(simulate({ [pollId]: { status: "closed", closedAt: null, lockedGroups } }), { justClosed: pollId, now: Date.now() }, meetingsNow);
     const ops = [];
     if (isOpenHere) ops.push([["open"], null]);              // never clears another motion's open
-    ops.push([["lastClosedId"], pollId]);
+    // The projector shows the verdict of the motion closed last only while
+    // voters can see it (board.js, voting-22): one closed in the Trash (an
+    // older page left it open there) leaves the projector waiting.
+    ops.push([["lastClosedId"], p.deleted || p.archived ? null : pollId]);
     if (mine.results[pollId]) {
       ops.push([["results", pollId], { ...mine.results[pollId], closedAt: serverTimestamp() }]);
       // Without meetings the board shows one day: entries (as the board has
@@ -1521,6 +1528,8 @@ export async function reopenMotion(pollId, reason) {
     const p = snap.data();
     if (p.status !== "closed") return "skipped";
     if (p.supersededBy) throw Object.assign(new Error("replaced"), { code: "failed-precondition", why: "replaced" });
+    // Moved to the Trash meanwhile (another laptop): never a vote nobody can see (voting-22).
+    if (p.deleted === true) throw refusedWhy("changed");
     if (!p.result) throw Object.assign(new Error("not saved"), { code: "failed-precondition", why: "unsaved" });
     // Another laptop opened a motion this one has not heard of (voting-22).
     await refuseOtherOpen(tx, ls.data(), pollId);

@@ -52,6 +52,18 @@ class Screen(Base):
         self.assertIn("Scan to vote. You need the ED password.", text)
         self.assertIn("ED department meeting, Fri, Nov 20", text)
 
+    def test_screen_waits_after_the_newest_result_is_trashed(self):
+        """Never the motion before it, as if it were the latest (voting-22)."""
+        pg = self.screen()
+        seed_closed_saved(pg, "c1", NOW - 120000, text="First motion", order=0)
+        seed_closed_saved(pg, "c2", NOW - 60000, text="Second motion", order=1, deleted=True)
+        build_board(pg)
+        pg.wait_for_selector(".screen-qr")
+        text = pg.inner_text("#screen")
+        self.assertIn("Scan to vote", text)
+        self.assertNotIn("First motion", text)
+        self.assertNotIn("Passed", text)
+
     def test_screen_hides_the_split_by_default(self):
         pg = self.screen()
         seed_open(pg, ballots=h.GROUP1[:10])

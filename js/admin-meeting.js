@@ -245,7 +245,16 @@ export function renderMeeting(force = false) {
   const eb = $("meeting-end"); if (eb) eb.addEventListener("click", () => { pinMeeting(m.id); busyWhile(() => endFlow(m.id)); });
   const tb = $("meeting-trash-btn");
   if (tb) tb.addEventListener("click", async () => {
-    if (!confirm(`Move ${meetingLabel(m)} to Trash? It is hidden from voters and from your lists. You can restore it, or delete it permanently, from the Trash below.`)) return;
+    // Its motions go with it (voting-22): they leave the lists, and Restore
+    // brings them all back. The motions themselves are not written.
+    const mine = motionsOf(m.id);
+    const saved = mine.filter((p) => p.result).length;
+    if (!confirm(mine.length
+      ? `Move ${meetingLabel(m)} to Trash? ${mine.length === 1 ? "Its motion goes" : `Its ${mine.length} motions go`} with it${saved ? ` (${saved} with ${saved === 1 ? "a saved result" : "saved results"})` : ""}. They leave your lists and the projector. Restore brings them all back.`
+      : `Move ${meetingLabel(m)} to Trash? It is hidden from voters and from your lists. You can restore it, or delete it permanently, from the Trash below.`)) return;
+    // One an older page left open in the Trash with no vote becomes a draft
+    // first (as before Open); one with votes must be closed (why "open").
+    if (!(await R.draftTrashedOpen())) return;
     try { await setMeetingDeleted(m.id, true); pinMeeting(null); toast("Meeting moved to Trash."); renderAll(); }
     catch (err) {
       if (err && err.why === "open") toast("Close the open motion first.");
@@ -330,21 +339,30 @@ function renderAttendance() {
 
 R.attendanceCard = renderAttendance;
 
+// A meeting's motions that go to the Trash and come back with it: the ones
+// not already in the Trash on their own (voting-22).
+const motionsOf = (id) => S.polls.filter((p) => p.meetingId === id && !p.deleted);
+
 function renderMeetingTrash() {
   const el = $("meeting-trash");
   const gone = currentMeetings().filter((m) => m.deleted);
   if (!gone.length) { el.innerHTML = ""; return; }
   const can = canChange() ? "" : "disabled";
-  el.innerHTML = `<section class="card stack"><div class="card-head"><h2>Meetings in Trash</h2>${infoButton("Hidden from voters and from your lists. Restore one, or delete it permanently (its motions and ballots too; the change history keeps a record).", "the trash")}</div>
-    <ul class="removed-list">${gone.map((m) => `<li><span>${escapeHtml(meetingLabel(m))}</span><span class="row">
+  const count = (id) => { const n = motionsOf(id).length; return n ? `, ${n} motion${n === 1 ? "" : "s"}` : ""; };
+  el.innerHTML = `<section class="card stack"><div class="card-head"><h2>Meetings in Trash</h2>${infoButton("Hidden from voters and from your lists, with their motions. Restore one (its motions come back with it), or delete it permanently (its motions and ballots too; the change history keeps a record).", "the trash")}</div>
+    <ul class="removed-list">${gone.map((m) => `<li><span>${escapeHtml(meetingLabel(m) + count(m.id))}</span><span class="row">
       <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-m-restore="${escapeHtml(m.id)}" ${can}>Restore</button>
       <button type="button" class="ed-btn ed-btn-danger btn-sm" data-m-purge="${escapeHtml(m.id)}" ${can}>Delete meeting permanently</button></span></li>`).join("")}</ul></section>`;
-  el.querySelectorAll("[data-m-restore]").forEach((b) => b.addEventListener("click", () =>
-    setMeetingDeleted(b.dataset.mRestore, false).then(() => toast("Meeting restored."), (e) => R.actionFailed(e, "Not allowed: the database refused the change."))));
+  el.querySelectorAll("[data-m-restore]").forEach((b) => b.addEventListener("click", () => {
+    const n = motionsOf(b.dataset.mRestore).length;
+    setMeetingDeleted(b.dataset.mRestore, false).then(() => toast(n ? `Meeting restored with its ${n} motion${n === 1 ? "" : "s"}.` : "Meeting restored."),
+      (e) => R.actionFailed(e, "Not allowed: the database refused the change."));
+  }));
   el.querySelectorAll("[data-m-purge]").forEach((b) => b.addEventListener("click", async () => {
     const m = currentMeetings().find((x) => x.id === b.dataset.mPurge);
     const n = S.polls.filter((p) => p.meetingId === m.id).length;
     if (!confirm(`Delete ${meetingLabel(m)} permanently? This deletes the meeting and its ${n} motion${n === 1 ? "" : "s"} with their ballots. The change history keeps a record of each result. This cannot be undone.`)) return;
+    if (!(await R.draftTrashedOpen())) return;
     b.disabled = true;
     try { await purgeMeeting(m.id); toast("Meeting deleted permanently."); }
     catch (e) {

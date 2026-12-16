@@ -7,7 +7,7 @@ import {
 } from "./db.js?v=voting-21";
 import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-21";
 import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-21";
-import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping } from "./admin-state.js?v=voting-21";
+import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping, inTrashedMeeting } from "./admin-state.js?v=voting-21";
 import { tsMillis } from "./count.js?v=voting-21";
 
 let hideLive = false;
@@ -43,7 +43,9 @@ function displayPoll() {
   return closed.reduce((best, p) => (!best || t(p) >= t(best) ? p : best), null);
 }
 function motionSelectorHTML() {
-  const choosable = sortMotions(S.polls.filter((p) => !p.deleted));
+  // A meeting in the Trash takes its motions with it (voting-22), except one still open.
+  const ms = currentMeetings();
+  const choosable = sortMotions(S.polls.filter((p) => !p.deleted && (p.status === "open" || !inTrashedMeeting(p, ms))));
   if (!choosable.length) return "";
   const opts = [`<option value="">The open motion, or the latest one</option>`].concat(
     choosable.map((p) => {

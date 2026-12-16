@@ -921,6 +921,21 @@ class TestBoardLogic(Base):
             return { shown: open({}) && open({}).id, archived: open({ archived: true }), deleted: open({ deleted: true }) };""")
         self.assertEqual(r, {"shown": "p1", "archived": None, "deleted": None})
 
+    def test_last_closed_never_falls_back_to_an_older_motion(self):
+        """The motion closed last in the Trash or archived: the projector waits
+        (lastClosedId null), never puts up the verdict before it (voting-22)."""
+        r = self.board("""
+            const c1 = P('c1', { closedAt: ts(1000000) }), c2 = P('c2', { closedAt: ts(2000000) });
+            const last = (polls) => b.buildBoard(polls, []).lastClosedId;
+            return {
+              both: last([c1, c2]),
+              c2Trashed: last([c1, { ...c2, deleted: true }]),
+              c2Archived: last([c1, { ...c2, archived: true }]),
+              c1Trashed: last([{ ...c1, deleted: true }, c2]),
+              c2Reopened: last([c1, { ...c2, status: 'open' }]),
+            };""")
+        self.assertEqual(r, {"both": "c2", "c2Trashed": None, "c2Archived": None, "c1Trashed": "c2", "c2Reopened": "c1"})
+
     def test_board_results_follow_the_agenda_not_the_list(self):
         r = self.board("""
             const m = { id: 'm1', status: 'closed', endedAt: ts(5000000) };

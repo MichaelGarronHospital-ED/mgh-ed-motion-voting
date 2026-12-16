@@ -50,6 +50,12 @@ export function niceDate(d, withYear = true) {
   const [y, m, day] = String(d).split("-").map(Number);
   return new Date(y, m - 1, day).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", ...(withYear ? { year: "numeric" } : {}) });
 }
+// A motion whose meeting is in the Trash (voting-22): it goes with its
+// meeting, out of the console's lists, and is not opened until the meeting is
+// restored. `meetings`: currentMeetings(), the Trash included.
+export function inTrashedMeeting(p, meetings) {
+  return !!(p && p.meetingId) && (meetings || []).some((m) => m.id === p.meetingId && m.deleted);
+}
 export function meetingLabel(m) { return m ? `${m.title || "Meeting"}, ${niceDate(m.date)}` : ""; }
 // "today", "past" or "future": a meeting's date against today's (both local text).
 export function dayOf(m) {
