@@ -4,11 +4,11 @@ import {
   onVotesFor, clearVote, weightForVote, groupForVote, resultOf, outcomeWords, outcomeKind, clockTime,
   classify, rulesNeedUpdate, DB_UPDATE_MSG, sortMotions, getVotesFor, getLogFor, currentMeetings,
   passedAmendments, dayTime,
-} from "./db.js?v=voting-21";
-import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-21";
-import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-21";
-import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping, inTrashedMeeting, voteLeftOpenAt } from "./admin-state.js?v=voting-21";
-import { tsMillis } from "./count.js?v=voting-21";
+} from "./db.js?v=voting-22";
+import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-22";
+import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-22";
+import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping, inTrashedMeeting, voteLeftOpenAt } from "./admin-state.js?v=voting-22";
+import { tsMillis } from "./count.js?v=voting-22";
 
 let hideLive = false;
 try { hideLive = localStorage.getItem("mv_hide_live") === "1"; } catch (e) { /* private mode */ }
