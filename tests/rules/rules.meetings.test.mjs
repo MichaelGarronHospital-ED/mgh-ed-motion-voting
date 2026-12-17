@@ -262,6 +262,7 @@ describe("meetings", () => {
     await load(a);
     const r1 = await a.revoteMotion("ra", "Two ballots were cast under the wrong name.", "y");
     assert.equal((await readRaw(`polls/${r1}`)).order, 0.5);            // right after it: motion 2 keeps its number anyway
+    assert.equal((await readRaw(`polls/${r1}`)).threshold, "majority");   // F273: never left without one
     await load(a);
     const r2 = await a.revoteMotion("ra1", "Two ballots were cast under the wrong name.", "y");
     assert.equal((await readRaw(`polls/${r2}`)).amends, "ra");
@@ -383,6 +384,9 @@ describe("opening a motion in a planned meeting (the real page code)", () => {
     a.forgetBoard(); a.setKnownPolls(await polls()); a.setKnownMeetings(planned);
     await a.ensureBoard();
     await assertSucceeds(a.openPoll("a1"));          // starts the meeting
+    // a draft with no pass rule of its own opens with the one it shows (voting-23, F273)
+    assert.equal((await readRaw("polls/a1")).threshold, "majority");
+    assert.equal((await readRaw("polls/a1")).rule.threshold, "majority");
     const started = (await readRaw("meetings/m1")).startedAt;
     await assertSucceeds(a.closeMotion("a1", { openedAt: (await readRaw("polls/a1")).openedAt, votes: [] }));
     a.setKnownPolls(await polls()); a.setKnownMeetings(planned);   // still thinks it is planned

@@ -2,7 +2,7 @@
 //  Shared UI helpers, used by both the voter (vote.js) and the Admin console (admin.js)
 //  pages. Each page loads this as its own module instance.
 // ============================================================================
-import { VERSION } from "./version.js?v=voting-22";
+import { VERSION } from "./version.js?v=voting-23";
 
 // Line icons (the shared ED look uses inline SVG drawn in currentColor, never
 // emoji). Decorative: hidden from screen readers, so the words beside them carry
@@ -66,9 +66,20 @@ export function labelOf(c) {
   return c === "favour" ? "In favour" : c === "against" ? "Against" : c === "abstain" ? "Abstain" : c;
 }
 
-// Whole numbers as-is, otherwise one decimal (e.g. 1, 0.5, 1.5).
+// Whole numbers as-is, otherwise up to two decimals (1, 0.5, 1.5, 4.05):
+// Settings allows points in steps of 0.05, so one decimal could show a pass
+// of 4.05 to 4 as "4.0 to 4" (voting-23).
 export function fmt(n) {
-  return Number.isInteger(n) ? n : Number(n).toFixed(1);
+  return Number.isInteger(n) ? n : String(Math.round(Number(n) * 100) / 100);
+}
+
+// One quorum phrase for every screen and record (voting-23): "Quorum met: 30
+// voted, 24 needed". Never "30 of 24", which reads as more voters than could
+// vote. short: "Met: 30 voted, 24 needed", under a "Quorum" heading.
+export function quorumWords(count, needed, short = false) {
+  const met = count >= needed;
+  const tail = `${count} voted, ${needed} needed`;
+  return short ? `${met ? "Met" : "Not met"}: ${tail}` : `Quorum ${met ? "met" : "not met"}: ${tail}`;
 }
 
 // Quote a value for CSV output.
@@ -76,20 +87,29 @@ export function csv(s) {
   return `"${String(s).replace(/"/g, '""')}"`;
 }
 
-// Brief toast notification (expects a #toast element on the page). It stays
-// up as long as it takes to read (fix round 7): about 2 seconds for a short
-// one, up to 12 for a long refusal that says what to do instead.
+// Toast: a short message at the bottom of the screen (the voter page: the
+// top). It stays up at least 5 seconds, plus about 1 second for every 4 words,
+// at most 15 (voting-23, F160: a chair looking up at the room still sees it).
+// #toast is always in the page, so the console's screen readers hear it
+// (role=status): only its looks go (toast-off), never display:none, and its
+// words are cleared when it goes. A page from before voting-23 starts it with
+// `hide`, taken off here.
 let toastT;
 export function toastMs(msg) {
-  return Math.min(12000, Math.max(2200, 1000 + String(msg).length * 55));
+  const words = String(msg).trim().split(/\s+/).filter(Boolean).length;
+  return Math.min(15000, 5000 + words * 250);
+}
+if (typeof document !== "undefined") {
+  const t = document.getElementById("toast");
+  if (t && t.classList.contains("hide")) { t.classList.remove("hide"); t.classList.add("toast-off"); }
 }
 export function toast(msg) {
   const el = document.getElementById("toast");
   if (!el) return;
   el.textContent = msg;
-  el.classList.remove("hide");
+  el.classList.remove("hide", "toast-off");
   clearTimeout(toastT);
-  toastT = setTimeout(() => el.classList.add("hide"), toastMs(msg));
+  toastT = setTimeout(() => { el.classList.add("toast-off"); el.textContent = ""; }, toastMs(msg));
 }
 
 // Ranked bars for a question or election result (options sorted by points):
@@ -99,7 +119,7 @@ export function choiceBars(r) {
   const max = Math.max(0, ...opts.map((o) => o.weight));
   const won = new Set(r.winners || []);
   const row = (o) => `<li class="${won.has(o.id) ? "won" : ""}">
-      <div class="spread"><span class="lbl">${won.has(o.id) ? icon("check", 16) : ""}${escapeHtml(o.label)}</span>
+      <div class="spread"><span class="lbl notranslate" translate="no">${won.has(o.id) ? icon("check", 16) : ""}${escapeHtml(o.label)}</span>
         <span class="num"><strong>${fmt(o.weight)} pts</strong> · ${o.count} ${o.count === 1 ? "vote" : "votes"}</span></div>
       <div class="bar" aria-hidden="true"><span class="${won.has(o.id) ? "favour" : "abstain"}" style="width:${max > 0 ? (o.weight / max) * 100 : 0}%"></span></div>
     </li>`;

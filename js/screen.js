@@ -9,14 +9,14 @@
 //  Listens to config/live (the board), config/screen (the console's controls),
 //  config/roster (who is eligible) and the open motion's ballots (turnout).
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-22";
+import { ORG_NAME } from "./config.js?v=voting-23";
 import {
   watchMember, voterSignIn, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
   isLeader, DB_SILENT_MSG, leaveRefusedAccount, edRefusals, edAccepted, rosterKnown,
-} from "./db.js?v=voting-22";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-22";
-import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-22";
+} from "./db.js?v=voting-23";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage, quorumWords } from "./util.js?v=voting-23";
+import { signInGuard, holdButton, watchFilled, watchCapsLock, ED_WORDS } from "./signin-guard.js?v=voting-23";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "screen");   // fewer wrong passwords reach Google (signin-guard.js)
@@ -40,6 +40,11 @@ watchMember((u) => {
   if (!u && started) { signedOutMsg = true; }
   render();
 });
+
+// Before the first board, the note says "Still connecting" while the browser is
+// online and "No connection" while it is not (voting-23, G82).
+window.addEventListener("online", () => render());
+window.addEventListener("offline", () => render());
 
 function start() {
   const slowT = setTimeout(() => { if (board === undefined) { slow = true; render(); } }, 15000);
@@ -124,7 +129,12 @@ function render() {
   }
   gateShown = null;
   watchSilence();
-  const note = (offline || slow ? `<p class="screen-note" role="status">${icon("alert", 18)}${dbSilent ? escapeHtml(DB_SILENT_MSG) : "No connection. May be out of date."}</p>` : "")
+  // No board yet and the browser online (a slow first load, voting-23, G82):
+  // still connecting, not "No connection".
+  const connecting = board === undefined && navigator.onLine !== false;
+  const connMsg = dbSilent ? escapeHtml(DB_SILENT_MSG) : connecting
+    ? "Still connecting... Voting will start when it connects. If this stays, switch to mobile data." : "No connection. May be out of date.";
+  const note = (offline || slow ? `<p class="screen-note" role="status">${icon("alert", 18)}${connMsg}</p>` : "")
     + (newer ? `<p class="screen-note" role="status">${icon("alert", 18)}A newer version is available. <button type="button" class="ed-btn ed-btn-tinted btn-sm" id="screen-reload">Reload</button> If this keeps showing, wait 10 minutes and reload.</p>` : "");
   if (board === undefined) { root.innerHTML = `${note}<p class="screen-wait">Connecting...</p>`; return; }
   const m = board && board.meeting;
@@ -182,14 +192,14 @@ function openHTML(open) {
     turnout = `<div class="screen-count"><span class="screen-num">${have}</span>
       <span>of ${r.eligible} eligible voters have voted</span></div>`;
     quorum = `<div class="screen-quorum ${met ? "met" : "short"}">
-      <div class="spread"><span>Quorum: ${need} needed.</span><strong>${met ? "Met." : `${need - have} more needed`}</strong></div>
+      <div class="spread"><span>Quorum: ${need} ballots needed (Abstain counts).</span><strong>${met ? "Met." : `${need - have} more needed`}</strong></div>
       <div class="bar" aria-hidden="true"><span class="${met ? "favour" : "short"}" style="width:${need > 0 ? Math.min(100, (have / need) * 100) : 0}%"></span></div>
     </div>`;
     if (controls && controls.showTally) split = r.kind === "choice" ? choiceBars(r) : barsHTML(r);
   }
   const two = open.kind === "choice"
     ? `<p class="screen-sub">${escapeHtml((open.options || []).map((o) => o.label).join(", "))}. ${(open.seats || 1) > 1 ? `Pick up to ${open.seats}.` : "Pick 1."}</p>`
-    : (open.threshold || rule.threshold) === "twoThirds" ? `<p class="screen-sub">Needs two-thirds of the points cast to pass.</p>` : "";
+    : ((open.rule && open.rule.threshold) || open.threshold) === "twoThirds" ? `<p class="screen-sub">Needs two-thirds of the points for and against to pass. Abstaining does not count either way.</p>` : "";
   return `<section class="screen-main">
     <p class="screen-status"><span class="ed-pill ed-pill-good"><span class="dot"></span>${title}</span></p>
     ${amend}<h1 class="screen-motion">${escapeHtml(open.text)}</h1>${two}
@@ -233,13 +243,12 @@ function closedHTML(id, e) {
     return `<section class="screen-main"><p class="screen-status"><span class="ed-pill ed-pill-quiet">Closed</span></p>
       <h1 class="screen-motion">${escapeHtml(e.text)}</h1><p class="screen-big" aria-live="polite">Counting votes...</p>${note}</section>`;
   }
-  const met = r.quorumCount >= r.quorumNeeded;
   return `<section class="screen-main">
     <p class="screen-status"><span class="ed-pill ed-pill-quiet">${e.number ? `Motion ${escapeHtml(e.number)}. ` : ""}Closed</span></p>
     <h1 class="screen-motion">${escapeHtml(e.text)}</h1>
     <div class="screen-verdict" aria-live="polite">${verdictHTML(outcomeKind(r), escapeHtml(outcomeWords(r, "voter")))}</div>
     ${r.kind === "choice" ? choiceBars(r) : barsHTML(r)}
-    <p class="screen-sub">Quorum: ${r.quorumCount} of ${r.quorumNeeded} ${met ? "met" : "not met"}.${e.closedAt ? ` Closed at ${escapeHtml(clockTime(e.closedAt))}.` : ""}</p>
+    <p class="screen-sub">${escapeHtml(quorumWords(r.quorumCount, r.quorumNeeded))}.${e.closedAt ? ` Closed at ${escapeHtml(clockTime(e.closedAt))}.` : ""}</p>
     ${note}
   </section>`;
 }
@@ -257,6 +266,7 @@ function gateHTML() {
       <label class="ed-label" for="edpw">ED password
         <input class="ed-field" id="edpw" name="password" type="password" autocomplete="current-password" required />
       </label>
+      <p class="ed-hint hide" id="edpw-caps">Caps Lock is on.</p>
       <p id="ederr" class="ed-error err hide" role="alert"></p>
       <button id="edgo" class="ed-btn ed-btn-filled" type="submit">Continue</button>
     </form>
@@ -267,6 +277,7 @@ function wireGate() {
   const btn = document.getElementById("edgo");
   const say = (msg) => { err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`; err.classList.remove("hide"); };
   const filled = watchFilled(pw);   // a saved password the phone filled in (signin-guard.js)
+  watchCapsLock(pw, document.getElementById("edpw-caps"));
   // A wait from an earlier try (a reload, or the voting page on this device) still holds.
   const waiting = gate.pending(ED_WORDS);
   if (waiting) { say(waiting); holdButton(btn, gate, "Continue"); }

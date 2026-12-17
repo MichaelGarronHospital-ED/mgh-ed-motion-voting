@@ -112,6 +112,7 @@ class TestMeetings(Console):
 
     def test_start_and_end_meeting_record_times(self):
         pg = self.console(lambda pg: seed_meeting(pg))
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         h.tab(pg, "meeting")
         pg.click("#meeting-start")
         pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'open'")
@@ -130,6 +131,7 @@ class TestMeetings(Console):
             seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
             seed_open(pg, ballots=h.GROUP1[:30], meetingId="m1")
         pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         h.tab(pg, "meeting")
         pg.click("#meeting-end")
         pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'closed'")
@@ -144,6 +146,7 @@ class TestMeetings(Console):
             seed_closed_saved(pg, "c0", NOW - 86400000 * 9, meetingId="m0")
             seed_open(pg, ballots=h.GROUP1[:30], meetingId="m1")
         pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         pg.evaluate("window.__store.fail('config/history', 'permission-denied', 'w')")
         h.tab(pg, "meeting")
         pg.click("#meeting-end")
@@ -151,6 +154,35 @@ class TestMeetings(Console):
         p = h.get(pg, "polls/p1")
         self.assertIsNotNone(p["closedAt"])
         self.assertIsNotNone(p["result"]["savedAt"])
+
+    # F69 (voting-23): End meeting asks first, naming the open vote and check-in.
+    def test_end_meeting_asks_first_and_names_the_open_vote(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000))
+            seed_open(pg, ballots=h.GROUP1[:30], meetingId="m1")
+        pg = self.console(seed)
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return false; }; }")
+        h.tab(pg, "meeting")
+        pg.click("#meeting-end")
+        pg.wait_for_timeout(400)
+        q = pg.evaluate("() => window.__asked")
+        self.assertEqual(len(q), 1, q)
+        self.assertIn("End ED department meeting", q[0])
+        self.assertIn("Voting on motion 1 closes now and its result is saved.", q[0])
+        self.assertIn("Phones can no longer check in.", q[0])
+        self.assertEqual(h.get(pg, "meetings/m1")["status"], "open")
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
+
+    def test_end_meeting_with_no_open_vote_says_only_check_in(self):
+        pg = self.console(lambda pg: seed_meeting(pg, status="open", startedAt=h.ts(NOW - 600000)))
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return true; }; }")
+        h.tab(pg, "meeting")
+        pg.click("#meeting-end")
+        pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'closed'")
+        q = pg.evaluate("() => window.__asked")
+        self.assertEqual(len(q), 1, q)
+        self.assertNotIn("Voting on", q[0])
+        self.assertIn("Phones can no longer check in.", q[0])
 
     def test_mover_seconder_notes_editable_after_close(self):
         def seed(pg):
@@ -256,6 +288,34 @@ class TestMeetings(Console):
         self.assertIn("In the room (added in the Admin console)", everything)   # stored as by: "leadership"
         self.assertNotIn("leadership", everything.lower())
 
+    def test_meeting_export_names_quorum_and_the_two_thirds_rule_plainly(self):
+        """F85, F380 (voting-23, G55): the Motions sheet has "Eligible who
+        voted" and "Quorum needed" (never "30 of 24"), and a two-thirds
+        motion's pass rule says abstentions are not counted. The printed
+        minutes say "Quorum met: 30 voted, 24 needed"."""
+        two = {"v": 1, "weights": {"1": 1, "2": 0.5, "courtesy": 0}, "quorumPercent": 50, "threshold": "twoThirds", "tieRule": "tie"}
+        def seed(pg):
+            seed_meeting(pg, date="2026-11-20")
+            res = saved_result(30)
+            res["rule"] = two
+            seed_closed_saved(pg, "c1", NOW - 60000, meetingId="m1", ballots=30, text="Approve the schedule", rule=two, result=res)
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        with pg.expect_download() as dl:
+            pg.click("#meeting-export")
+        rows = h.sheet_rows(zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes())), 2)
+        head, row = rows[0], rows[1]
+        self.assertNotIn("Quorum", head)
+        self.assertEqual((row[head.index("Eligible who voted")], row[head.index("Quorum needed")]), ("30", "24"))
+        self.assertIn("At least two-thirds of the points for and against (abstentions not counted)", row[head.index("Pass rule")])
+        self.assertNotIn("30 of 24", " ".join(row))
+        pg.evaluate("window.print = () => {}")
+        pg.evaluate("async () => (await import('./js/records.js?v=' + window.__V)).printMeeting('m1')")
+        pg.wait_for_selector("#printReport .pr-motion", state="attached")   # shown only when printing
+        printed = pg.text_content("#printReport")
+        self.assertIn("Quorum met: 30 voted, 24 needed", printed)
+        self.assertNotIn("30 of 24", printed)
+
     def test_all_records_file_named_with_the_local_date_in_the_evening(self):
         """voting-22: at 8:30 pm on Dec 12 in Toronto (01:30 on Dec 13 in
         UTC) the file of all records is named for Dec 12, the day the Summary
@@ -298,6 +358,7 @@ class TestMeetings(Console):
             seed_meeting(pg)                              # planned
             seed_motion(pg, "n1", "Approve the schedule")
         pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")   # Close just after Open, below quorum, asks first (voting-23)
         h.tab(pg, "motions")
         pg.click('#motion-list button[data-act="open"][data-id="n1"]')
         pg.wait_for_function("() => window.__store.get('polls/n1').status === 'open'")
@@ -320,6 +381,7 @@ class TestMeetings(Console):
             seed_meeting(pg, "m1", title="This month", date=TODAY)
             seed_motion(pg, "n1", "A new motion")
         pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         self.assertEqual(h.get(pg, "config/live")["meeting"]["id"], "m0")   # the last one ended, until this one starts
         h.tab(pg, "motions")
         pg.click('#motion-list button[data-act="open"][data-id="n1"]')
@@ -1015,7 +1077,7 @@ class TestMeetingByDate(Console):
             seed_meeting(pg, "m1", title="Today", date=TODAY, status="open", startedAt=h.ts(NOW - 60000))
             seed_meeting(pg, "m2", title="Next month", date=day(30))
         pg = self.console(seed)
-        msgs = self.dialogs(pg)
+        msgs = self.dialogs(pg, [True])       # End meeting asks first (voting-23), once
         h.tab(pg, "meeting")
         pg.dblclick("#meeting-end")
         pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'closed'")
@@ -1025,7 +1087,8 @@ class TestMeetingByDate(Console):
         card = pg.inner_text("#meeting-card")
         self.assertIn("Ended", card)
         self.assertIn("Today", pg.eval_on_selector("#meeting-pick", "s => s.selectedOptions[0].textContent"))
-        self.assertEqual(msgs, [])
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertTrue(msgs[0].startswith("End Today, "), msgs)
 
     def test_meeting_ended_today_is_shown_before_next_months(self):
         def seed(pg):
@@ -1070,6 +1133,67 @@ class TestStartEndChecks(Console):
 
     def day_time(self, pg, ms):
         return pg.evaluate("async (t) => (await import('./js/count.js?v=' + window.__V)).dayTime(t)", ms)
+
+    # F245 (voting-23, G56): a vote left open after End meeting is never
+    # carried quietly into the next meeting, and the Meeting tab shows it.
+    def seed_old_open_vote(self, pg):
+        seed_meeting(pg, "m1", title="November meeting", date="2026-11-20", status="closed",
+                     startedAt=h.ts(NOW - 7200000), endedAt=h.ts(NOW - 3600000))
+        seed_open(pg, "p1", text="Approve the summer schedule.", meetingId="m1", number="1", openedAt=h.ts(NOW - 600000))
+        seed_meeting(pg, "m2", title="Today", date=day(0))
+
+    def test_start_meeting_names_an_old_open_vote(self):
+        pg = self.console(self.seed_old_open_vote)
+        msgs = self.dialogs(pg, [False])
+        h.tab(pg, "meeting")
+        pg.click("#meeting-start")
+        pg.wait_for_timeout(400)
+        label = self.label(pg, "m1")
+        self.assertEqual(msgs, [f'Motion 1, "Approve the summer schedule.", from {label} is still open. '
+                                "Phones can still vote on it. Close it and save its result before starting?"])
+        self.assertEqual(h.get(pg, "meetings/m2")["status"], "planned")     # Cancel: nothing started
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
+
+    def test_start_meeting_closes_the_old_vote_first_when_asked(self):
+        pg = self.console(self.seed_old_open_vote)
+        msgs = self.dialogs(pg, [True])
+        h.tab(pg, "meeting")
+        pg.click("#meeting-start")
+        pg.wait_for_function("() => window.__store.get('meetings/m2').status === 'open'")
+        p = h.get(pg, "polls/p1")
+        self.assertEqual(p["status"], "closed")
+        self.assertIn("result", p)                                # saved before the meeting started
+        self.assertEqual(len(msgs), 1)
+        starts = [l for l in self.logs(pg) if l.get("text", "").startswith("Meeting started")]
+        closes = [l for l in self.logs(pg) if l.get("action") == "close" and l.get("pollId") == "p1"]
+        self.assertEqual((len(starts), len(closes)), (1, 1))
+        self.assertLess(closes[0]["at"]["__ts"], starts[0]["at"]["__ts"])
+
+    def test_meeting_tab_shows_a_vote_still_open_on_an_ended_meeting(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", date=day(0), status="closed",
+                         startedAt=h.ts(today_at(900000)), endedAt=h.ts(today_at(300000)))
+            seed_open(pg, "p1", text="Approve the summer schedule.", meetingId="m1", number="1")
+        pg = self.console(seed)
+        self.dialogs(pg, [True])
+        h.tab(pg, "meeting")
+        card = pg.inner_text("#meeting-card")
+        self.assertIn("Ended", card)
+        self.assertIn('A vote is still open: motion 1, "Approve the summer schedule." It stays open on phones until it is closed.', card)
+        pg.click("#meeting-close-vote")
+        pg.wait_for_function("() => window.__store.get('polls/p1').status === 'closed'")
+        wait_result(pg)
+        pg.wait_for_function("() => !document.querySelector('#meeting-close-vote')")
+        self.assertNotIn("A vote is still open", pg.inner_text("#meeting-card"))
+
+    def test_meeting_tab_does_not_repeat_the_open_meetings_own_vote(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="Today", date=day(0), status="open", startedAt=h.ts(today_at(900000)))
+            seed_open(pg, "p1", text="Approve the summer schedule.", meetingId="m1", number="1")
+        pg = self.console(seed)
+        h.tab(pg, "meeting")
+        self.assertNotIn("A vote is still open", pg.inner_text("#meeting-card"))
+        self.assertEqual(pg.locator("#meeting-close-vote").count(), 0)
 
     # F168
     def test_ended_meeting_can_be_resumed_the_same_day(self):
@@ -1359,6 +1483,8 @@ class TestHistoryPurge(Console):
         pg.click("#history-purge")
         pg.wait_for_function("() => window.__store.get('log/old') === null")
         self.assertIsNotNone(h.get(pg, "log/new"))
+        # The log line is its own write after the delete: wait for it (a busy machine is slower).
+        pg.wait_for_function("() => Object.entries(window.__store.dump()).some(([k, v]) => k.startsWith('log/') && v && v.action === 'history-purge')")
         purge = self.logs(pg, "history-purge")
         self.assertEqual(purge[0]["text"], "Deleted 1 change-history entry older than 7 years")
 
@@ -1515,8 +1641,9 @@ class TestAgenda(Console):
         pg.wait_for_function("() => window.__store.get('polls/d4').deleted === true && window.__store.get('polls/d4a').deleted === true")
         pg.wait_for_timeout(300)
         self.assertEqual([l["pollId"] for l in self.logs(pg, "trash")], ["d4a", "d4"])
-        pg.evaluate("() => { window.__n = 0; window.confirm = () => (++window.__n === 1); }")   # yes to Trash, no to its amendment
+        h.by_hand(pg)                    # one question, three answers (voting-23): the motion only
         h.motion_act(pg, "del", "d3")
+        h.answer(pg, "Move the motion only")
         pg.wait_for_function("() => window.__store.get('polls/d3').deleted === true")
         pg.wait_for_timeout(300)
         self.assertFalse(h.get(pg, "polls/d3a")["deleted"])
@@ -1604,7 +1731,7 @@ class TestAgenda(Console):
         pg.click('#motion-list button[data-act="open"][data-id="d1"]')
         pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
         pg.wait_for_timeout(500)
-        self.assertFalse([q for q in pg.evaluate("window.__asked") if "This closes" in q])   # the close question (voting-22 words)
+        self.assertFalse([q for q in pg.evaluate("window.__asked") if "saves its result for good" in q])   # the close question (voting-22 words)
         o2 = h.get(pg, "polls/o2")
         self.assertEqual((o2["status"], "result" in o2), ("draft", False))
         self.assertEqual([l["action"] for l in self.logs(pg) if l.get("pollId") == "o2"], ["trash"])
@@ -1639,7 +1766,7 @@ class TestAgenda(Console):
         pg.click('#motion-list button[data-act="open"][data-id="d1"]')
         pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
         pg.wait_for_function("() => window.__store.get('polls/o3').status === 'draft'")
-        self.assertFalse([q for q in pg.evaluate("window.__asked") if "This closes" in q])   # the close question (voting-22 words)
+        self.assertFalse([q for q in pg.evaluate("window.__asked") if "saves its result for good" in q])   # the close question (voting-22 words)
         self.assertNotIn("result", h.get(pg, "polls/o3"))
         self.assertFalse(self.logs(pg, "close"))
 
@@ -1755,7 +1882,7 @@ class TestAgenda(Console):
         """A long message with the way forward in it (a first vote that
         arrived just as the chair moved the motion to the Trash) stays up for
         as long as it takes to read (fix round 7). A short message still goes
-        after about two seconds."""
+        after about five seconds (voting-22), and the toast is never display:none."""
         def seed(pg):
             seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
             seed_open(pg, "o2", "Opened by mistake", order=1, meetingId="m1")
@@ -1771,7 +1898,9 @@ class TestAgenda(Console):
         self.assertFalse(pg.is_hidden("#toast"))
         self.assertIn("Close it instead", pg.inner_text("#toast"))
         pg.evaluate("async () => (await import('./js/util.js?v=' + window.__V)).toast('Saved.')")
-        pg.wait_for_selector("#toast.hide", state="attached", timeout=3500)
+        pg.wait_for_selector("#toast.toast-off", state="attached", timeout=6500)
+        self.assertEqual(pg.inner_text("#toast"), "")
+        self.assertNotEqual(pg.evaluate("getComputedStyle(document.getElementById('toast')).display"), "none")
 
     def test_an_archived_draft_takes_no_number(self):
         """An archived draft early on the agenda has no number anywhere (the
@@ -1941,7 +2070,7 @@ class TestAgenda(Console):
         pg.click('#motion-list button[data-act="open"][data-id="m"]')
         pg.wait_for_timeout(300)
         self.assertEqual(msgs, ["Amendment 1a passed. Is its change already in this motion's wording? "
-                                "OK opens the vote. Cancel lets you edit the wording first (it locks at the first vote)."])
+                                "The wording locks at the first vote."])
         self.assertEqual(h.get(pg, "polls/m")["status"], "draft")
         self.assertIn("Use Edit on motion 1 to put amendment 1a's change in.", pg.inner_text("#toast"))
         ok["yes"] = True
@@ -1974,9 +2103,9 @@ class TestAgenda(Console):
         msgs = self.dialogs(pg)
         pg.click('#motion-list button[data-act="open"][data-id="a"]')
         pg.wait_for_timeout(300)
-        self.assertEqual(msgs, ["Motion 1 is open. Opening amendment 1a closes motion 1 now and saves its result, which "
-                                "phones and the projector show. Amendments are usually voted before the main motion opens. "
-                                "Close motion 1 and open the amendment?"])
+        self.assertEqual(msgs, ["Motion 1 is open. 3 people have voted. Closing it saves its result for good (only Re-open, "
+                                "with a reason, changes that), and phones and the projector show it. Amendments are usually "
+                                "voted before the main motion opens. Then amendment 1a opens."])
         m = h.get(pg, "polls/m")
         self.assertEqual((m["status"], m.get("result")), ("open", None))
         self.assertEqual(h.get(pg, "polls/a")["status"], "draft")
@@ -1991,7 +2120,8 @@ class TestAgenda(Console):
         msgs = self.dialogs(pg)
         pg.click('#motion-list button[data-act="open"][data-id="n"]')
         pg.wait_for_timeout(300)
-        self.assertEqual(msgs, ["This closes motion 1 and saves its result. Continue?"])
+        self.assertEqual(msgs, ["Motion 1 is open. 3 people have voted. Closing it saves its result for good (only Re-open, "
+                                "with a reason, changes that), and phones and the projector show it. Then motion 2 opens."])
         self.assertEqual(h.get(pg, "polls/m")["status"], "open")
 
     def test_amendment_passed_after_main_points_to_revote(self):
@@ -2100,6 +2230,164 @@ class TestAgenda(Console):
             const p = c.parseAgenda('a. First\\nAmendment to the amendment: orphan\\nb) Second\\nAmendment: x');
             return p.rows.map((x) => [x.number, x.depth, x.problem]); }""")
         self.assertEqual(r, [["1", 0, None], ["", 2, "Amendment to an amendment with no amendment above it"], ["2", 0, None], ["2a", 1, "Too short"]])
+
+    # ---- no motion is ever left off the agenda (voting-23, G67) -------------
+    def agenda_unit(self, pg, polls_js):
+        return pg.evaluate("""async () => { const c = await import('./js/count.js?v=' + window.__V);
+            const polls = %s;
+            return c.agendaOrder(polls).map((r) => [r.poll.id, r.number, r.depth, r.parent]); }""" % polls_js)
+
+    def test_amendment_of_trashed_main_stays_on_agenda(self):
+        """F352: an amendment whose main motion is in the Trash is a main
+        motion of the agenda (number 1, depth 0), and its own amendment comes
+        under it. Older data can hold one, so a tidy-up that lists only
+        motions with no `amends` as main motions must fail here."""
+        def seed(pg):
+            seed_meeting(pg)
+            seed_motion(pg, "m", "Main motion in the Trash", order=0, deleted=True)
+            seed_closed_saved(pg, "a", NOW - 60000, meetingId="m1", amends="m", order=0, text="Amendment voted alone", number="1a")
+            seed_motion(pg, "a1", "Amendment to it", order=0, amends="a")
+            seed_motion(pg, "x", "Next item", order=1)
+        pg = self.console(seed)
+        # In its own place, before the next main motion (not added at the end).
+        self.assertEqual(self.agenda_unit(pg, """[{ id: 'm', order: 0, deleted: true }, { id: 'amd', order: 0, amends: 'm' }, { id: 'n', order: 1 }]"""),
+                         [["amd", "1", 0, None], ["n", "2", 0, None]])
+        h.tab(pg, "motions")
+        pg.wait_for_selector('#motion-list button[data-act="view-results"][data-id="a"]')
+        self.assertIn("Amendment voted alone", pg.inner_text("#motion-list"))
+        nums = self.agree(pg)
+        self.assertEqual((sorted(nums), nums["a"], nums["x"]), (["a", "a1", "x"], "1a", "2"))   # a keeps its saved number
+        self.assertIn("Amendment to it", pg.inner_text("#motion-list"))
+
+    def test_agenda_never_drops_a_deep_amendment(self):
+        """F119: an amendment three levels down (left by trashing a main
+        motion on its own, amending what was left, then restoring the main
+        motion) is on the agenda as 1a.1.1, and the levels above keep the
+        numbers they always had. Motions whose `amends` go round in a circle
+        (only possible by hand) still appear, at the end, as main motions."""
+        def seed(pg):
+            seed_meeting(pg, date="2026-11-20")
+            seed_motion(pg, "m", "Main motion", order=0)
+            seed_motion(pg, "a", "Amendment A", order=0, amends="m")
+            seed_motion(pg, "b", "Amendment to A", order=0, amends="a")
+            seed_closed_saved(pg, "c", NOW - 60000, meetingId="m1", amends="b", order=0, text="Deep amendment voted")
+            seed_motion(pg, "x", "Next item", order=1)
+        pg = self.console(seed)
+        got = self.agenda_unit(pg, """[{ id: 'm', order: 0 }, { id: 'a', order: 0, amends: 'm' }, { id: 'b', order: 0, amends: 'a' },
+            { id: 'c', order: 0, amends: 'b' }, { id: 'd', order: 0, amends: 'c' }, { id: 'n', order: 1 },
+            { id: 'p', order: 5, amends: 'q' }, { id: 'q', order: 6, amends: 'p' }, { id: 's', order: 7, amends: 's' }]""")
+        self.assertEqual(got, [["m", "1", 0, None], ["a", "1a", 1, "m"], ["b", "1a.1", 2, "a"], ["c", "1a.1.1", 3, "b"],
+                               ["d", "1a.1.1.1", 4, "c"], ["n", "2", 0, None],
+                               ["p", "3", 0, None], ["q", "3a", 1, "p"], ["s", "4", 0, None]])
+        h.tab(pg, "motions")
+        pg.wait_for_selector('#motion-list button[data-act="view-results"][data-id="c"]')
+        self.assertEqual(self.agree(pg), {"m": "1", "a": "1a", "b": "1a.1", "c": "1a.1.1", "x": "2"})
+        # Never amended further: two levels of amendment is the most the console adds.
+        self.assertNotIn("amend", [a for a in pg.evaluate("""() => [...document.querySelectorAll('#motion-list details.row-more[data-id="c"] .menu-pop button')].map((b) => b.dataset.act)""")])
+        # In this meeting's records too.
+        h.tab(pg, "results")
+        with pg.expect_download() as dl:
+            pg.click("#meeting-export")
+        z = zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes()))
+        everything = "".join(z.read(n).decode() for n in z.namelist() if n.endswith(".xml"))
+        self.assertIn("Deep amendment voted", everything)
+        self.assertIn("1a.1.1", everything)
+
+
+class TestReopenAcrossMeetings(Console):
+    """F438 (voting-23, G79): a motion whose meeting has ended is not
+    re-opened. Its ballots would be added to today's, and the earlier
+    meeting's minutes would show a decision that meeting never made. Re-vote
+    starts a fresh vote in today's meeting instead."""
+
+    ENDED = "This motion's meeting has ended. To vote on it again, use Re-vote: it starts a fresh vote in today's meeting."
+
+    def seed_two(self, pg, ended_today=False):
+        if ended_today:
+            seed_meeting(pg, "m0", title="Ended earlier today", date=day(0), status="closed",
+                         startedAt=h.ts(today_at(900000)), endedAt=h.ts(today_at(300000)))
+        else:
+            seed_meeting(pg, "m0", title="November meeting", date="2026-11-20", status="closed",
+                         startedAt=h.ts(NOW - 30 * 86400000), endedAt=h.ts(NOW - 30 * 86400000 + 3600000))
+        seed_meeting(pg, "m1", title="December meeting", date=day(0), status="open", startedAt=h.ts(NOW - 600000))
+        seed_closed_saved(pg, "p1", NOW - 3600000, text="Approve the summer schedule.", meetingId="m0", number="1",
+                          result=saved_result(outcome="noq", favour=8, against=5))
+
+    def test_reopen_refused_after_its_meeting_ended(self):
+        pg = self.console(self.seed_two)
+        h.tab(pg, "results")
+        pg.select_option("#results-selector select", "p1")
+        pg.wait_for_selector("#results-body #r-revote")
+        self.assertEqual(pg.locator("#results-body #r-open").count(), 0)
+        self.assertIn(self.ENDED, pg.inner_text("#results-body"))
+        # The Motions tab's row menu offers Re-vote, not Re-open.
+        h.tab(pg, "meeting")
+        pg.select_option("#meeting-pick", "m0")
+        h.tab(pg, "motions")
+        pg.wait_for_selector('#motion-list details.row-more[data-id="p1"]', state="attached")
+        acts = pg.evaluate("""() => [...document.querySelectorAll('#motion-list details.row-more[data-id="p1"] .menu-pop button')].map((b) => b.dataset.act)""")
+        self.assertIn("revote", acts)
+        self.assertNotIn("reopen", acts)
+        # A stale form or a second laptop's menu: Re-open is refused, nothing asked.
+        before = len(self.logs(pg))
+        pg.evaluate("window.confirm = () => true")
+        done = pg.evaluate("""async () => { const s = await import('./js/admin-state.js?v=' + window.__V);
+            return s.R.reopenFlow('p1', 'Finish the vote.'); }""")
+        self.assertIs(done, False)
+        self.assertIn(self.ENDED, pg.inner_text("#toast"))
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "closed")
+        self.assertEqual(h.get(pg, "polls/p1")["meetingId"], "m0")
+        self.assertEqual(len(self.logs(pg)), before)
+        # The menu action set before the meeting ended shows no Re-open form.
+        pg.evaluate("async () => (await import('./js/admin-motions.js?v=' + window.__V)).motionAction('reopen', 'p1')")
+        pg.wait_for_selector("#results-body #r-revote")
+        self.assertEqual(pg.locator("#reopen-form").count(), 0)
+
+    def test_reopen_refused_by_the_server_check_too(self):
+        """The meeting was ended on another laptop a moment ago: the re-open
+        transaction reads the meeting itself and refuses."""
+        pg = self.console(self.seed_two)
+        why = pg.evaluate("""async () => { const db = await import('./js/db.js?v=' + window.__V);
+            try { await db.reopenMotion('p1', 'Finish the vote.'); return 'reopened'; } catch (e) { return e.why || String(e); } }""")
+        self.assertEqual(why, "meeting-ended")
+        p = h.get(pg, "polls/p1")
+        self.assertEqual((p["status"], p["meetingId"]), ("closed", "m0"))
+        self.assertEqual(self.logs(pg, "reopen"), [])
+
+    def test_reopen_after_an_end_today_points_to_resume(self):
+        pg = self.console(lambda pg: self.seed_two(pg, ended_today=True))
+        h.tab(pg, "results")
+        pg.select_option("#results-selector select", "p1")
+        pg.wait_for_selector("#results-body #r-revote")
+        self.assertEqual(pg.locator("#results-body #r-open").count(), 0)
+        body = pg.inner_text("#results-body")
+        self.assertIn(self.ENDED, body)
+        self.assertIn("Ended by mistake? Resume it on the Meeting tab, then Re-open.", body)
+
+    def test_reopen_still_offered_while_its_meeting_is_open(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", title="December meeting", date=day(0), status="open", startedAt=h.ts(NOW - 600000))
+            seed_closed_saved(pg, "p1", NOW - 60000, text="Approve the summer schedule.", meetingId="m1", number="1")
+            seed_closed_saved(pg, "p2", NOW - 50000, text="An earlier motion with no meeting.")
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        for pid in ("p1", "p2"):
+            pg.select_option("#results-selector select", pid)
+            pg.wait_for_selector("#results-body #r-open")
+            self.assertNotIn("meeting has ended", pg.inner_text("#results-body"))
+
+    def test_print_shows_reopen(self):
+        def seed(pg):
+            seed_meeting(pg, "m1", date=day(0), status="open", startedAt=h.ts(NOW - 600000))
+            prior = saved_result(outcome="noq", favour=8, against=5)
+            seed_closed_saved(pg, "p1", NOW - 60000, text="Approve the summer schedule.", meetingId="m1", number="1",
+                              reopenCount=1, priorResults=[prior])
+        pg = self.console(seed)
+        pg.evaluate("window.print = () => {}")
+        pg.evaluate("async () => (await import('./js/records.js?v=' + window.__V)).printMeeting('m1')")
+        pg.wait_for_selector("#printReport .pr-motion", state="attached")
+        printed = pg.text_content("#printReport")
+        self.assertIn("Re-opened once; earlier count: No quorum", printed)
 
 
 class TestVoterMeeting(Base):

@@ -134,9 +134,20 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   rename the file to hide it: that hides nothing and breaks the chair's bookmarks and
   the dashboard link. All three pages carry `<meta name="robots" content="noindex">`.
   Its header ends with **Log out** (words, the ED tools' standard since voting-15; it was
-  a lock icon): "Logging out…", waits for a save, asks first while a meeting is open
-  (one sign-in per browser: the projector and voting pages go too) or details typed are
-  not saved yet (voting-22), then the gate says "You are logged out." The `lock` icon now only means saved or frozen.
+  a lock icon): "Logging out…", then one "Log out?" sheet (focus on Stay) listing what
+  would be left behind (`logoutWorries` in `admin.js`): each vote still open, by number
+  and wording, whatever the meeting's status; a meeting open (one sign-in per browser:
+  the projector and voting pages go too); a closed motion whose result is not saved yet;
+  details typed and not saved (drafts, and fields in forms marked `data-guard`). Then it
+  waits for this page's work ("Finishing changes first...": `S.busy` for results,
+  `S.working` for a permanent delete) and for writes queued with no connection to reach
+  the database (`writesSettled` in `db.js`), at most `S.logoutWait` (8 s) in all; if
+  they have not, a second sheet "Not saved yet: no connection" asks again (Stay or Log
+  out anyway). So Log out never hangs (voting-23). Then the gate says "You are logged
+  out." Closing the tab asks only when something would be lost (work under way, a write
+  still queued, `S.unsent` from the listeners, typing or a result not saved), not for an
+  open vote or meeting: a reload does not close them. The `lock` icon now only means
+  saved or frozen.
 - **"Admin" is the word people see** (since step 11, Oct 2026; it was "Leadership"): the
   Admin password, the Admin console, Admin only. Code and data keep the old names: the
   account `leadership@mgh-ed-voting.invalid`, `LEADER_UID`, `isLeader`, `by: "leadership"`
@@ -148,7 +159,12 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the passwords live only in Firebase Auth), `ORG_NAME`.
 - `js/roster.js` → the starting roster and GROUP1 / GROUP2 / COURTESY weight assignments.
   Changes made in the Admin console live in Firestore `config/roster` (`groups`, `added`, `removed`);
-  `currentRoster()` in db.js is the list in use (roster.js + added − removed).
+  `currentRoster()` in db.js is the list in use (roster.js + added − removed). A removed
+  physician brought back (Restore, Add with their name, or a paste) keeps the category they
+  had (voting-23, G5): Add writes only `removed: false` and says "restored as Half vote, as
+  before"; the paste preview lists them under "Back on the list" ("Half vote before, Full
+  vote now"; with no category pasted, their old one). Only "Add as" on a write-in sets the
+  category pressed.
   The file is public (repo and site): names and lists only, never a reason for a
   category (shifts, status) or notes copied from a staff sheet. Tests never type a name
   from it: browser tests use `harness.GROUP1` etc., rules tests `rosterPerson` or made-up
@@ -165,7 +181,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   meeting"), **Physicians** (`admin-roster.js`; `data-tab="roster"`), **Motions**
   (`admin-motions.js`: Add form, agenda rows with a per-row More menu), **Results**
   (`admin-results.js`: the count, then "Who voted", the old Voters tab, sharing the one
-  motion picker; then the meeting's records). The gear opens Settings (`admin-settings.js`:
+  motion picker; then the meeting's records). The picker (voting-23) groups motions by
+  meeting, newest first ("Earlier motions" last), in agenda order, each line "number ·
+  status · wording" plus Re-vote, Run-off or Replaced; the card head shows "Motion N ·
+  meeting". Open and Re-open show the motion they opened (`S.openedHere`, handed back to
+  "the open motion" once the list hears it open, so a later open on any laptop is
+  followed); a motion picked by hand while another is open says "Another motion is open
+  now" with "Show the open motion". The gear opens Settings (`admin-settings.js`:
   voting rules, change history; its Done button, or the gear again, returns to the tab you
   came from; also the header's name chip, your name for the change history). `records.js` → Excel and print, all or one meeting. They share state and redraw
   each other only through `admin-state.js`, so no module imports another. `admin-state.js`
@@ -197,15 +219,33 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - `js/signin-guard.js` → every password screen's sign-in (voting-17): holds a device back
   after wrong tries (one shared account: a room's wrong passwords make Google pause
   sign-in for everyone, as on 2026-12-11), and keeps the device's failed sign-ins (time,
-  page, code; never a password) to send to `signins` once it is signed in. Console:
-  Settings, "Sign-in problems". Since voting-19 a saved password the browser filled in
+  page, code, and since voting-23 the ED account that answered, `ed-7` after the code;
+  never a password) to send to `signins` once it is signed in, at most 30 per report.
+  Console: Settings, "Sign-in problems" (voting-23, G80): each line leads with the failure
+  times (the device's clock, shown in the laptop's zone) and adds the send time only when
+  it is more than an hour away; Details lists each failure; Show more pages through all
+  reports under a count; an ED account named by 3 or more devices' wrong-password reports
+  gets a line pointing to the passwords page. Only known pages and reasons are shown
+  ("other error (auth/...)" for another code, "other error" for anything else), never a
+  report's own words, and nothing only on hover. Since voting-19 a saved password the browser filled in
   (`watchFilled`) goes to Google at most twice per device (the second to another account,
-  for an odd one out); then no filled-in password is sent from that device until it signs
-  in, even after a reload (typed by hand still goes). Saved passwords cannot be blocked:
-  browsers ignore `autocomplete="off"` on password boxes.
+  for an odd one out); then that saved value is not sent from that device until it signs
+  in, even after a reload (typed by hand still goes; since voting-23 another saved value
+  still goes). Saved passwords cannot be blocked: browsers ignore `autocomplete="off"` on
+  password boxes. Since voting-23 a refused password is kept 5 minutes across reloads as
+  an 8-character salted tag (SHA-256 of `mv_signin_salt` and the password, never the
+  password itself), the Admin account waits 0, 0, 30 s, 2 min, 5 min and 10 minutes after
+  a pause (one account, no hand-over), the 2nd lost answer in a row waits 5 s, then 15 s,
+  and `watchCapsLock` shows "Caps Lock is on." (no Show password: the console is often on
+  the projector). A password typed by hand and refused by two ED accounts says "Two ED
+  accounts refused this password", for how long, and that if the ED password was just
+  changed Admin should press Finish the change on the passwords page (a change that
+  stopped part way leaves some accounts on the old one; `tests/sim/run.mjs` matches the
+  start of this text).
 - `tests/sim/` → sign-in stress test: the real sign-in code, 70 simulated people, a
-  simulated Google (`node stress.mjs`; `--check` runs in CI). Run it after any change to
-  `signin-guard.js` or `voterSignIn`.
+  simulated Google (`node stress.mjs`; `--check` runs in CI), the Admin account's own
+  (`node admin.mjs --check`) and deliberate breaks it must catch (`node mutants.mjs`).
+  Run all three after any change to `signin-guard.js`, `voterSignIn` or `leaderSignIn`.
 - `js/xlsx.js` → dependency-free .xlsx writer behind the console's Export menu
   (identical copy in the hiring tool; keep the two the same).
 - `firestore.rules` (locked-down, auth-gated). To roll back a bad publish, republish the
@@ -225,10 +265,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   checks the voting copies). Google pauses an account after about 10 wrong passwords, per
   account; forty accounts and `voterSignIn`'s hand-over keep one person's wrong tries from
   locking out the room. A device keeps one account (`mv_ed_slot`); if it is paused or switched
-  off it tries two others at random and skips, for 5 minutes, any that answered paused
-  (`mv_ed_paused`); after a wrong password its next try goes to another account at random, and the same password may go there once (`signin-guard.js` blocks it after two accounts refuse it). Every one must have the ED password: change it only on the
+  off it tries two others at random and skips, for 12 minutes (5 before voting-23), any that
+  answered paused (`mv_ed_paused`), and when all it tried were paused its next try starts on
+  another; after a wrong password, or a lost answer, its next try goes to another account at random, and the same password may go there once (`signin-guard.js` blocks it after two accounts refuse it). Every one must have the ED password: change it only on the
   passwords page or with `set-passwords.py` (both set all forty); `add-ed-accounts.py` makes
-  or repairs the thirty-nine. Never delete one. Adding more: the accounts must exist (the
+  or repairs the thirty-nine. One limit no page can fix (HONEST LIMITS in `firestore.rules`):
+  sign-in can be disrupted on purpose for the whole room (a device already signed in keeps
+  working); what to do and the repair are in the workspace RUNBOOK. Never delete one. Adding more: the accounts must exist (the
   script) before a page that lists them goes live; a missing account reads as a wrong
   password. The rules may go first (a uid nobody can sign in as is harmless).
   **The account lists only grow** (`config.js`, the rules, `role-accounts.json`,
@@ -258,13 +301,44 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   account** (a new one has a new uid).
 - **Weights:** GROUP1 = 1 pt, GROUP2 = ½ pt, COURTESY = 0. A motion passes when
   weighted *In favour* > weighted *Against*; abstentions count toward quorum only.
-  Quorum = 50% of eligible voters, computed automatically. These are `LEGACY_RULE` in
-  `count.js` and the defaults. The Admin console can change them in **Settings** (points per
-  vote 0 to 1, quorum %, default pass rule "more in favour" or "two-thirds of points cast",
+  Quorum = 50% of eligible voters, computed automatically. Quorum counts eligible
+  ballots (Abstain included), never check-ins: someone present who taps nothing is not
+  counted (whether the bylaws mean presence is Alvin's question, F375). Since voting-23
+  (G55) every screen and record says it one way, `util.js quorumWords` ("Quorum met: 30
+  voted, 24 needed", never "30 of 24"); the CSV and the meeting Excel have "Eligible who
+  voted" and "Quorum needed"; the console names check-ins with points that have not
+  voted when they reach the number needed (a hint, never a block, never in the count).
+  A tie never passes (`admin-motions.js` counts only "pass"); "Tie: does not pass" gets
+  the fail style (`outcomeKind`), the words stay as saved, and a casting vote goes in the
+  motion's Notes. `fmt` shows up to two decimals (4.05), whole numbers bare. These are
+  `LEGACY_RULE` in `count.js` and the defaults. The Admin console can change them in **Settings** (points per
+  vote 0 to 1, quorum %, default pass rule "more in favour" or "two-thirds of the points
+  for and against (abstentions not counted)",
   tie wording, how long the change history is kept: at least 7 years); saved in
   `config/settings`, checked by the rules (R3). Each motion keeps a copy of the rules it
   opened with (`rule`), and any motion without one is counted with `LEGACY_RULE`, never
   with later settings. A draft follows today's settings with its own pass rule.
+  Since voting-23 (G25, F203, F273) the Add form's pass rule (and an election's "Winner
+  needs") goes back to the default after each Add, and a Settings save of a new default
+  reaches it even if it was picked by hand (`syncDefaultThreshold(true)`). A motion with
+  no `threshold` (made before voting upgrade step 3) shows "more in favour" everywhere,
+  so `openPoll` writes `threshold: "majority"` and builds its `rule` from that, and
+  `revoteMotion` copies the saved result's `rule.threshold`; neither takes today's
+  default. Phones and the projector read the two-thirds line from `open.rule.threshold`
+  first (the board's `threshold` defaults to "majority").
+  Since voting-23 (G75) Save lists each change (`count.js settingsChanges`: "Quorum 50%
+  to 60%") and asks first (`R.ask`), naming a category that goes to 0 points and saying
+  check-in is for meetings added later; nothing changed saves nothing and writes no log
+  entry. A blank box (Number("") is 0) and all three categories at 0 are refused on the
+  page; 0 for one category stays allowed, as the rules allow it. The `settings` log entry's
+  text lists the changes, worked out in `saveSettings` from what the server held, and its
+  `before` and `after` carry `checkIn`. Leaving Settings (Done, the gear, a tab) with
+  edits not saved asks (`settingsCanLeave`, async); "Leave without saving" redraws the form from the saved rules,
+  so it never shows rules that are not in force. While edited, the form is a typed draft
+  (`settings:rules`), so Log out and closing the tab ask too. The number boxes (points,
+  quorum, years, an election's seats) let go of focus when the mouse wheel turns over
+  them (`admin-state.js noWheelChange`): Chrome would step the number instead of
+  scrolling. Browser tests that press Save accept the question (`save_rules`).
 - **No proxy votes** (Alvin's decision, Oct 2026): nothing in the data, rules or screens.
 - **Write-ins** are kept in `config/roster.writeins` (gathered at close and catch-up), so
   the Physicians tab's "Write-ins to review" card survives a reload. "Update the list by
@@ -274,6 +348,64 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   `vote.js`, voting-21): a write-in Admin has since added becomes the listed name; one
   marked "Not a physician" is told so, with a "Find my name" button (never cleared: a real
   non-physician would only type it again); a new one sees "ED leadership will review it".
+  **Same person, however the name is typed** (voting-23, G5; `count.js tidyPersonName`,
+  `nameKey`, `nameMatches`, `likelyPeople`, `db.js findPersonTyped`): "Dr. Pat Example" and
+  "Example, Pat" are Pat Example. The phone's search matches each typed word and ignores
+  accents, punctuation and "Dr"; the write-in Continue tidies the name, sends a listed one
+  straight to "Vote as", and asks "Is this you: <Name>?" for a look-alike (same words in
+  another order, a middle name left out, Meg/Megan, a second given name (voting-23, G73),
+  a surname one letter off); only "No,
+  I'm not on the list" makes a write-in. The console's Add stores the name tidied, refuses
+  one already listed however written, and asks before adding a look-alike (`addPhysician`
+  returns `{ alike }` unless `force`). The Write-ins card shows "Looks like <Name>" and a
+  "Same person as..." menu (`sameAsListed`): in one transaction the write-in's ballot on the
+  open motion moves to the listed name with castVote's fields (vote count unchanged; if
+  the listed person already voted, both stay and the write-in's counts 0), closed motions
+  never move, and the write-in is stored `{ status: "same", as, moved }`. A "same"
+  write-in is never a table row, never counted as granted, and its phone switches to the
+  listed name (receipts of the moved motions follow; "Admin matched you to <Name>.").
+  **The paste** (`parseRoster`, voting-23, G73 and G74) reads tab lines (name, category)
+  and comma lines the CSV way (quoted fields, "" a quote): the name fields, then the
+  first field that is a category word (hyphens and underscores read as spaces), then
+  notes, which are not read. A header line 1 ("Name", "Physician") is skipped, so the
+  console's own roster file pastes back. Credentials after a name (MD, FRCPC, CCFP(EM),
+  PhD, "DO" in capitals...) go, then `tidyPersonName` (Dr, "Last, First"). Two passes:
+  every line naming a listed or removed physician exactly (key or `nameKey`) first,
+  then the rest, so "same person?" (`likelyPeople`, which also asks about a shared given
+  name: Omar Kit / Kit) only points at someone not matched; a "Same person" answer
+  for someone with their own line is a problem ("taken"), never a merge. A listed
+  physician on a line not fully understood (an odd category, a notes column) is "kept"
+  (left as is) and one an unanswered question points at is `held`: neither is ever in
+  `missing`, so "Also remove" cannot take them off. A new name with a quote mark, one
+  word, or under 5 characters is "check this name", not added. The preview waits for
+  config/roster (`gateMissing`); an edit in the box takes it away; Apply parses the box
+  and today's list again and saves only if they give the preview shown (else it
+  redraws, the tick kept, "The list changed since the preview"); a Same/New answer
+  keeps "Also remove" ticked; the remove question names the people. Lines with a
+  problem are not applied: they stay in the box, and the toast and the roster-bulk log
+  count them (`after.leftOut`, each cut to 100 characters, at most 50).
+  **One status per write-in** (voting-23, G26): `config/roster.writeins[slug].status` is
+  "new" (to review), "added", "dismissed" (with `dismissedAt`) or "same", set by every
+  path: "Add as" and a category tap on a new write-in's table row (`db.js addWritein`,
+  on the reviewed key, never a key worked out again from the name; one write: category,
+  `added`, status), Add, a paste and Restore (`markAdded`), Not a physician
+  (`dismissWritein`, which refuses with "has-category" anyone with a category that
+  counts; for a removed person it is "Keep off the list") and its Undo (`undoDismiss`,
+  in the folded "Marked not a physician" list). The card (`writeinsToReview`) lists
+  status "new" not on the list, skipping one added before voting-23 and later removed
+  unless it voted again; the table shows only those plus write-ins given a category
+  before voting-23 ("Write-in", with Remove). At close (`newWriteins`, never on a
+  catch-up save beyond new keys) a removed physician who typed their name is recorded
+  "new" with `again: "removed"` (card: Restore; their phone says to tell the chair), and
+  a dismissed name voting on a later day than `dismissedAt`, on a motion other than its
+  first or last, goes back to "new" with `again: "dismissed"` and `lastPollId` (voting on
+  through the meeting it was marked in does not). A write-in whose stored name does not
+  give its key (`writeinNameFits`: only a ballot written by hand) is shown with a warning
+  and only Not a physician; `addWritein` returns "mismatch". `listedPeople()` (the list
+  plus write-ins given a category before voting-23) feeds the Physicians table, the
+  roster file, the Excel Roster and Summary sheets and the paste preview, so Full + Half
+  is the eligible count. A write-in ballot that counts reads "Full vote (write-in)"
+  (`admin-state.js ballotCategory`); "Write-in" only at 0 points.
 - **Results are saved once, at close, and never change** (`polls/{id}.result`). Close
   has two steps: `closeMotion` freezes the motion (the rules then refuse every ballot
   write), then `saveResult` counts the ballots read from the server and saves inside a
@@ -283,9 +415,19 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Re-open needs a reason** and a saved result first: the result moves to
   `priorResults`, the frozen categories go into the change log. Ballots of a closed
   motion are locked (no Remove), and a motion is deleted only from the Trash.
+  Only while the motion's own meeting is open (voting-23, F438): once that meeting has
+  ended, the Results tab and the row menu show no Re-open but the hint to use Re-vote
+  (`reopenBlocked` in admin-state.js; ended today, it also points to Resume),
+  `reopenFlow` refuses with the same words, and `reopenTx` reads the meeting and refuses
+  (why `meeting-ended`), so a later meeting's ballots are never added to an earlier
+  meeting's count and its minutes never change. Motions with no meeting are unchanged.
+  Page only: the rules do not check the meeting (an older page can still re-open).
+  Printed minutes say "Re-opened once; earlier count: ...", as the Excel does.
 - **Sign-in problem reports (`signins/`)**: written only by a signed-in ED or Admin device
-  about its own earlier failures (`at`, `acct`, `lines`, `device`; bounded plain text);
-  Admin reads; nobody edits or deletes. A claim, like a ballot (HONEST LIMITS).
+  about its own earlier failures (`at`, `acct`, `lines`, `device`; bounded plain text, at
+  most 30 lines since voting-23); a report labelled Admin password (`acct: 'leader'`) only
+  from the Admin account (voting-23). Admin reads; nobody edits or deletes. A claim, like
+  a ballot (HONEST LIMITS).
 - **Change log (`log/`)**: open, close, catch-up, re-open, permanent delete and removing
   a ballot (`remove-vote`, with whose vote and what it said; voting-21) write an entry in
   the same batch or transaction. Admin only; never edited.
@@ -357,7 +499,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   ways (`revoteOf`, `supersededBy`), with a reason voters see. The copy (and a run-off)
   goes right after the original (`order` + 0.5), into another meeting last at the main
   level (`agendaEnd`); the copy never carries a `number`. Re-open is for "closed by
-  mistake".
+  mistake", in the same meeting.
 - **Amendments are voted before their motion** (voting-22, console prompts only).
   `count.js passedAmendments` (amendments with a saved "pass", not trashed or replaced;
   for a re-vote copy also the original's that passed after it opened) drives the
@@ -388,13 +530,19 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   moved draft leaves any number behind (`deleteField`); a motion voted before meetings
   (Earlier motions) moved in gets its number saved there. Trash of a voted motion asks
   first ("Number N stays reserved for it"); a permanent delete frees the number (the
-  purge log keeps it).
+  purge log keeps it). **`agendaOrder` never drops a motion outside the Trash**
+  (archived drafts aside: they have no number) (voting-23, G67): an amendment whose motion is in the Trash is a main motion in its own
+  place; one deeper than the two levels the console adds (older data) is numbered on
+  (1a.1.1) and offers no Add amendment; one whose `amends` go round in a circle comes last
+  as a main motion. Pinned by `test_meetings` TestAgenda and `test_count`'s random chair.
+  Delete on a main motion is refused while an amendment at any depth is open with a vote
+  (voting-22; pinned two levels down by `test_trash`).
 - **Meetings** (`meetings/{id}`: title, date as local text YYYY-MM-DD, planned / open /
   closed, chair, notes). Motions carry `meetingId`; agenda numbers (1, 2, 2a, 2a.1) come
   from `order` and `amends` (`count.js agendaOrder`, kept as above) and are saved as
   `number` when a motion opens. The board shows the open meeting, else the one that ended
   last (never a trashed or archived one). One meeting open at a time; End meeting closes
-  the open motion with its result first. **The one open meeting is checked against the
+  the open motion with its result first, and asks first (voting-23). **The one open meeting is checked against the
   server** (voting-22, G97): Start, Resume and an Open that starts its meeting are
   transactions that read the board (`db.js refuseOtherMeeting`); if it names another
   meeting still open on the server they refuse before writing (why `meeting-open`,
@@ -429,7 +577,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Motions made before meetings stay under "Earlier motions" and can be moved in.
   **Trashing a meeting hides its motions with it** (voting-22, G20), except one still
   open, which stays under "Earlier motions" with Close and "Its meeting is in the Trash".
-  The motions are not written: Restore brings them all back as they were. The confirm and
+  The motions are not written: Restore brings them all back as they were. The question and
   the Meetings in Trash row count them; Open and Re-open refuse a motion whose meeting is
   in the Trash ("Restore the meeting first"), and the Results picker leaves them out.
   Stored and compared dates are Toronto dates (`count.js localDate`, `ED_TIME_ZONE`),
@@ -440,7 +588,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   this laptop's pick (`pinMeeting`, kept for that day only), else the open one, else a
   planned one dated today, else one that ended today, else the next planned one, else the
   latest. New meeting does not pick itself while another is open; End keeps the ended
-  meeting on screen. Every write into a meeting asks first through `confirmMeetingDate`
+  meeting on screen. Every write into a meeting asks first through `confirmMeetingDate` (async since voting-23: await it)
   (ended, planned for another day, or still open from an earlier day); a new motion after
   an ended earlier meeting goes into today's meeting (made for it). A main motion can be
   moved to another meeting (More menu) unless its group was opened or voted in its
@@ -469,9 +617,13 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   Trash and Archive of a saved result ask first and say when the projector goes back to
   the QR code. Known limit: once that motion is deleted permanently, the board falls back
   to the one before (nothing remembers the newer close).
-  Archived and Trash rows show the saved number and meeting. Console toasts stay up as
-  long as it takes to read them (`util.js toastMs`: about 2 s for a short one, up to
-  12 s). Up/Down steps over an archived motion (fix round 11: it keeps its place and
+  Archived and Trash rows show the saved number and meeting. Toasts stay up at least
+  5 s, plus about 1 s per 4 words, at most 15 s (`util.js toastMs`, voting-23). `#toast`
+  is always in the page (the console's live region, `role=status`): when it goes, only its
+  looks go (`toast-off`) and its words are cleared, never `display:none`. A failed or
+  refused action (`admin.js actionFailed`) also leaves a line at the top of the console
+  (banner `action`, with Dismiss) until an Open, Re-open, Start, Resume or End succeeds
+  (`R.clearFailed`); "Still loading" does not. Up/Down steps over an archived motion (fix round 11: it keeps its place and
   number); Archive takes the motion's amendments with it in one write, after asking, and
   refuses while one is open; Unarchive offers to bring them back, and an amendment whose
   motion is archived is not unarchived alone (one left behind by an older console names
@@ -495,7 +647,17 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   ballot never has picks (R6). Each pick adds the voter's points; winners are the top
   `seats` with points; a tie only when an option outside the winners equals the last
   winner; 0 points never wins; "more than half" (one pick) can end in a run-off of the
-  top two (`runoffMotion`, logged as "runoff"). Options lock once voting starts.
+  leader and everyone level in second place (`runoffPick` in count.js, voting-23: a tie
+  for second is never broken by typing order; `runoffMotion`, logged as "runoff" with
+  `after.options`). Options lock once voting starts.
+  The Add form checks the options with `count.js checkChoiceOptions` (voting-23): each
+  label is cleaned (NFKC, every run of spaces including non-breaking ones made one) and
+  stored cleaned; a line meaning abstain (abstain, abstention, I abstain; for an election
+  also "no vote") is refused, since every ballot has the built-in Abstain (a question may
+  offer "No vote" as an answer: it is a voting category); for an election two lines with
+  one `nameKey` ("Dr. Smith" and "Dr Smith", "Smith, John" and "John Smith") are refused
+  as one candidate, while a question compares case and spaces only. After each Add the
+  seats go back to 1 and "Winner needs" shows again (F29).
   On the phone, one pick is one tap. With several picks (voting-21) the tiles and
   Abstain only choose and Submit vote sends; ticks not yet sent are marked "Not sent"
   and a bar at the bottom of the screen says so and names what is recorded; the ballot
@@ -512,7 +674,15 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   it fails at once and is never queued. A vote receipt (`count.js receiptCode`: the motion, the name,
   what was recorded and how many times it changed) shows what was recorded under a
   name, not who tapped; the Admin console shows the same code from the stored ballot, so nothing
-  extra is stored. Since voting-21 a phone keeps a receipt and a check-in per motion (or
+  extra is stored. Since voting-23 the code is `7F3KQ-M2XHC` (`receiptCodeFull`): the first five
+  characters are the old `receiptCode` (kept exported and unchanged, so earlier receipts and
+  exported records still line up; the phone keeps both as `code` and `full`), the last five a
+  second hash over the same things with the picks sorted, about 50 bits in all. Check my
+  recorded vote passes only when `receiptMatches` (five characters: the old code; eleven: the
+  full one; anything else never) AND the stored choice, picks (as a set) and change count are
+  what the phone recorded; it then names the picks. The console, its CSV and the Excel Ballots
+  column show the full code. No cap on changes in the rules: a cap would let one person lock a
+  colleague out of changing their vote. Since voting-21 a phone keeps a receipt and a check-in per motion (or
   meeting) AND per name (`bySlug` in `ed_receipts` and `ed_checkin`; the top level stays the
   newest, in the old shape, for a tab of the previous release; read through `receiptFor` and
   `checkInOf`), so on a shared phone the next person's vote never hides the first one's.
@@ -574,7 +744,7 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   voting-14 (closed ballots Admin only): a rule that takes a read away goes the other way,
   page first, because an older projector page treated the refusal as a sign-out.
   A release whose page needs a rules change raises the number in the rules'
-  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 22 since voting-22),
+  `rulesVersion` match and `RULES_NEEDED` in `js/config.js` (both 23 since voting-23),
   the rules first.
 - **All asset paths are relative**: never hardcode `/mgh-ed-motion-voting/`, so
   the app keeps working wherever it's served.
@@ -604,10 +774,78 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   does not redraw the Motions or Meeting tab or recheck the board. Redraws from a
   listener or an answer go through `R.*`, never a module's own render function, or they
   would not wait; a click's own handler may draw at once.
+- **A double tap does one thing** (voting-23, `admin-state.js hold` / `held`). A console
+  button that saves holds until its save settles: `hold(key, fn, settleMs)` runs `fn` once
+  and ignores the same key while it runs and for `settleMs` after. It is keyed, not just
+  `b.disabled`, because rows and cards are rebuilt a moment after each write; each
+  renderer draws a held key's buttons disabled and `R.redrawHeld` redraws them when a
+  hold starts and ends. Keys: `close:<id>` (every Close), `meeting:<id>` (End stays off
+  for 2 s after Start settles: End sits where Start was), `add-motion`, `new-meeting`
+  (the form keeps what was typed and says "Adding..."), `writein` (every button in the
+  Write-ins card, 800 ms: the next person's button moves under the pointer). The change
+  history's Load and Show more are off while a page loads. **Close asks first**
+  (`admin.js askClose`: a Motions row's Close and both Close voting buttons) when the
+  ballots have not arrived here, when quorum is not met ("Only 0 of the 24 needed for
+  quorum have voted. Close voting on motion 3 anyway?"), or when this laptop saw it open
+  less than 5 s ago: Close sits where Open was. Turnout only, never the for and against
+  split. **End meeting asks first**, naming the open vote and that phones can no longer
+  check in. The closes inside Open, Re-open, Start and End ask in their own words, once.
+- **No browser dialogs in page code** (voting-23, G71): no `confirm()`, `alert()` or
+  `prompt()` (`test_console_layout` checks js/). A browser can be told to stop showing
+  them, after which every question silently answers No. The console asks on its own sheet:
+  `R.ask({ title, text, yes, no = "Cancel", third })` in `admin.js` resolves true, false
+  or "third"; focus starts on `no`; Escape, a tap outside the box and another sheet taking
+  its place mean `no`; the sheet is closed before it resolves (so a Close that follows
+  opens its own sheet), and for 0.4 s a pointer tap on it is ignored (the second tap of a
+  double tap on the button that asked; the keyboard and clicks from code are not held).
+  Every caller awaits it. Trash and Unarchive of a motion with amendments ask once, with
+  three answers ("Move it and its N amendments", "Move the motion only", Cancel). Open or
+  Re-open while another motion is open names both by number, how many have voted, and that
+  the result is saved for good ("Close 1 and open 3"). On the voting page, Switch voter
+  and Not you? after a check-in ask under the link ("Yes, switch", Cancel; `nameAsk` in
+  `vote.js`), and the question stays through redraws. The browser tests' harness passes
+  each sheet question to `window.confirm` (OK presses the first button, Cancel the last),
+  so a test's confirm stub still steers it; a test that answers by hand calls
+  `h.by_hand` and `h.answer(page, label)`.
 - **Everything stored is shown as text.** Ballot fields are typed by voters, so any
   value put into `innerHTML` goes through `escapeHtml` (js/util.js). Both pages
   also carry a Content-Security-Policy `<meta>`: a new script host or Firebase
   service has to be added there, and inline scripts and `onclick=` handlers are blocked.
+  **Sign-in never loads Google's popup helper (voting-23, G82).** `db.js` starts sign-in
+  with `initializeAuth` and the same three storage kinds `getAuth` uses (so saved
+  sign-ins are kept), with no `popupRedirectResolver`: `getAuth` made iPhones and Safari
+  load `apis.google.com` and a frame before saying whether anyone is signed in, and a
+  network that hangs that host held the page on "Checking sign-in...". The CSP no longer
+  lists `apis.google.com` or a `frame-src`; never add a sign-in with a popup or redirect
+  without putting both back (`tests/test_accounts.py`, and `tests/test_real_auth_init.py`
+  runs the real SDK from `tests/rules/node_modules` with an iPhone user agent). The auth
+  stand-ins (`tests/stubs`, `tests/rules/shims`, `tests/sim/fake-auth.mjs`) export
+  `initializeAuth` and the three storage names.
+  **Before the code runs (voting-23, G82).** Each page shows only "Starting..." and loads
+  `js/boot.js`, a plain script (not a module, imports nothing) before its module. While
+  that line is still in the page it says "Could not load this page" with what to try when
+  a script fails to load (the Firebase files blocked), "Still loading ... Keep this page
+  open." at 8 s, and the reload and mobile data advice at 45 s. A started page has no
+  such line (vote.js and screen.js replace it, admin.js removes it), so boot.js never
+  touches it (`tests/test_boot.py`). The voting page and the projector also
+  `modulepreload` the three Firebase files and `js/db.js` (one round of downloads, not
+  four). Before the first board, after 15 s, the voting page and the projector say
+  "Still connecting..." while the browser is online and "No connection" only while it is
+  offline; a board received and then lost still says "No connection". "Checking
+  sign-in..." adds "This is taking longer than usual" at 8 s. `set_version.py --snapshot`
+  records each page's `type="module"` script, not boot.js.
+  **The browser does not rewrite names or wording** (voting-23, G94). Every box where a
+  person's name is typed carries `autocorrect="off" autocapitalize="words"
+  spellcheck="false"` (a phone keyboard otherwise swaps an unknown name for a word):
+  the voter's search and write-in, Add physician, the pasted list, candidate or option
+  lines, the Admin's own name, the roster filter, chair, mover, seconder and the attendance
+  name. Boxes for motion wording, notes and reasons keep spell check. On the voting page,
+  stored wording, names and receipt codes carry `translate="no"` plus `class="notranslate"`
+  (motion and amendment text, option labels, picker names, "Voting as", receipt codes,
+  result cards and their option names in `choiceBars`); the words around them stay
+  translatable, and Abstain is a word. The projector and the console have `translate="no"`
+  on `<html>`. A new name box, or a new place that draws motion text or names, must do the
+  same (`tests/test_text_entry.py`).
 - Duplicate votes are **flagged, not blocked** (a genuine vote change must still
   work); write-ins land at 0 weight with a *NEW* tag until the Admin console assigns one.
   **One name per phone** (voting-21): a tap on a name asks "Vote as <Name>?" first (only
@@ -627,6 +865,10 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   ballots and check-ins (`count.js sharedDevices`): "Same phone as" in Who voted (counted
   in "to review"; closed motions' ballots read once and kept), on the Attendance card,
   and a column in the meeting's Excel (the print says how many).
+  The device id (`db.js getSessionId`) lives in localStorage, else sessionStorage; a
+  browser that refuses both gets one for that page's life only, starting `m-` (voting-23,
+  F9), and a flagged ballot with an `m-` id shows "Browser keeps nothing" in Who voted.
+  The flag, the data and the rules are unchanged (any string of 1 to 100 characters).
   The rules *cannot* enforce one-ballot-per-person: every voter signs in as the
   same ED account, so anyone with the ED password can write any name's ballot.
   That is the accepted trade-off; the limits are spelled out under **HONEST
@@ -641,7 +883,29 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 - **Never show a verdict before that motion's ballots have arrived.** An empty
   tally scores as "NO QUORUM", so painting it early announces a wrong outcome on
   a shared screen. Both results views and the CSV export gate on a `loaded` flag
-  fed by the first snapshot; `tests/` pins this.
+  fed by the first snapshot; `tests/` pins this. A closed motion's ballots (Who voted,
+  the shared-phone check) are read only from the server (`getVotesFromServer`) and
+  kept only after that read works: offline the cache may hold none, and a list kept
+  from it read as "No votes yet." all session. A failed read keeps "Loading ballots…",
+  says so once and is tried again after 10 seconds (voting-23). The records (Excel and
+  print, all or one meeting, `records.js`) read ballots, the attendance list and the
+  change history from the server too, and stop with a message rather than leave any of
+  them out: "Could not export: the attendance list could not be read." A closed motion
+  with a saved result shows that result in all four, never a fresh count of its ballots
+  (`tests/test_records.py`).
+- **A paper backup is counted from the meeting's own records** (voting-23, F429). The
+  meeting's Excel has a sixth sheet, Roster (Name, Category, Points per vote): the
+  `lockedGroups` of the meeting's last closed motion with that motion's rule, else
+  today's `listedPeople()` labelled "as of today (no motion closed yet)"; Full, Half and
+  No vote only. The Meeting sheet names its source and gives its eligible count and
+  quorum, and the Attendance sheet takes a category from it for anyone with no ballot
+  (someone added by hand). Export only: no stored data or count changes. Keep Roster
+  last so the other sheets keep their numbers.
+- **Every download with names says to clear it from a shared computer** (voting-23,
+  F358): the two Excel files, a motion's CSV and the physician list end with one toast,
+  `namedFileToast()` in `admin-state.js` ("Saved to Downloads. It has names and votes:
+  move it to OneDrive, and on a shared computer delete it from Downloads."). A new
+  download of named data uses it too.
 - **The Admin console and voters must agree on what is open.** Voters only see motions
   that are neither archived nor deleted, so the console's live-motion filter uses
   the *same* predicate and `openPoll` unarchives what it opens. A motion that is
@@ -652,12 +916,54 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
   the ballot, so the room's votes never block a removal (voting-21); the floor at 0 comes
   from the console's copy of the motion (`knownPolls`), and a motion it has not heard of
   is read as before. Remove shows "Removing…" with its X off until the answer.
-- **Names are keyed by `slugify(name)`**, so two people whose names slugify
-  identically would share one ballot. Checked clean today across all 75 names;
-  the console's Add refuses a name whose slug is already listed.
+- **Names are keyed by `slugify(name)`** (`js/roster.js`, the one rule for the phone's
+  write-in, Add, Add as, attendance and the paste preview; `count.js` imports it), so two
+  people whose names slugify identically would share one ballot. Checked clean today
+  across all 75 names; the console's Add refuses a name already listed. Since voting-23
+  accents are folded first (`foldName`): "Hélène Côté" and "Helene Cote" are one key,
+  `helene-cote`, and the phone's name search folds both sides ("helene" finds her). Every
+  name in `roster.js` is plain English letters, so no stored key moved
+  (`tests/test_name_keys.py` checks). A key stored before voting-23 is never worked out
+  again from its name: ballots, categories, attendance and a phone's saved name keep it.
+  `db.js findPerson(name)` finds a listed person by key or by a name that folds to the same
+  key (so one stored under the old rule, `legacySlug`, "h-l-ne-c-t", is never added twice),
+  and "Add as" adds a write-in under its own stored key. `nameProblem(name, { max, admin })`
+  refuses, with a plain reason, a name with letters from another alphabet (a Cyrillic "А"
+  looks exactly like an English "A"), hidden marks (right-to-left, zero-width), symbols,
+  no English letter, or too long (over 80 characters on the phone's write-in and
+  attendance, 200 elsewhere, or a key over 100, the database's caps). Only English
+  letters, accents, digits, spaces, apostrophes, hyphens, periods and commas. Deploy a
+  change to the key rule between meetings: an older page still open keys an accented
+  write-in differently.
+  **A key is the person's permanent id** (voting-23, G88): their category, a removal,
+  their ballots and the name saved on their phone are all stored under it. Never take a
+  name out of `roster.js` (the console's Remove hides a person and never deletes). Fix a
+  spelling only together with `SLUG_KEPT` in `roster.js` (the new spelling to the old
+  key): the listed person keeps the old key, and `personSlug(name)` (the phone's write-in,
+  attendance, Add and the paste preview) turns either spelling into it. A bare respelling
+  splits the person in two: the old key keeps the category as a hidden write-in (eligible
+  goes up by one) and a phone saved under it is asked to pick again.
+  `tests/roster-slugs.json` pins the keys of voting-22 (as SHA-256 prefixes, no names);
+  `tests/test_roster_slugs.py` fails when one disappears or a `SLUG_KEPT` key is not one
+  of them (after adding a name: `tests/test_roster_slugs.py --pin`).
+- **The roster document is read through `count.js cleanRoster`** (voting-23, G88): the
+  four maps of `config/roster` have no built-in keys (a write-in called "Constructor" is
+  just a name), and a value of the wrong kind (only possible by hand with the Admin
+  password: an added name that is not text, a category that is not text, a removal that
+  is not true or false) is left out and said once in the browser's console, so it never
+  empties the phones' list or stops a Close. Every value the console writes passes
+  unchanged. `ROSTER_BY_SLUG` has no built-in keys either, and a key is tested with
+  `Object.prototype.hasOwnProperty.call` (never `in`). No rules check on the roster's
+  shape: a merge write is checked against the whole document, so one odd value already
+  stored would block every later roster change. Close that fails with no connection code
+  says "this page hit an error", not "no connection"; a busy database says busy.
 - **Closed results never move.** Closing freezes every category into the motion
   (`lockedGroups`), including write-ins who were given a category (they count toward
-  quorum while it is open), and saves the result. Removing hides a physician (no vote on
+  quorum while it is open), and saves the result. A ballot that reaches the save after the
+  console's list was frozen is saved at the 0 points it had at close (`writein` or
+  `removed`), never at a category given since (voting-23). While a motion is open, a
+  category tap on the Physicians tab asks first, as Remove does (it changes that vote's
+  points and the quorum); with no open motion it is one tap. Removing hides a physician (no vote on
   open or future motions); it never deletes. A phone whose saved name is no longer listed
   is asked to pick again, and loses its lock if it was that name's (voting-21). The voter's
   name list waits for `config/roster` from the server (`onRosterOverrides` `meta`): the

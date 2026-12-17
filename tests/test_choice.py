@@ -98,6 +98,64 @@ class TestChoiceCounting(Base):
         r = self.count(1, "plurality", [["1", ["o2"]], ["1", ["o2"]]], style="question")
         self.assertEqual((r["outcome"], r["winners"], r["note"], r["words"]), ("decided", ["o2"], "", "Chosen: Dr B"))
 
+    def check(self, text, seats=1, style="election"):
+        return self.page.evaluate("""async ([text, seats, style]) => {
+            const c = await import('./js/count.js?v=' + window.__V);
+            return c.checkChoiceOptions(text, seats, style); }""", [text, seats, style])
+
+    def test_check_choice_options(self):
+        """F94 and F170 (voting-23): an option meaning abstain is refused for
+        both styles, labels are cleaned before they are stored, and two
+        candidates written two ways are one candidate."""
+        ok = self.check("Dr  Lee\nDr\u00a0Kim\n  Dr Wu ")
+        self.assertEqual(ok, {"labels": ["Dr Lee", "Dr Kim", "Dr Wu"], "seats": 1})
+        for text in ["Yes\nNo\nAbstain", "Yes\nNo\n abstention.", "Yes\nNo\nI abstain", "Yes\nNo\nAbstaining"]:
+            for style in ("question", "election"):
+                self.assertIn("Every ballot already has an Abstain button", self.check(text, 1, style)["problem"], (text, style))
+        # "No vote" is no candidate, but it can be a real answer to a question
+        # (it is the name of a voting category).
+        self.assertIn("Every ballot already has an Abstain button", self.check("Dr A\nDr B\nNO VOTE!", 1, "election")["problem"])
+        self.assertEqual(self.check("Full vote\nHalf vote\nNo vote", 1, "question"),
+                         {"labels": ["Full vote", "Half vote", "No vote"], "seats": 1})
+        r = self.check("Dr. Smith\nDr Smith\nDr Jones")
+        self.assertEqual(r["problem"], '"Dr. Smith" and "Dr Smith" look like the same candidate. Keep one.')
+        self.assertIn("look like the same candidate", self.check("Smith, John\nJohn Smith\nDr Lee")["problem"])
+        self.assertIn("look like the same candidate", self.check("Dr  Jones\nDr Jones\nDr Lee")["problem"])
+        self.assertIn("look like the same candidate", self.check("Dr Jones\nDr\u00a0Jones\nDr Lee")["problem"])
+        # Questions compare case and spaces only: these are two answers.
+        self.assertEqual(self.check("1.5 hours\n15 hours", 1, "question"), {"labels": ["1.5 hours", "15 hours"], "seats": 1})
+        r = self.check("Yes\nyes\nNo", 1, "question")
+        self.assertEqual(r["problem"], '"Yes" and "yes" are the same option. Keep one.')
+        # Counts, lengths and seats as before.
+        self.assertEqual(self.check("Dr A")["problem"], "Type 2 to 20 candidates, one per line.")
+        self.assertEqual(self.check("Dr A\nDr B", 2)["problem"], "Seats must be fewer than the number of candidates.")
+        self.assertEqual(self.check("A\n" + "B" * 121, 1, "question")["problem"], "Each of the options can be up to 120 characters.")
+        self.assertEqual(self.check("Dr A\nDr B\nDr C", 2), {"labels": ["Dr A", "Dr B", "Dr C"], "seats": 2})
+
+    def pick(self, ballots):
+        """runoffPick for a 1-seat "more than half" question with these ballots."""
+        return self.page.evaluate("""async (ballots) => {
+            const c = await import('./js/count.js?v=' + window.__V);
+            const poll = { kind: 'choice', status: 'open', seats: 1, style: 'question', threshold: 'majority',
+              options: [{ id: 'o1', label: 'Dr A' }, { id: 'o2', label: 'Dr B' }, { id: 'o3', label: 'Dr C' }],
+              optionIds: ['o1', 'o2', 'o3'], rule: { ...c.LEGACY_RULE, threshold: 'majority' } };
+            const votes = ballots.map((p, i) => ({ slug: 's' + i, group: '1', choice: 'pick', picks: [p] }));
+            poll.result = c.computeResult(poll, votes, { groupOf: () => '1', liveEligible: () => 4, settings: null });
+            return [poll.result.outcome, c.runoffPick(poll)]; }""", ballots)
+
+    def test_runoff_pick_takes_everyone_tied_for_second(self):
+        """F27 (voting-23): Dr A 4, Dr B 3, Dr C 3 of 10 points: nobody has more
+        than half, and Dr B and Dr C are level in second place. Both go through,
+        never just the one typed first."""
+        outcome, pick = self.pick(["o1"] * 4 + ["o2"] * 3 + ["o3"] * 3)
+        self.assertEqual(outcome, "noMajority")
+        self.assertEqual(pick, {"ids": ["o1", "o2", "o3"], "seats": 1, "kept": [], "tiedFor": ["o2", "o3"]})
+        outcome, pick = self.pick(["o1"] * 4 + ["o2"] * 3 + ["o3"] * 2)
+        self.assertEqual(outcome, "noMajority")
+        self.assertEqual(pick, {"ids": ["o1", "o2"], "seats": 1, "kept": [], "tiedFor": []})
+        outcome, pick = self.pick(["o1"] * 6 + ["o2"] * 3)
+        self.assertEqual((outcome, pick), ("decided", None))
+
 
 class TestChoiceConsole(Base):
     def test_add_an_election_from_the_console(self):
@@ -117,8 +175,92 @@ class TestChoiceConsole(Base):
         self.assertEqual((p["style"], p["seats"], p["optionIds"], p["threshold"]), ("election", 2, ["o1", "o2", "o3"], "plurality"))
         self.assertEqual([o["label"] for o in p["options"]], ["Dr A", "Dr B", "Dr C"])
 
+    def choice_polls(self, pg):
+        return sorted([v for k, v in h.store(pg).items() if k.startswith("polls/") and v.get("kind") == "choice"],
+                      key=lambda v: v["text"])
+
+    def open_add(self, pg):
+        """The Add form folds away once the agenda has a motion; Add opens it."""
+        if not pg.is_visible("#add-motion-card"):
+            pg.click("#add-motion-toggle")
+
+    def add_choice(self, pg, kind, text, options, seats="1"):
+        self.open_add(pg)
+        pg.click(f'#new-kind button[data-kind="{kind}"]')
+        pg.fill("#new-motion", text)
+        pg.fill("#new-options", options)
+        pg.fill("#new-seats", seats)
+        pg.click("#add-motion")
+
+    def test_winner_rule_comes_back_after_a_multi_seat_add(self):
+        """F29 (voting-23): after a 2-seat election was added, "Winner needs"
+        stayed hidden, so the next single-winner item was quietly "Most points"."""
+        pg = self.admin()
+        h.tab(pg, "motions")
+        self.add_choice(pg, "election", "Elect two members", "Dr A\nDr B\nDr C", "2")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).some(v => v.kind === 'choice')")
+        pg.wait_for_function("() => document.getElementById('new-options').value === ''")
+        self.open_add(pg)
+        self.assertEqual(pg.input_value("#new-seats"), "1")
+        self.assertTrue(pg.is_visible("#new-winner"))
+        self.assertEqual(pg.input_value("#new-winner"), "plurality")
+        pg.fill("#new-motion", "Elect the chair")
+        pg.fill("#new-options", "Dr D\nDr E\nDr F")
+        pg.select_option("#new-winner", "majority")
+        pg.click("#add-motion")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).filter(v => v.kind === 'choice').length === 2")
+        got = [(p["text"], p["seats"], p["threshold"]) for p in self.choice_polls(pg)]
+        self.assertEqual(got, [("Elect the chair", 1, "majority"), ("Elect two members", 2, "plurality")])
+
+    def test_abstain_line_is_refused(self):
+        """F94 (voting-23): a typed "Abstain" option was a second Abstain
+        button on phones that counted as a real answer."""
+        pg = self.admin()
+        h.tab(pg, "motions")
+        for options in ["Yes\nNo\nAbstain", "Yes\nNo\n abstention."]:
+            self.add_choice(pg, "question", "Move the retreat?", options)
+            self.assertIn("Every ballot already has an Abstain button. Remove the Abstain line.", pg.inner_text("#toast"))
+        self.assertIn("Abstain is on every ballot already", pg.inner_text("#choice-fields"))
+        pg.wait_for_timeout(200)
+        self.assertEqual(self.choice_polls(pg), [])
+
+    def test_look_alike_candidates_are_refused(self):
+        """F170 (voting-23): one candidate typed two ways was two buttons, and
+        that person's supporters split between them."""
+        pg = self.admin()
+        h.tab(pg, "motions")
+        for options in ["Dr. Smith\nDr Smith\nDr Jones", "Dr  Jones\nDr Jones\nDr Lee", "Smith, John\nJohn Smith\nDr Lee"]:
+            self.add_choice(pg, "election", "Elect the chair", options)
+            self.assertIn("look like the same candidate. Keep one.", pg.inner_text("#toast"))
+        pg.wait_for_timeout(200)
+        self.assertEqual(self.choice_polls(pg), [])
+        self.add_choice(pg, "election", "Elect the chair", "Dr  Lee\nDr\u00a0Kim\nDr Wu")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).filter(v => v.kind === 'choice').length === 1")
+        self.assertEqual([o["label"] for o in self.choice_polls(pg)[0]["options"]], ["Dr Lee", "Dr Kim", "Dr Wu"])
+        pg.wait_for_function("() => document.getElementById('new-options').value === ''")
+        self.add_choice(pg, "question", "How long?", "1.5 hours\n15 hours")
+        pg.wait_for_function("() => Object.values(window.__store.dump()).filter(v => v.kind === 'choice').length === 2")
+        q = [p for p in self.choice_polls(pg) if p["style"] == "question"][0]
+        self.assertEqual([o["label"] for o in q["options"]], ["1.5 hours", "15 hours"])
+
+    def test_wheel_over_seats_keeps_value(self):
+        """F356 (voting-23): in Chrome and Edge the mouse wheel over a focused
+        number box changed it; a 2-seat election was added as 1 seat."""
+        pg = self.admin()
+        pg.set_viewport_size({"width": 1000, "height": 500})
+        h.tab(pg, "motions")
+        pg.click('#new-kind button[data-kind="election"]')
+        pg.fill("#new-seats", "2")
+        pg.locator("#new-seats").scroll_into_view_if_needed()
+        pg.hover("#new-seats")
+        for _ in range(25):
+            pg.mouse.wheel(0, 20)
+        pg.wait_for_timeout(300)
+        self.assertEqual(pg.input_value("#new-seats"), "2")
+
     def test_more_than_half_rule_and_runoff(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         pick_ballots(pg, "q1", h.GROUP1[:5], ["o1"])
         pick_ballots(pg, "q1", h.GROUP1[5:9], ["o2"])
         pick_ballots(pg, "q1", h.GROUP1[9:12], ["o3"])
@@ -149,6 +291,37 @@ class TestChoiceConsole(Base):
         self.assertEqual([o["label"] for o in new["options"]], ["Dr A", "Dr B"])
         self.assertEqual((new["seats"], new["threshold"], new["revoteOf"]), (1, "majority", "q2"))
         self.assertTrue(any(v["action"] == "runoff" for k, v in h.store(pg).items() if k.startswith("log/")))
+
+    def test_runoff_keeps_everyone_tied_for_second(self):
+        """F27 (voting-23): Dr A 12, Dr B 9, Dr C 9 points under "more than half".
+        The run-off took the top two by typing order and quietly left Dr C out;
+        now everyone level with second place goes through, and the chair is told."""
+        pg = self.admin()
+        pick_ballots(pg, "q1", h.GROUP1[:12], ["o1"])
+        pick_ballots(pg, "q1", h.GROUP1[12:21], ["o2"])
+        pick_ballots(pg, "q1", h.GROUP1[21:30], ["o3"])
+        seed_choice(pg, threshold="majority", voteCount=30)
+        pg.wait_for_timeout(300)
+        h.tab(pg, "results")
+        pg.click("#r-close")
+        r = wait_result(pg, "q1")["result"]
+        self.assertEqual(r["outcome"], "noMajority")
+        pg.wait_for_selector("#r-runoff")
+        self.assertEqual(pg.inner_text("#r-runoff"), "Run-off with the top 3")
+        h.by_hand(pg)
+        pg.click("#r-runoff")
+        title, text, _ = h.asked(pg)
+        self.assertIn("Start a run-off between Dr A, Dr B and Dr C?", text)
+        self.assertIn("Dr B and Dr C are tied for second.", text)
+        h.answer(pg, "Start the run-off")
+        pg.wait_for_function("() => window.__store.get('polls/q1').supersededBy")
+        new = h.get(pg, "polls/" + h.get(pg, "polls/q1")["supersededBy"])
+        self.assertEqual([o["label"] for o in new["options"]], ["Dr A", "Dr B", "Dr C"])
+        self.assertEqual((new["optionIds"], new["seats"], new["threshold"]), (["o1", "o2", "o3"], 1, "majority"))
+        self.assertTrue(new["revoteReason"].startswith("Run-off"))
+        self.assertIn("Dr B and Dr C are tied for second", new["revoteReason"])
+        log = [v for k, v in h.store(pg).items() if k.startswith("log/") and v["action"] == "runoff"][0]
+        self.assertEqual(log["after"]["options"], ["o1", "o2", "o3"])
 
     def test_options_lock_after_first_vote(self):
         pg = self.admin()
@@ -317,7 +490,7 @@ class TestChoiceVoter(Base):
         pg.click("#submit-picks")
         pg.wait_for_function(f"() => window.__store.get('polls/q1/votes/{h.slugify(h.GROUP1[0])}')")
         pg.wait_for_selector("#switch-voter")
-        pg.click("#switch-voter")
+        h.switch_voter(pg)
         h.pick_voter(pg, h.GROUP1[1])
         pg.wait_for_selector('button[data-pick="o1"]')
         self.assertEqual(self.pressed(pg), [])

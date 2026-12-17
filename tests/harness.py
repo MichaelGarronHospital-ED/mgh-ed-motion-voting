@@ -11,12 +11,14 @@ import contextlib
 import functools
 import html
 import http.server
+import math
 import os
 import pathlib
 import re
 import socketserver
 import threading
 import time
+import unicodedata
 
 # The ED's time zone (js/count.js ED_TIME_ZONE). The tests and the browser run
 # in it on every machine (GitHub's runs in UTC), so "today" in a test is the
@@ -101,6 +103,56 @@ def version():
 SDK = re.search(r"gstatic\.com/firebasejs/([^/]+)/", (HERE / "base.py").read_text()).group(1)
 
 
+# The console asks every question on its own sheet (admin.js R.ask, voting-23,
+# G71), never with the browser's confirm(). The tests written for confirm()
+# still steer it: unless a test answers by hand (by_hand, then answer), each
+# question the sheet shows is passed to window.confirm (a test's stub, or the
+# browser's dialog, which Playwright dismisses unless the test handles it, as
+# before) with its text (not its title), and the answer is pressed on the
+# sheet: OK the first button, Cancel the last. So the page's own question,
+# buttons and flow run. (A click from code is never held back as the second
+# tap of a double tap: only a pointer tap is.)
+ASK_BRIDGE = """(() => {
+  const go = () => {
+    const s = document.getElementById("sheet");
+    if (!s || window.__askByHand || s.dataset.ask !== "1" || s.classList.contains("hide")) return;
+    const btns = [...document.querySelectorAll("#sheet-actions button")];
+    if (!btns.length || btns[0].__bridged) return;
+    btns[0].__bridged = true;
+    const msg = document.getElementById("sheet-status").textContent;
+    const ok = window.confirm(msg);
+    (ok ? btns[0] : btns[btns.length - 1]).click();
+  };
+  new MutationObserver(go).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "data-ask"] });
+})();"""
+
+
+def by_hand(page):
+    """This test answers the console's questions itself (answer), not window.confirm."""
+    page.evaluate("window.__askByHand = true")
+
+
+def answer(page, label):
+    """Press the button named `label` on the console's question sheet (after
+    by_hand), once the sheet takes taps (0.4 s after it appears)."""
+    page.wait_for_selector("#sheet:not(.hide) #sheet-actions:not([data-wait])")
+    page.locator("#sheet-actions button", has_text=re.compile("^" + re.escape(label) + "$")).click()
+
+
+def asked(page):
+    """The question on the console's sheet now: (title, text, button labels)."""
+    page.wait_for_selector("#sheet:not(.hide)")
+    return (page.inner_text("#sheet-title"), page.inner_text("#sheet-status"),
+            page.locator("#sheet-actions button").all_inner_texts())
+
+
+def switch_voter(page):
+    """Switch voter on the voting page: the link, then "Yes, switch" in the
+    question it shows on the page (voting-23: never a browser box)."""
+    page.click("#switch-voter")
+    page.click("#name-ask-yes")
+
+
 def wire(page, errors):
     """Route the Firebase CDN to the stubs; collect console/page errors.
 
@@ -130,6 +182,7 @@ def wire(page, errors):
     # Tests import page modules with the same ?v= as the page, so they share its
     # module instances (a different URL is a separate copy with its own state).
     page.add_init_script("window.__V = '%s';" % version())
+    page.add_init_script(ASK_BRIDGE)
     page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}")
             if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
@@ -222,9 +275,19 @@ def _names(group):
     return re.findall(r'"([^"]+)"', body)
 
 
-def slugify(name):
-    """Mirror of slugify() in js/roster.js."""
+_FOLD = {"ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O",
+         "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "þ": "th", "Þ": "TH", "ı": "i"}
+
+
+def legacy_slug(name):
+    """Mirror of legacySlug() in js/roster.js (the key before voting-23)."""
     return re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", name.strip().lower()))
+
+
+def slugify(name):
+    """Mirror of slugify() in js/roster.js: accents folded first (voting-23)."""
+    s = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.category(c).startswith("M"))
+    return legacy_slug("".join(_FOLD.get(c, c) for c in s))
 
 
 GROUP1 = _names("GROUP1")
@@ -331,8 +394,11 @@ def outcomes(text):
 
 
 def fmt(n):
-    """Mirror of fmt() in js/util.js: whole numbers bare, else one decimal."""
-    return str(int(n)) if float(n).is_integer() else f"{n:.1f}"
+    """Mirror of fmt() in js/util.js: whole numbers bare, else up to two decimals."""
+    if float(n).is_integer():
+        return str(int(n))
+    r = math.floor(float(n) * 100 + 0.5) / 100      # Math.round: halves go up
+    return str(int(r)) if r.is_integer() else repr(r)
 
 
 def sheet_rows(z, n):

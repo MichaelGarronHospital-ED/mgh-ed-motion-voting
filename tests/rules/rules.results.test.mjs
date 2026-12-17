@@ -82,6 +82,44 @@ describe("closing and saving (the real closeMotion and saveResult)", () => {
       await listen(null);
     }
   });
+  it("a write-in ballot missing from the close list, given a category before a delayed save, is saved at 0 points (voting-23, F318)", async () => {
+    // A made-up write-in votes in the last second: the ballot is on the server
+    // before the close, but the console's list of ballots had not caught up,
+    // so the close freezes the list without them. Admin then gives them Full
+    // vote before the save lands. The saved result must count them at the 0
+    // points they had when voting stopped.
+    const a = await app();
+    as(leader());
+    const ZED = "zed-newdoc";
+    const listen = (want) => new Promise((res) => {
+      const off = a.onRosterOverrides((g) => { if ((g[ZED] || null) === want) { off(); res(); } });
+    });
+    a.setKnownPolls([{ id: "m1", text: "Motion one", status: "open", openedAt: OPENED }]);
+    const seenVotes = await a.getVotesFromServer("m1");               // the console's list: Zed not in it
+    await seed(`polls/m1/votes/${ZED}`, ballotFor(ZED, "favour", { name: "Zed Newdoc", group: "writein", weight: 0, isWriteIn: true }));
+    await seed("polls/m1", { ...(await readRaw("polls/m1")), voteCount: 3 });
+    await a.closeMotion("m1", { openedAt: OPENED, votes: seenVotes });
+    const closed = await readRaw("polls/m1");
+    assert.equal(closed.lockedGroups[ZED], undefined);
+    const eligibleAtClose = Object.values(closed.lockedGroups).filter((g) => g === "1" || g === "2").length;
+    try {
+      a.setKnownPolls([{ id: "m1", text: "Motion one", status: "closed", openedAt: OPENED, lockedGroups: closed.lockedGroups }]);
+      const heard = listen("1");
+      await assertSucceeds(a.setPersonGroup(ZED, "1"));
+      await heard;
+      assert.equal(await a.saveResult("m1"), "saved");
+      const p = await readRaw("polls/m1");
+      assert.equal(p.lockedGroups[ZED], "writein");
+      assert.deepEqual(p.result.weight, { favour: 1, against: 0.5, abstain: 0 });
+      assert.equal(p.result.eligible, eligibleAtClose);
+      assert.equal(p.result.totalVotes, 3);
+    } finally {
+      a.setKnownPolls([]);
+      const gone = listen(null);
+      await seed("config/roster", { groups: {} });
+      await gone;
+    }
+  });
   it("a saved result cannot change or be removed", async () => {
     await closeAndSave();
     const L = leader();
@@ -170,6 +208,20 @@ describe("re-opening", () => {
     assert.equal(await a.saveResult("m1"), "saved");
     assert.equal((await readRaw("polls/m1")).priorResults.length, 1);
   });
+  it("the real reopenMotion: not once its meeting has ended, still while it is open (voting-23, F438)", async () => {
+    await closeAndSave();
+    const a = await app();
+    as(leader());
+    const m1 = await readRaw("polls/m1");
+    await seed("meetings/mz", { title: "Meeting", date: "2026-11-20", status: "closed", deleted: false });
+    await seed("polls/m1", { ...m1, meetingId: "mz" });
+    await assert.rejects(a.reopenMotion("m1", "Finish the vote."), (e) => e.why === "meeting-ended");
+    const p = await readRaw("polls/m1");
+    assert.equal(p.status, "closed");
+    assert.equal(p.priorResults, undefined);
+    await seed("meetings/mz", { title: "Meeting", date: "2026-11-20", status: "open", deleted: false });
+    assert.equal(await a.reopenMotion("m1", "Finish the vote."), "reopened");
+  });
   it("re-opening of an unsaved motion saves first (the real code)", async () => {
     await closeAndSave();          // m1 is open in the seed: closed first, as the console does
     const a = await app();
@@ -257,6 +309,30 @@ describe("ballots and deleting", () => {
     const purge = logs.docs.map((d) => d.data()).find((e) => e.action === "purge");
     assert.equal(purge.before.outcome, "noq");
     a.setKnownPolls([]);
+  });
+});
+
+describe("odd names (voting-23, G88)", () => {
+  it("a write-in called constructor is gathered for review and frozen as writein", async () => {
+    // A key that is also a built-in name of every JavaScript object: the
+    // page's lookups must see only what the list and the roster hold.
+    const wi = (slug) => ballotFor(slug, "favour", { name: slug, group: "writein", weight: 0, isWriteIn: true });
+    await seed("polls/m1/votes/constructor", wi("constructor"));
+    await seed("polls/m1/votes/jane-newdoc", wi("jane-newdoc"));
+    await seed("polls/m1", { ...(await readRaw("polls/m1")), voteCount: 4 });
+    assert.equal(await closeAndSave(), "saved");
+    const r = await readRaw("config/roster");
+    assert.deepEqual(Object.keys(r.writeins || {}).sort(), ["constructor", "jane-newdoc"]);
+    assert.equal(r.writeins.constructor.status, "new");
+    const p = await readRaw("polls/m1");
+    assert.equal(p.lockedGroups.constructor, "writein");
+    assert.equal(p.lockedGroups["jane-newdoc"], "writein");
+    const a = await app();
+    assert.equal(a.groupForVote({ slug: "constructor" }, p), "writein");
+    assert.equal(a.groupForVote({ slug: "constructor" }, { status: "open" }), "writein");
+    assert.equal(a.effectiveGroup("toString"), "writein");
+    assert.equal(p.result.totalVotes, 4);
+    assert.deepEqual(p.result.weight, { favour: 1, against: 0.5, abstain: 0 });
   });
 });
 
@@ -476,6 +552,18 @@ describe("settings and roster changes (the real page code, R3)", () => {
     assert.equal(st.checkIn, true);
     const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data());
     assert.ok(logs.some((e) => e.action === "settings"));
+  });
+  it("the settings log entry names what changed, check-in included (voting-23, F206)", async () => {
+    const a = await app();
+    as(leader());
+    await seed("config/settings", { v: 1, weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 50, threshold: "majority",
+      tieRule: "tie", checkIn: true, retentionYears: 7, updatedAt: new Date(Date.now() - 60000) });
+    await assertSucceeds(a.saveSettings({ weights: { "1": 1, "2": 0.5, courtesy: 0 }, quorumPercent: 60, threshold: "majority",
+      tieRule: "tie", retentionYears: 7, checkIn: false }));
+    const log = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).find((e) => e.action === "settings");
+    assert.equal(log.before.checkIn, true);
+    assert.equal(log.after.checkIn, false);
+    assert.equal(log.text, "Voting rules changed: Quorum 50% to 60%; New meetings ask phones to check in: yes to no");
   });
   it("applyRosterChanges and a category change write the roster and their log entries", async () => {
     const a = await app();

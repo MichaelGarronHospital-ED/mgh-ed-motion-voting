@@ -6,21 +6,31 @@ import {
   getFirestore, collection, doc, setDoc, updateDoc, deleteDoc,
   onSnapshot, query, orderBy, limit, runTransaction, serverTimestamp, getDocs, increment,
   writeBatch, deleteField, getDocFromServer, getDocsFromServer, FieldPath, where, getDoc, startAfter,
+  waitForPendingWrites,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import {
-  getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
+  initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence,
+  signInWithEmailAndPassword, onAuthStateChanged, signOut,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js";
-import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS, RULES_NEEDED } from "./config.js?v=voting-22";
-import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify } from "./roster.js?v=voting-22";
+import { firebaseConfig, LEADER_EMAIL_NEW, LEADER_UID, ED_ACCOUNTS, ED_UIDS, RULES_NEEDED } from "./config.js?v=voting-23";
+import { ROSTER, ROSTER_BY_SLUG, WEIGHTS, slugify, legacySlug, personSlug, nameProblem } from "./roster.js?v=voting-23";
 import {
   tallyVotes, computeResult, ruleFor, ruleFromSettings, copyRule, weightIn, quorumNeededFor, sameTime, tsMillis, localDate,
-} from "./count.js?v=voting-22";
-import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-22";
-import { agendaOrder, agendaNumbers, draftsToMove, agendaEnd, groupIds, numbersToSave } from "./count.js?v=voting-22";
+  settingsChanges, cleanRoster, tidyPersonName, nameKey, likelyPeople, runoffPick,
+} from "./count.js?v=voting-23";
+import { buildBoard, buildHistory, boardPatch, sameBoard } from "./board.js?v=voting-23";
+import { agendaOrder, agendaNumbers, draftsToMove, agendaEnd, groupIds, numbersToSave } from "./count.js?v=voting-23";
 
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
-const auth = getAuth(app);
+// Sign-in starts without Google's popup helper (voting-23, G82). Firebase's getAuth adds
+// it, and on iPhones and in Safari Firebase then loads it (apis.google.com and a
+// frame) before saying whether anyone is signed in: a network that blocks or
+// hangs that host held the page on "Checking sign-in...". These pages sign in
+// only with a password and never use it. The storage list is the one getAuth
+// uses, so a phone signed in before stays signed in. The pages' CSP no longer
+// lets the helper load.
+const auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence] });
 
 // ---- auth ------------------------------------------------------------------
 // Two shared accounts, one per password (config.js): ED for voters (the ED
@@ -67,16 +77,22 @@ async function signInAs(a, password) {
 // ED_ACCOUNTS), picked at random once and kept. If Google has paused it
 // (auth/too-many-requests: someone's wrong passwords) or it is switched off, up to
 // two others, picked at random, are tried with the same password; one that works
-// becomes this device's account. A device remembers for 5 minutes which accounts
-// answered "paused" and skips them (each extra try can make a pause longer). A
+// becomes this device's account. A device remembers for 12 minutes which accounts
+// answered "paused" and skips them (each extra try can make a pause longer; 12 is
+// longer than signin-guard.js's 5-minute wait, so the memory outlasts the wait,
+// voting-23), and when every account it tried was paused its next try starts on
+// another one. A
 // wrong password is answered by the first account that is not paused, so it is
 // still reported as wrong, and the next try goes to another account picked at
 // random (review 2026-12-12): one person's wrong tries are shared out over the
 // forty rather than all landing on one, and an account that somehow lost the ED
 // password costs one try, not every try. The error says which account answered
 // (edAccount), so signin-guard.js lets the same password go once to the next
-// account instead of calling it refused.
-const SLOT_KEY = "mv_ed_slot", PAUSED_KEY = "mv_ed_paused", PAUSED_MS = 5 * 60 * 1000;
+// account instead of calling it refused. A lost answer (no connection, or no
+// answer in time) also moves the device to another account (voting-23): Google
+// may have counted it, so an old saved password on a bad signal is spread out
+// instead of piling onto one account.
+const SLOT_KEY = "mv_ed_slot", PAUSED_KEY = "mv_ed_paused", PAUSED_MS = 12 * 60 * 1000;
 export function edSlot() {
   let k = NaN;
   try { k = Number.parseInt(localStorage.getItem(SLOT_KEY), 10); } catch (e) { /* private mode */ }
@@ -86,15 +102,17 @@ export function edSlot() {
   return k;
 }
 function setSlot(k) { try { localStorage.setItem(SLOT_KEY, String(k)); } catch (e) { /* private mode: a new pick each time */ } }
-// account index -> until when this device leaves it alone
+// account index -> until when this device leaves it alone. A browser that
+// refuses storage keeps it for as long as the page is open (pausedMem).
+let pausedMem = {};
 function pausedAccounts(now) {
-  let m = {};
+  let m = pausedMem;
   try { m = JSON.parse(localStorage.getItem(PAUSED_KEY) || "{}") || {}; } catch (e) { /* private mode or junk */ }
   const out = {};
   for (const [k, t] of Object.entries(m)) { const u = Number(t); if (u > now && u - now <= PAUSED_MS) out[k] = u; }
   return out;
 }
-function savePaused(m) { try { localStorage.setItem(PAUSED_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ } }
+function savePaused(m) { pausedMem = { ...m }; try { localStorage.setItem(PAUSED_KEY, JSON.stringify(m)); } catch (e) { /* private mode */ } }
 function shuffled(a) {
   for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
@@ -122,14 +140,21 @@ export async function voterSignIn(password) {
         if (c.includes("too-many-requests")) pause = pause || e;
         paused[k] = Date.now() + PAUSED_MS; savePaused(paused); continue;
       }
-      if (isWrongPassword(e)) {                   // the next try goes to another account
+      if (isWrongPassword(e) || c.includes("network-request-failed") || c.includes("timeout")) {   // the next try goes to another account
         const next = shuffled([...Array(n).keys()].filter((j) => j !== k && !paused[j]))[0];
         if (next !== undefined) setSlot(next);
       }
       throw e;
     }
   }
-  // none worked: if any was paused, say so (the wait is what helps), not the last answer
+  // none worked: if any was paused, say so (the wait is what helps), not the last
+  // answer, and start the next try on an account not known to be paused (if every
+  // one is, on one not just tried), never on the paused one again.
+  if (pause) {
+    const free = shuffled([...Array(n).keys()].filter((j) => !paused[j]))[0];
+    const next = free !== undefined ? free : shuffled([...Array(n).keys()].filter((j) => !order.includes(j)))[0];
+    if (next !== undefined) setSlot(next);
+  }
   throw pause || last;
 }
 // The database refused this device's ED sign-in (voting-21): rules that do not list
@@ -239,6 +264,18 @@ async function runTx(fn) {
   }
   return runTransaction(db, fn);
 }
+// Every write this page has queued so far has reached the server (voting-23,
+// G56): true, or false after ms (none: no limit) or on an error. Batches and
+// plain writes made with no connection wait in this tab's memory and are lost
+// if it closes; Log out waits on this, bounded, then asks.
+export async function writesSettled(ms) {
+  let t = null;
+  try {
+    const done = waitForPendingWrites(db).then(() => true);
+    if (ms === undefined) return await done;
+    return await Promise.race([done, new Promise((r) => { t = setTimeout(() => r(false), Math.max(0, ms)); })]);
+  } catch (e) { return false; } finally { clearTimeout(t); }
+}
 export const DB_UPDATE_MSG = "This page needs a database update that has not been published yet. Some phones may not be able to vote; Open and Close do not work.";
 const notFound =(what) => Object.assign(new Error(what + " not found"), { code: "not-found" });
 // A change this console stopped itself, because the server holds something it
@@ -260,17 +297,34 @@ export async function rulesNeedUpdate() {
 }
 
 // ---- session id (per browser): used to flag the same name voting from two
-//      different devices, which is the strongest "duplicate person" signal. ---
+//      different devices, which is the strongest "duplicate person" signal.
+//      Kept in localStorage; a browser that refuses it may still keep
+//      sessionStorage (this tab, across reloads). A browser that keeps nothing
+//      gets an id for this page's life only, starting "m-", so the console can
+//      say why one phone looks like a new device after each reload (F9). ---
+const SESSION_KEY = "ed_session_id";
 let memorySessionId = null;     // storage refused: one id for this page's life
+function storedSessionId() {
+  for (const store of ["localStorage", "sessionStorage"]) {
+    try { const id = globalThis[store].getItem(SESSION_KEY); if (id) return id; } catch (e) { /* refused */ }
+  }
+  return memorySessionId;
+}
+function keepSessionId(id) {
+  for (const store of ["localStorage", "sessionStorage"]) {
+    try { globalThis[store].setItem(SESSION_KEY, id); if (globalThis[store].getItem(SESSION_KEY) === id) return true; }
+    catch (e) { /* refused: try the next */ }
+  }
+  return false;
+}
 export function getSessionId() {
-  let id = null;
-  try { id = localStorage.getItem("ed_session_id"); } catch (e) { id = memorySessionId; }
+  let id = storedSessionId();
   if (!id) {
     id = (crypto.randomUUID && crypto.randomUUID()) ||
       "s-" + Math.abs(Array.from(Date.now() + ":" + Math.random() + ":" + navigator.userAgent)
         .reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7));
+    if (!keepSessionId(id)) id = "m-" + id;   // well under the rules' 100 characters
     memorySessionId = id;
-    try { localStorage.setItem("ed_session_id", id); } catch (e) { /* memory only */ }
   }
   return id;
 }
@@ -350,10 +404,25 @@ export function onSettings(cb, opts = {}) {
 //   groups:  slug -> category ("1" | "2" | "courtesy"), overriding roster.js
 //   added:   slug -> { name }   physicians added in the console
 //   removed: slug -> true       taken off the list (false = restored)
-//   writeins: slug -> { name, firstPollId, status: "new" | "dismissed" }
+//   writeins: slug -> { name, firstPollId, status: "new" | "added" | "dismissed" | "same" }
+//            "same" (voting-23, sameAsListed): the write-in is a listed
+//            person typed another way; as: their key, moved: the motions
+//            whose ballot moved to it (the open one, if any).
+//            Since voting-23 (G26) every path that handles a write-in sets
+//            its status: "added" (Add as, a category tap in the table, Add,
+//            a paste, Restore), "dismissed" with dismissedAt (Not a
+//            physician; Undo puts it back to "new"). At close a dismissed
+//            name voting on a later day, or a removed person typing their
+//            name, goes back to "new" with again ("dismissed" or "removed")
+//            and lastPollId (newWriteins). The first stored name is kept.
 // Nothing is ever deleted: a removed physician keeps their category, so
 // restoring them puts them back exactly as they were.
-let overrideGroups = {}, addedPeople = {}, removedSlugs = {}, writeinsSeen = {};
+// Read through count.js cleanRoster (voting-23): maps with no built-in keys,
+// and a value of the wrong kind (only possible by hand) left out, said once
+// in the browser's console.
+let { groups: overrideGroups, added: addedPeople, removed: removedSlugs, writeins: writeinsSeen } = cleanRoster({});
+let rosterWarned = false;
+const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
 // Has the list arrived (voting-22)? True from the first snapshot that came from
 // the server, or one where the document exists. Until then currentRoster() is
 // roster.js alone, so an open motion's count would use the wrong categories.
@@ -365,11 +434,13 @@ export function onRosterOverrides(cb, opts = {}) {
   return onSnapshot(rosterRef(), { includeMetadataChanges: !!opts.gate || !!opts.meta }, (snap) => {
     if (opts.gate) gated(opts.gate, snap);
     if (snap.exists() || !(snap.metadata && snap.metadata.fromCache)) rosterSeen = true;
-    const d = (snap.exists() && snap.data()) || {};
-    overrideGroups = d.groups || {};
-    addedPeople = d.added || {};
-    removedSlugs = d.removed || {};
-    writeinsSeen = d.writeins || {};
+    const skipped = [];
+    ({ groups: overrideGroups, added: addedPeople, removed: removedSlugs, writeins: writeinsSeen } =
+      cleanRoster(snap.exists() && snap.data(), skipped));
+    if (skipped.length && !rosterWarned) {
+      rosterWarned = true;
+      console.warn(`config/roster: ${skipped.length} entr${skipped.length === 1 ? "y" : "ies"} of the wrong kind left out: ${skipped.slice(0, 5).join(", ")}`);
+    }
     if (cb) cb(overrideGroups, snap);
   }, (e) => { if (opts.onError) opts.onError(e); else console.error(e); });
 }
@@ -386,21 +457,117 @@ export function currentRoster() {
   return base.concat(added)
     .filter((p) => !isRemoved(p.slug))
     .map((p) => ({ ...p, weight: WEIGHTS[p.group] !== undefined ? WEIGHTS[p.group] : 0 }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
 }
 export function rosterPerson(slug) { return currentRoster().find((p) => p.slug === slug) || null; }
-// Removed physicians, for the console's Restore list.
+// The listed person a typed name means (voting-23), or null: by its key, or
+// by a listed name that folds to the same key (one stored before voting-23
+// under its old key, "h-l-ne-c-t" for "Hélène Côté"). Never a different name
+// whose old key happens to match ("Zoé" is not "Zo").
+function findOnList(name) {
+  const slug = slugify(name);
+  if (!slug) return null;
+  return rosterPerson(slug) || currentRoster().find((p) => slugify(p.name) === slug) || null;
+}
+// A write-in given a category before voting-23 (listedPeople's writeIn rows:
+// a category and no added entry) that a typed name means, under the key its
+// ballots and category use. Before voting-23 the phone keyed the text as
+// typed, so "Dr. Pat Example" is "dr-pat-example" and "Hélène Côté" is
+// "h-l-ne-c-t". One with a stored name is found by that name however it is
+// typed (nameKey: "Zoé" is still not "Zo"); one known by its key alone, by
+// the same typing as then (writeinNameFits, as the phone keyed it then).
+function findGranted(name) {
+  const key = nameKey(name);
+  return grantedPeople().find((p) => (p.name !== p.slug
+    ? !!key && nameKey(p.name) === key : writeinNameFits(p.slug, name))) || null;
+}
+const grantedPeople = () => listedPeople().filter((p) => p.writeIn);
+export function findPerson(name) {
+  return findOnList(name) || findGranted(name);
+}
+// The listed person a typed name means however it is written (voting-23,
+// G5): "Dr. Pat Example" and "Example, Pat" are Pat Example. The list first
+// (the tidied name, then the same nameKey: accents, punctuation, case), then
+// a write-in given a category before voting-23 ({ writeIn: true }: not on
+// currentRoster, so a phone keeps it a write-in under its stored key).
+export function findPersonTyped(name) {
+  const tidy = tidyPersonName(name);
+  const key = nameKey(tidy);
+  return findOnList(tidy) || findOnList(name) || (key ? currentRoster().find((p) => nameKey(p.name) === key) : null)
+    || findGranted(name) || null;
+}
+// A removed person's category, kept for when they come back: the stored one,
+// else roster.js, else No vote.
+const keptGroup = (slug) => overrideGroups[slug] || (ROSTER_BY_SLUG[slug] && ROSTER_BY_SLUG[slug].group) || "courtesy";
+// Removed physicians, for the console's Restore list, with the category they
+// come back with (voting-23).
 export function removedRoster() {
   return Object.keys(removedSlugs).filter(isRemoved).map((slug) => {
     const name = ROSTER_BY_SLUG[slug] ? ROSTER_BY_SLUG[slug].name : (addedPeople[slug] && addedPeople[slug].name) || slug;
-    return { name, slug };
-  }).sort((a, b) => a.name.localeCompare(b.name));
+    return { name, slug, group: keptGroup(slug) };
+  }).sort((a, b) => String(a.name).localeCompare(String(b.name)));
 }
+// A write-in Admin matched to a listed person (voting-23, sameAsListed).
+const isSame = (slug) => !ROSTER_BY_SLUG[slug] && !isAdded(slug) && own(writeinsSeen, slug)
+  && !!writeinsSeen[slug] && writeinsSeen[slug].status === "same";
 // Write-ins who were given a category: not in roster.js, not added through
 // the form, not removed, with a category in config/roster.groups. They count
 // toward quorum on open motions (eligibleCount) and so must be frozen at close.
+// A write-in matched to a listed person is that person, never counted twice.
 function grantedWriteins() {
-  return Object.keys(overrideGroups).filter((slug) => !ROSTER_BY_SLUG[slug] && !isAdded(slug) && !isRemoved(slug));
+  return Object.keys(overrideGroups).filter((slug) => !ROSTER_BY_SLUG[slug] && !isAdded(slug) && !isRemoved(slug) && !isSame(slug));
+}
+// Everyone who counts as listed (voting-23, G26): the list today plus the
+// write-ins given a category before voting-23 (a category in groups and no
+// added entry), each marked writeIn: true. The one list for the Physicians
+// table, the roster file, the Excel Roster and Summary sheets and the paste
+// preview; liveEligible counts the same people, so Full + Half = eligible.
+export function listedPeople() {
+  const extra = grantedWriteins().map((slug) => {
+    const g = overrideGroups[slug];
+    return { name: nameOf(slug), slug, group: g, weight: WEIGHTS[g] !== undefined ? WEIGHTS[g] : 0, writeIn: true };
+  });
+  return currentRoster().concat(extra).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+// Does a stored write-in name give its own key (voting-23, G26)? The key the
+// phone makes now (tidied, a respelled name's kept key) or made before
+// voting-23. A ballot written by hand can carry any name under any key: such
+// a write-in is shown with a warning and never added.
+export function writeinNameFits(slug, name) {
+  const n = String(name || ""), t = tidyPersonName(n);
+  return !!slug && [slugify(n), legacySlug(n), personSlug(n), slugify(t), legacySlug(t), personSlug(t)].includes(slug);
+}
+// The write-ins the review card lists (voting-23, G26), sorted by name:
+// status "new", not on the list now, and not one added before this release
+// and later taken off (its status was never set) unless it voted again.
+// Each: { slug, name (as stored from the ballot), firstPollId, again,
+// lastPollId, dismissedAt, removed, mismatch, counts } (counts: it has a category that counts, from
+// before voting-23: no Not a physician for it).
+export function writeinsToReview() {
+  return Object.keys(writeinsSeen).filter((slug) => {
+    const w = writeinsSeen[slug];
+    return w && w.status === "new" && !rosterPerson(slug) && !(own(addedPeople, slug) && !w.again);
+  }).map((slug) => ({
+    ...writeinsSeen[slug], slug, removed: isRemoved(slug),
+    mismatch: !writeinNameFits(slug, writeinsSeen[slug].name), counts: !isRemoved(slug) && hasCategory(slug),
+  })).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+// Write-ins marked Not a physician (or kept off the list), for the folded
+// list with Undo: not on the list now.
+export function dismissedWriteins() {
+  return Object.keys(writeinsSeen).filter((slug) => writeinsSeen[slug] && writeinsSeen[slug].status === "dismissed" && !rosterPerson(slug))
+    .map((slug) => ({ ...writeinsSeen[slug], slug, name: nameOf(slug), removed: isRemoved(slug) }))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+// A category of their own: in groups, in roster.js or added in the console.
+const hasCategory = (slug) => own(overrideGroups, slug) || !!ROSTER_BY_SLUG[slug] || isAdded(slug);
+// The write-in's status set to "added" in the same roster write, when there
+// is one (voting-23, G26), so a person added any way never comes back to the
+// review card once taken off the list.
+function markAdded(patch, slug) {
+  if (!own(writeinsSeen, slug) || !writeinsSeen[slug]) return patch;
+  patch.writeins = { ...(patch.writeins || {}), [slug]: { status: "added" } };
+  return patch;
 }
 
 // Before any change to who is listed or their category, give every closed
@@ -856,57 +1023,212 @@ async function rosterWrite(patch, log) {
 }
 const nameOf = (slug) => (ROSTER_BY_SLUG[slug] && ROSTER_BY_SLUG[slug].name) || (addedPeople[slug] && addedPeople[slug].name)
   || (writeinsSeen[slug] && writeinsSeen[slug].name) || slug;
+// A person's name from their key: the list, someone added, a write-in, else
+// the key itself (the meeting's Roster sheet, voting-23).
+export function personName(slug) { return nameOf(slug); }
 const CAT_NAME = { "1": "Full vote", "2": "Half vote", courtesy: "No vote" };
 export async function setPersonGroup(slug, group) {
   await rosterWrite({ groups: { [slug]: group } },
     { action: "roster", text: `${nameOf(slug)}: ${CAT_NAME[effectiveGroup(slug)] || "Uncategorized"} to ${CAT_NAME[group] || group}` });
 }
 // Add a physician (or restore a removed one with the same name). Returns
-// "added", "restored" or "exists".
-export async function addPhysician(name, group, logAction = "roster") {
-  const clean = name.trim().replace(/\s+/g, " ");
-  const slug = slugify(clean);
+// "added", "exists", { restored: true, group, name } or { alike: person }.
+// A name nameProblem refuses (another alphabet, hidden marks, too long)
+// throws an error with why "name" and the console's words as its message
+// (voting-23). key: the write-in's own key, for "Add as" (its ballots are
+// stored under it, maybe the key from before voting-23).
+// Since voting-23 (G5) the name is tidied first ("Example, Pat" and
+// "Dr. Pat Example" are Pat Example) and stored tidied. A name already listed
+// however it is written is "exists". A removed person comes back with the
+// category they had (only removed: false is written; "Add as" still sets the
+// category pressed). A name that looks like a listed one (likelyPeople)
+// returns { alike } and writes nothing, unless opts.force.
+export async function addPhysician(name, group, logAction = "roster", key, opts = {}) {
+  const clean = tidyPersonName(name);
+  const found = findPersonTyped(name);
+  const bad = found && found.name === clean ? null : nameProblem(clean, { admin: true });
+  if (bad) { const e = new Error(bad); e.why = "name"; throw e; }
+  if (found) return "exists";
+  // A removed physician with this name, under its key from before voting-23
+  // too, or written another way.
+  const ck = nameKey(clean);
+  const gone = isRemoved(slugify(clean)) ? null
+    : Object.keys(removedSlugs).find((k) => isRemoved(k) && slugify(nameOf(k)) === slugify(clean))
+      || Object.keys(removedSlugs).find((k) => isRemoved(k) && nameKey(nameOf(k)) === ck);
+  const slug = key || gone || personSlug(clean);   // a respelled name's kept key (voting-23)
   if (!slug) throw new Error("empty name");
-  if (rosterPerson(slug)) return "exists";
   const restoring = isRemoved(slug);
+  if (restoring && !key) {
+    // Back exactly as they were: their stored category, nothing else touched.
+    const was = keptGroup(slug);
+    const who = nameOf(slug) === slug ? clean : nameOf(slug);
+    const patch = { removed: { [slug]: false } };
+    if (!ROSTER_BY_SLUG[slug] && !addedPeople[slug]) patch.added = { [slug]: { name: clean } };
+    await rosterWrite(markAdded(patch, slug), { action: logAction, text: `Restored ${who} (${CAT_NAME[was] || was}, as before)` });
+    return { restored: true, group: was, name: who };
+  }
+  if (!restoring && !opts.force) {
+    const alike = likelyPeople(clean, currentRoster())[0];
+    if (alike) return { alike };
+  }
   const patch = { groups: { [slug]: group }, removed: { [slug]: false } };
   if (!ROSTER_BY_SLUG[slug] && !(restoring && addedPeople[slug])) patch.added = { [slug]: { name: clean } };
-  await rosterWrite(patch, { action: logAction, text: `${restoring ? "Restored" : "Added"} ${clean} (${CAT_NAME[group] || group})` });
-  return restoring ? "restored" : "added";
+  await rosterWrite(markAdded(patch, slug), { action: logAction, text: `${restoring ? "Restored" : "Added"} ${clean} (${CAT_NAME[group] || group})` });
+  return restoring ? { restored: true, group, name: clean } : "added";
 }
 export async function removePhysician(slug) {
   await rosterWrite({ removed: { [slug]: true } }, { action: "roster", text: `Removed ${nameOf(slug)}` });
 }
 export async function restorePhysician(slug) {
-  await rosterWrite({ removed: { [slug]: false } }, { action: "roster", text: `Restored ${nameOf(slug)}` });
+  await rosterWrite(markAdded({ removed: { [slug]: false } }, slug), { action: "roster", text: `Restored ${nameOf(slug)}` });
 }
-// A write-in who is not a physician: their ballots stay at 0 points.
+// "Add as" on a write-in (voting-23, G26): works on the reviewed key, never
+// on a key worked out again from the name. Returns "mismatch" (the stored
+// name does not give this key: nothing written), "exists" (on the list
+// already, under this key or however the name is written), "removed" (taken
+// off the list: the card offers Restore), { alike } (looks like a listed
+// person, unless opts.force) or "added": one roster write with the category,
+// the added name and the write-in's status "added", and a "writein" log entry.
+export async function addWritein(slug, name, group, opts = {}) {
+  const typed = String(name || "");
+  if (!writeinNameFits(slug, typed)) return "mismatch";
+  if (rosterPerson(slug)) return "exists";
+  if (isRemoved(slug)) return "removed";
+  const clean = tidyPersonName(typed);
+  const found = findPersonTyped(typed);
+  if (found && found.slug !== slug) return "exists";   // never this write-in itself (one given a category before voting-23)
+  const bad = nameProblem(clean, { admin: true });
+  if (bad) { const e = new Error(bad); e.why = "name"; throw e; }
+  if (!opts.force) {
+    const alike = likelyPeople(clean, currentRoster())[0];
+    if (alike) return { alike };
+  }
+  const w = own(writeinsSeen, slug) && writeinsSeen[slug] ? { status: "added" } : { name: clean, status: "added" };
+  await rosterWrite({ groups: { [slug]: group }, added: { [slug]: { name: clean } }, writeins: { [slug]: w } },
+    { action: "writein", text: `Added ${clean} (${CAT_NAME[group] || group})` });
+  return "added";
+}
+// A write-in who is not a physician: their ballots stay at 0 points. Since
+// voting-23 (G26) it refuses ("has-category", nothing written) anyone with a
+// category that counts (Add as, a table tap, from before): No vote or Remove
+// takes that away. A removed person who voted by typing their name may be
+// kept off the list this way. Stores when (dismissedAt), so a vote on a
+// later day puts the name back on the card. Returns "dismissed".
 export async function dismissWritein(slug) {
-  await rosterWrite({ writeins: { [slug]: { status: "dismissed" } } }, { action: "writein", text: `${nameOf(slug)}: not a physician` });
+  if (!isRemoved(slug) && hasCategory(slug)) return "has-category";
+  const w = { status: "dismissed", dismissedAt: serverTimestamp() };
+  if (!own(writeinsSeen, slug) || !writeinsSeen[slug]) w.name = nameOf(slug);
+  await rosterWrite({ writeins: { [slug]: w } },
+    { action: "writein", text: `${nameOf(slug)}: ${isRemoved(slug) ? "kept off the list" : "not a physician"}` });
+  return "dismissed";
+}
+// Undo of Not a physician (voting-23, G26): back to "new", so the card lists
+// it again. Returns "new", or "changed" when it is not dismissed (nothing written).
+export async function undoDismiss(slug) {
+  const w = own(writeinsSeen, slug) ? writeinsSeen[slug] : null;
+  if (!w || w.status !== "dismissed") return "changed";
+  await rosterWrite({ writeins: { [slug]: { status: "new", again: deleteField() } } },
+    { action: "writein", text: `${nameOf(slug)}: back to review (Not a physician undone)` });
+  return "new";
 }
 // Apply a pasted list (count.js parseRoster): one roster write and one
 // "roster-bulk" log entry listing every change. remove: also take off the
 // names missing from the paste (hides them, never deletes).
-export async function applyRosterChanges(diff, remove) {
+// diff.restored (voting-23; a preview from before has none): removed people
+// back on the list, with the category pasted or, with none, their old one.
+// leftOut (voting-23, optional): the pasted lines not applied (a problem),
+// counted in the log text and kept in after.leftOut (each cut to 100
+// characters, at most 50), so a new hire on one is recorded somewhere.
+// Missing never holds a physician a "same person?" question points at.
+export async function applyRosterChanges(diff, remove, leftOut = []) {
   const patch = { groups: {}, added: {}, removed: {} };
+  const restored = Array.isArray(diff.restored) ? diff.restored : [];
+  restored.forEach((p) => {
+    patch.removed[p.slug] = false;
+    if (p.to && p.to !== p.before) patch.groups[p.slug] = p.to;
+  });
   diff.added.forEach((p) => {
     patch.groups[p.slug] = p.group;
     patch.removed[p.slug] = false;
     if (!ROSTER_BY_SLUG[p.slug] && !addedPeople[p.slug]) patch.added[p.slug] = { name: p.name };
   });
-  diff.changed.forEach((c) => { patch.groups[c.slug] = c.to; });
-  if (remove) diff.missing.forEach((m) => { patch.removed[m.slug] = true; });
-  ["groups", "added", "removed"].forEach((k) => { if (!Object.keys(patch[k]).length) delete patch[k]; });
-  const n = diff.added.length + diff.changed.length + (remove ? diff.missing.length : 0);
-  await rosterWrite(patch, {
-    action: "roster-bulk", text: `Updated the list by paste: ${n} change${n === 1 ? "" : "s"}`,
-    after: {
-      added: diff.added.map((p) => `${p.name} (${CAT_NAME[p.group]})`),
-      changed: diff.changed.map((c) => `${c.name}: ${CAT_NAME[c.from] || c.from} to ${CAT_NAME[c.to]}`),
-      removed: remove ? diff.missing.map((m) => m.name) : [],
-    },
+  diff.changed.forEach((c) => {
+    patch.groups[c.slug] = c.to;
+    // A write-in given a category before voting-23, pasted: now added properly.
+    if (!ROSTER_BY_SLUG[c.slug] && !isAdded(c.slug) && !isRemoved(c.slug)) patch.added[c.slug] = { name: c.name || nameOf(c.slug) };
   });
+  if (remove) diff.missing.forEach((m) => { patch.removed[m.slug] = true; });
+  // Every write-in added, restored or given a category here is "added" (voting-23, G26).
+  [...diff.added, ...restored, ...diff.changed].forEach((p) => markAdded(patch, p.slug));
+  ["groups", "added", "removed", "writeins"].forEach((k) => { if (patch[k] && !Object.keys(patch[k]).length) delete patch[k]; });
+  const n = diff.added.length + diff.changed.length + restored.length + (remove ? diff.missing.length : 0);
+  const after = {
+    added: diff.added.map((p) => `${p.name} (${CAT_NAME[p.group]})`),
+    changed: diff.changed.map((c) => `${c.name}: ${CAT_NAME[c.from] || c.from} to ${CAT_NAME[c.to]}`),
+    removed: remove ? diff.missing.map((m) => m.name) : [],
+  };
+  if (restored.length) {
+    after.restored = restored.map((p) => (p.to && p.to !== p.before
+      ? `${p.name} (${CAT_NAME[p.before] || p.before} before, ${CAT_NAME[p.to] || p.to} now)` : `${p.name} (${CAT_NAME[p.before] || p.before})`));
+  }
+  const lo = Array.isArray(leftOut) ? leftOut : [];
+  if (lo.length) after.leftOut = lo.slice(0, 50).map((t) => String(t).slice(0, 100));
+  const left = lo.length ? `, ${lo.length} line${lo.length === 1 ? "" : "s"} left out` : "";
+  await rosterWrite(patch, { action: "roster-bulk", text: `Updated the list by paste: ${n} change${n === 1 ? "" : "s"}${left}`, after });
   return n;
+}
+
+// A write-in who is a listed person typed another way (voting-23, G5). On
+// the open motion only (closed motions never move: their results are saved),
+// in one transaction: the write-in's ballot becomes the listed person's, with
+// castVote's fields (the listed name, key, category and points, isWriteIn
+// false; the same choice, picks, devices, count, flag and times), and the
+// write-in's ballot goes. The vote count does not change. If the listed
+// person already voted there, both ballots stay as they are and it is said
+// (never two ballots for one person). The write-in is marked
+// { status: "same", as, name, moved } in config/roster with a "writein"
+// change-log entry, so it leaves the review card and the phone that used it
+// switches to the listed name. Returns { moved: [pollId], skipped: [pollId] }.
+export async function sameAsListed(wiSlug, listedSlug) {
+  assertLoaded();
+  const person = rosterPerson(listedSlug);
+  if (!person || !wiSlug || wiSlug === listedSlug) throw refusedWhy("changed");
+  const wiName = nameOf(wiSlug);
+  await freezeClosedMotions();
+  const open = knownPolls.find((p) => p.status === "open");
+  const rRef = rosterRef();
+  return loggedTx((logId) => runTx(async (tx) => {
+    const out = { moved: [], skipped: [] };
+    if (open) {
+      const ps = await tx.get(pollRef(open.id));
+      const wRef = doc(db, "polls", open.id, "votes", wiSlug);
+      const lRef = doc(db, "polls", open.id, "votes", listedSlug);
+      const w = await tx.get(wRef);
+      const l = await tx.get(lRef);
+      if (ps.exists() && ps.data().status === "open" && w.exists()) {
+        if (l.exists()) out.skipped.push(open.id);
+        else {
+          const d = w.data();
+          const rp = resolvedPerson(listedSlug);
+          const b = {
+            name: person.name, slug: listedSlug, group: rp.group, weight: rp.weight, isWriteIn: false, choice: d.choice,
+            sessionIds: Array.isArray(d.sessionIds) ? d.sessionIds : [], submissionCount: d.submissionCount || 1,
+            flagged: !!d.flagged, firstAt: d.firstAt || serverTimestamp(), lastAt: d.lastAt || serverTimestamp(),
+          };
+          if (Array.isArray(d.picks)) b.picks = d.picks;
+          tx.set(lRef, b);
+          tx.delete(wRef);
+          out.moved.push(open.id);
+        }
+      }
+    }
+    tx.set(rRef, { writeins: { [wiSlug]: { name: wiName, status: "same", as: listedSlug, moved: out.moved } } }, { merge: true });
+    const what = out.moved.length ? " Their vote on the open motion moved to them."
+      : out.skipped.length ? " They had already voted on the open motion: both votes stay." : "";
+    writeLog(tx, { action: "writein", text: `${wiName} is the same person as ${person.name}.${what}`,
+      after: { writein: wiName, as: person.name, moved: out.moved, skipped: out.skipped } }, logId);
+    return out;
+  }));
 }
 
 // ---- settings (the rules for counting) ---------------------------------------------
@@ -917,7 +1239,9 @@ export async function applyRosterChanges(diff, remove) {
 // another, another laptop saved meanwhile: nothing is written (why
 // "settings-moved"), so an older form never puts back older rules or the
 // defaults. Without base (an older Settings screen) there is no check. The
-// log's "before" is what the server held. Fails at once offline.
+// log's "before" is what the server held, and its text lists each change
+// (voting-23: "Voting rules changed: Quorum 50% to 60%"; check-in too). The
+// Settings screen never calls this when nothing changed. Fails at once offline.
 export async function saveSettings(next, base) {
   const ref = doc(db, "config", "settings");
   await loggedTx((logId) => runTx(async (tx) => {
@@ -935,9 +1259,11 @@ export async function saveSettings(next, base) {
     };
     tx.set(ref, s);
     const before = cur ? { weights: cur.weights, quorumPercent: cur.quorumPercent, threshold: cur.threshold,
-      tieRule: cur.tieRule, retentionYears: cur.retentionYears } : null;
-    writeLog(tx, { action: "settings", text: "Voting rules changed", before,
-      after: { weights: s.weights, quorumPercent: s.quorumPercent, threshold: s.threshold, tieRule: s.tieRule, retentionYears: s.retentionYears } }, logId);
+      tieRule: cur.tieRule, retentionYears: cur.retentionYears, checkIn: cur.checkIn !== false } : null;
+    // The entry names what changed (voting-23), from what the server held.
+    const changes = settingsChanges(cur, s);
+    writeLog(tx, { action: "settings", text: changes.length ? `Voting rules changed: ${changes.join("; ")}` : "Voting rules saved, nothing changed", before,
+      after: { weights: s.weights, quorumPercent: s.quorumPercent, threshold: s.threshold, tieRule: s.tieRule, retentionYears: s.retentionYears, checkIn: s.checkIn } }, logId);
   }));
 }
 // The rule a motion opened now would get (today's settings).
@@ -947,6 +1273,7 @@ export function currentRule(threshold) { return ruleFromSettings(settings, thres
 // closed motions keep the category they were frozen with.
 export function effectiveGroup(slug) {
   if (isRemoved(slug)) return "removed";
+  if (isSame(slug)) return "writein";   // matched to a listed person: counted under their name (voting-23)
   if (overrideGroups[slug]) return overrideGroups[slug];
   const base = ROSTER_BY_SLUG[slug];
   if (base) return base.group;
@@ -1032,8 +1359,10 @@ export async function removeAttendance(meetingId, slug, name) {
   const logId = writeLog(b, { action: "attendance", meetingId, text: `Removed from attendance: ${name || slug}` });
   await commitLogged(b, logId);
 }
-export async function getAttendanceOnce(meetingId) {
-  const snap = await getDocs(attendanceCol(meetingId));
+// { server: true }: never the local cache, so a failed read throws (the
+// meeting's Excel stops rather than leave anyone out, voting-23).
+export async function getAttendanceOnce(meetingId, opts = {}) {
+  const snap = await (opts.server ? getDocsFromServer : getDocs)(attendanceCol(meetingId));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 // One ballot, from the server ("Check my recorded vote": 1 read).
@@ -1396,24 +1725,56 @@ export async function finishPurges() {
 // who were given a category (they count toward quorum on an open motion, so
 // they must be frozen too), and anyone else who has a ballot on it. This is
 // what gets frozen on close, so "eligible" is the same just before and just
-// after a close.
+// after a close. It holds everyone who had points at close: a ballot that
+// reaches the save without a frozen category was 0 points then, and is saved
+// at 0 (commitResult, voting-23).
 export function snapshotGroupsFor(votes) {
   const lockedGroups = {};
   currentRoster().forEach((p) => { lockedGroups[p.slug] = p.group; });
   grantedWriteins().forEach((slug) => { lockedGroups[slug] = overrideGroups[slug]; });
   (votes || []).forEach((v) => {
     const s = v.slug;
-    if (s && !(s in lockedGroups)) lockedGroups[s] = effectiveGroup(s);  // write-ins too
+    if (s && !own(lockedGroups, s)) lockedGroups[s] = effectiveGroup(s);  // write-ins too
   });
   return lockedGroups;
 }
 
-// Write-ins seen on these ballots that config/roster.writeins does not know yet.
-function newWriteins(votes, pollId) {
-  const out = {};
+// The write-ins on these ballots the review card should show (voting-23,
+// G26), as a merge patch for config/roster.writeins. Never anyone on the list
+// now (or matched with Same person).
+// - A key the roster does not know yet: "new". A removed physician (roster.js
+//   or added) who typed their name gets again: "removed", so the card offers
+//   Restore (before voting-23 their 0-point vote was never shown).
+// - "dismissed", voting on a later day than it was marked (no dismissedAt:
+//   marked before voting-23) on a motion other than its first or last: back
+//   to "new", again: "dismissed", lastPollId. Voting on through the meeting
+//   it was marked in does not bring it back.
+// - "added" (or added before voting-23, status left "new") and since taken
+//   off the list: back to "new", again: "removed".
+// A catch-up save (catchUp) only records keys never seen, as before. The
+// first stored name and firstPollId are kept (a merge of these fields only).
+function newWriteins(votes, pollId, opts = {}) {
+  const out = Object.create(null);
+  const today = localDate(Date.now());
+  const listedOnce = (slug) => !!ROSTER_BY_SLUG[slug] || isAdded(slug);
   (votes || []).forEach((v) => {
-    if (v.isWriteIn && v.slug && !ROSTER_BY_SLUG[v.slug] && !isAdded(v.slug) && !writeinsSeen[v.slug] && !out[v.slug]) {
-      out[v.slug] = { name: String(v.name || v.slug).slice(0, 200), firstPollId: pollId, status: "new" };
+    const slug = v.slug;
+    if (!v.isWriteIn || !slug || own(out, slug) || rosterPerson(slug) || isSame(slug)) return;
+    const w = own(writeinsSeen, slug) ? writeinsSeen[slug] : null;
+    if (!w) {
+      if (opts.catchUp && listedOnce(slug)) return;
+      out[slug] = { name: String(v.name || slug).slice(0, 200), firstPollId: pollId, status: "new" };
+      if (!opts.catchUp && isRemoved(slug) && listedOnce(slug)) out[slug].again = "removed";
+      return;
+    }
+    if (opts.catchUp || pollId === w.firstPollId || pollId === w.lastPollId) return;
+    if (w.status === "dismissed") {
+      // Marked today (or just now: the server's time not back yet): not again.
+      if (own(w, "dismissedAt") && (tsMillis(w.dismissedAt) === null || localDate(w.dismissedAt) === today)) return;
+      out[slug] = { status: "new", again: "dismissed", lastPollId: pollId };
+    } else if ((w.status === "added" || (w.status === "new" && !w.again && own(addedPeople, slug))) && isRemoved(slug)) {
+      // (Added before voting-23 left the status "new": the card skips it until it votes again.)
+      out[slug] = { status: "new", again: "removed", lastPollId: pollId };
     }
   });
   return out;
@@ -1429,7 +1790,11 @@ function newWriteins(votes, pollId) {
 export async function openPoll(pollId) {
   const p = knownPolls.find((x) => x.id === pollId) || {};
   const patch = { status: "open", archived: false, openedAt: serverTimestamp() };
-  if (!p.rule) patch.rule = ruleFromSettings(settings, p.threshold);
+  // A motion made before it had a pass rule of its own shows "more in favour"
+  // in its row, its Edit box and on the board: it opens with that rule, never
+  // with today's default (voting-23, F273).
+  if (!p.rule && p.kind !== "choice" && !p.threshold) patch.threshold = "majority";
+  if (!p.rule) patch.rule = ruleFromSettings(settings, patch.threshold || p.threshold);
   if (p.meetingId) {
     // The meeting's full list (Trash and Archived too); opening unarchives it.
     const num = agendaNumbers(knownPolls.filter((x) => x.meetingId === p.meetingId).map((x) => (x.id === pollId ? { ...x, archived: false } : x)))[pollId];
@@ -1564,8 +1929,12 @@ export async function saveResult(pollId, opts = {}) {
 }
 // The transaction that saves a result. mergeMissing (a normal close): ballots
 // that landed after the in-memory list are added to the frozen categories
-// before counting. Catch-up never adds any, so what an old motion shows today
-// is exactly what is saved.
+// before counting, at the 0 points they had when voting stopped (voting-23):
+// the close froze everyone who had points then (the whole list and write-ins
+// given a category, snapshotGroupsFor), so a key still missing was a removed
+// person or a write-in. A category given between the close and a late save
+// (no connection, another laptop) never reaches a closed motion. Catch-up
+// never adds any, so what an old motion shows today is exactly what is saved.
 function commitResult(pollId, votes, b0, opts) {
   return runTx(async (tx) => {
     const snap = await tx.get(pollRef(pollId));
@@ -1578,7 +1947,7 @@ function commitResult(pollId, votes, b0, opts) {
     else if (opts.mergeMissing) {
       const groups = { ...p.lockedGroups };
       let added = false;
-      votes.forEach((v) => { if (v.slug && !(v.slug in groups)) { groups[v.slug] = effectiveGroup(v.slug); added = true; } });
+      votes.forEach((v) => { if (v.slug && !own(groups, v.slug)) { groups[v.slug] = isRemoved(v.slug) ? "removed" : "writein"; added = true; } });
       if (added) patch.lockedGroups = groups;
     }
     const counted = opts.savedBy === "catch-up" ? p : { ...p, ...patch };
@@ -1594,7 +1963,7 @@ function commitResult(pollId, votes, b0, opts) {
       if ("options" in ls.data().results[pollId]) args.push(new FieldPath("results", pollId, "options"), deleteField());
       tx.update(liveRef(), ...args, "changedAt", serverTimestamp());
     }
-    const wi = newWriteins(votes, pollId);
+    const wi = newWriteins(votes, pollId, { catchUp: opts.savedBy === "catch-up" });
     if (Object.keys(wi).length) tx.set(rosterRef(), { writeins: wi }, { merge: true });
     if (opts.log) writeLog(tx, opts.log);
     return "saved";
@@ -1625,7 +1994,7 @@ export async function saveMissingResults(polls) {
     if (!p.lockedGroups) continue;
     const r = computeResult(p, ballots.get(p.id), countCtx());
     const rule = ruleFor(p, settings);
-    const extra = [...cand].filter((s) => !(s in p.lockedGroups) && weightIn(rule, effectiveGroup(s)) > 0).length;
+    const extra = [...cand].filter((s) => !own(p.lockedGroups, s) && weightIn(rule, effectiveGroup(s)) > 0).length;
     if (extra && r.quorumCount >= r.quorumNeeded && r.quorumCount < quorumNeededFor(r.eligible + extra, rule.quorumPercent)) flagged.push(p.id);
   }
   const note = flagged.length
@@ -1691,6 +2060,11 @@ function reopenTx(pollId, reason, logId) {
     // Moved to the Trash meanwhile (another laptop): never a vote nobody can see (voting-22).
     if (p.deleted === true) throw refusedWhy("changed");
     if (!p.result) throw Object.assign(new Error("not saved"), { code: "failed-precondition", why: "unsaved" });
+    // Its meeting has ended, maybe on another laptop a moment ago (voting-23,
+    // F438): never re-opened, so that meeting's count and minutes stay as
+    // they were. Re-vote starts a fresh vote in today's meeting instead.
+    const md = p.meetingId ? await tx.get(meetingRef(p.meetingId)) : null;
+    if (md && md.exists() && md.data().status === "closed" && md.data().deleted !== true) throw refusedWhy("meeting-ended");
     // Another laptop opened a motion this one has not heard of (voting-22).
     await refuseOtherOpen(tx, ls.data(), pollId);
     writeLog(tx, { action: "reopen", pollId, text: p.text, reason,
@@ -1735,23 +2109,27 @@ export function choiceFields(c) {
     optionIds: options.map((o) => o.id), seats: Math.max(1, Math.min(options.length - 1, Math.round(c.seats || 1))) };
 }
 // Run-off of a question nobody won with more than half: a new question with
-// the top two, linked like a re-vote (a "runoff" log entry).
+// the leader and everyone level in second place (runoffPick, voting-23),
+// linked like a re-vote (a "runoff" log entry).
 export async function runoffMotion(pollId, reason) {
   const p = knownPolls.find((x) => x.id === pollId);
   if (!p || !p.result || p.result.kind !== "choice") throw Object.assign(new Error("not saved"), { code: "failed-precondition", why: "unsaved" });
   if (p.supersededBy) throw Object.assign(new Error("replaced"), { code: "failed-precondition", why: "replaced" });
-  const top = p.result.options.slice(0, 2).map((o) => ({ id: o.id, label: o.label }));
+  const pick = runoffPick(p);
+  if (!pick) throw Object.assign(new Error("no run-off"), { code: "failed-precondition", why: "unsaved" });
+  const top = pick.ids.map((id) => p.result.options.find((o) => o.id === id)).map((o) => ({ id: o.id, label: o.label }));
+  reason = String(reason).slice(0, 1000);   // the log entry holds at most 1000 characters too
   const ref = doc(pollsCol());
   const copy = {
     text: p.text, order: (Number(p.order) || 0) + 0.5, status: "draft", voteCount: 0, archived: false, deleted: false,
-    createdAt: serverTimestamp(), revoteOf: pollId, round: (p.round || 1) + 1, revoteReason: String(reason).slice(0, 1000),
+    createdAt: serverTimestamp(), revoteOf: pollId, round: (p.round || 1) + 1, revoteReason: reason,
     threshold: "majority", ...choiceFields({ style: p.style, options: top, seats: 1 }),
   };
   if (p.meetingId) copy.meetingId = p.meetingId;   // right after the original; it never carries a number
   await linkCopy(pollId, ref.id, () => withBoard(async () => {
     const b = writeBatch(db);
     b.set(ref, copy);
-    const logId = writeLog(b, { action: "runoff", pollId, text: p.text, reason, before: resultSummary(p.result), after: { newPollId: ref.id } });
+    const logId = writeLog(b, { action: "runoff", pollId, text: p.text, reason, before: resultSummary(p.result), after: { newPollId: ref.id, options: pick.ids } });
     b.update(pollRef(pollId), { supersededBy: ref.id, lastLog: logId });
     patchBoard(b, live, buildBoard(simulate({ [pollId]: { supersededBy: ref.id } }), knownMeetings));
     await commitLogged(b, logId);
@@ -1789,6 +2167,11 @@ export async function revoteMotion(pollId, reason, meetingId) {
     createdAt: serverTimestamp(), revoteOf: pollId, round: (p.round || 1) + 1, revoteReason: String(reason).slice(0, 1000),
   };
   ["threshold", "amends", "meetingId", "kind", "options", "optionIds", "seats", "style"].forEach((k) => { if (p[k] !== undefined) copy[k] = p[k]; });
+  // A motion with no pass rule of its own was counted by the one in its saved
+  // result: the re-vote keeps that rule, never today's default (voting-23, F273).
+  if (p.kind !== "choice" && !copy.threshold) {
+    copy.threshold = (p.result.rule && p.result.rule.threshold) || (p.rule && p.rule.threshold) || "majority";
+  }
   if (meetingId && meetingId !== p.meetingId) {
     // the original's meeting has ended: the re-vote goes to the open (or chosen) meeting
     copy.meetingId = meetingId; delete copy.amends;
@@ -1835,9 +2218,10 @@ export async function purgeOldHistory() {
   await commitLogged(b, logId);
   return deleted;
 }
-// Change history of one meeting (its own entries and its motions'), newest first.
-export async function getLogForMeeting(meetingId) {
-  const snap = await getDocs(query(logCol(), where("meetingId", "==", meetingId)));
+// Change history of one meeting (its own entries and its motions'), newest
+// first. { server: true }: never the local cache (as getAttendanceOnce).
+export async function getLogForMeeting(meetingId, opts = {}) {
+  const snap = await (opts.server ? getDocsFromServer : getDocs)(query(logCol(), where("meetingId", "==", meetingId)));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (tsMillis(b.at) || 0) - (tsMillis(a.at) || 0));
 }
 // The latest entries, newest first; `after` (an entry from the last page) for "Show more".
@@ -1859,10 +2243,20 @@ export function sendSignInReport(acct, lines, device) {
     at: serverTimestamp(), acct, lines: String(lines).slice(0, 3000), device: String(device || "").slice(0, 300),
   });
 }
-// Admin: the latest reports, newest first.
+// Admin: the latest reports, newest first. (Kept for the previous release's
+// console; this one pages with getSignInPage.)
 export async function getSignInReports(n = 30) {
   const snap = await getDocs(query(signinsCol(), orderBy("at", "desc"), limit(n)));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+// Admin: one page of reports, newest first; `after` (a report from the last page)
+// for "Show more" (voting-23), like getLogPage.
+export async function getSignInPage(n = 30, after = null) {
+  const mods = [orderBy("at", "desc")];
+  if (after && after._snap) mods.push(startAfter(after._snap));
+  mods.push(limit(n));
+  const snap = await getDocs(query(signinsCol(), ...mods));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data(), _snap: d }));
 }
 
 // Is a result saved for this motion (on the server)?
@@ -1925,7 +2319,7 @@ export async function clearVote(pollId, voteId, name) {
 //    later privilege changes never rewrite a past result.
 //  • open/draft: the CURRENT category (live), so mid-meeting fixes apply.
 export function groupForVote(v, poll) {
-  if (poll && poll.status === "closed" && poll.lockedGroups && (v.slug in poll.lockedGroups))
+  if (poll && poll.status === "closed" && poll.lockedGroups && own(poll.lockedGroups, v.slug))
     return poll.lockedGroups[v.slug];
   return effectiveGroup(v.slug);
 }
@@ -1938,6 +2332,6 @@ export function weightForVote(v, poll) {
 export function tally(votes, poll) {
   return tallyVotes(votes, (v) => weightForVote(v, poll));
 }
-export * from "./count.js?v=voting-22";
+export * from "./count.js?v=voting-23";
 
 export { serverTimestamp, copyRule };

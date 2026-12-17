@@ -364,14 +364,23 @@ service cloud.firestore {
 
     // ---- sign-in problem reports (voting-17) ----
     // A device that failed to sign in sends its own list once it is signed in
-    // (signin-guard.js): one line per failure, "time page code", and the
-    // browser's description. Never a password or a name. Admin reads them; nobody
-    // edits them. Plain text of bounded size, so nothing else can be stored here.
+    // (signin-guard.js): one line per failure, "time page code" (since voting-23
+    // also the ED account that answered, "ed-7"), and the browser's description.
+    // Never a password or a name. Admin reads them; nobody edits them. Plain text
+    // of bounded size, so nothing else can be stored here. Since voting-23 a report
+    // labelled "Admin password" (acct 'leader') comes only from the Admin account
+    // (the console sends one only after an Admin sign-in; the voting page and the
+    // projector send 'ed' under any sign-in), and holds at most 30 failures (a
+    // device keeps no more: signin-guard.js LOG_MAX). The text itself is not
+    // checked: an odd error code from a live page would be refused and kept on
+    // the phone forever. The console shows only the reasons it knows.
     function signinReportOk(d) {
       return d.keys().hasOnly(['at', 'acct', 'lines', 'device']) && d.keys().hasAll(['at', 'acct', 'lines', 'device'])
         && d.at == request.time
         && d.acct in ['ed', 'leader']
+        && (d.acct == 'ed' || isLeader())
         && d.lines is string && d.lines.size() > 0 && d.lines.size() <= 3000
+        && d.lines.split('\n').size() <= 30
         && d.device is string && d.device.size() <= 300;
     }
     match /signins/{id} {
@@ -379,7 +388,7 @@ service cloud.firestore {
       allow create: if signedIn() && signinReportOk(request.resource.data);
     }
 
-    // ---- which page these rules are for (voting-21; 22 since voting-22) ----
+    // ---- which page these rules are for (voting-21; 23 since voting-23) ----
     // Nothing is stored here. A signed-in page may get rulesVersion/N for N up
     // to these rules' own number; the console asks for its RULES_NEEDED
     // (js/config.js), so rules older than the page (not yet published, or
@@ -387,7 +396,7 @@ service cloud.firestore {
     // Each rules change that a page needs raises this number and RULES_NEEDED,
     // the rules first.
     match /rulesVersion/{n} {
-      allow get: if signedIn() && n.matches('^[0-9]{1,6}$') && int(n) <= 22;
+      allow get: if signedIn() && n.matches('^[0-9]{1,6}$') && int(n) <= 23;
     }
   }
 }
@@ -420,7 +429,12 @@ service cloud.firestore {
 //    can invent ids. The name, category, weight and write-in mark on a new
 //    ballot are the voter's own claim; the tally ignores the stored category
 //    and weight (it weighs by slug from roster.js and leadership's settings),
-//    but the name shown in the Voters tab is not checked against the slug.
+//    but the name shown in Who voted is not checked against the slug.
+//    A name written outside the page can hold letters from another alphabet
+//    that look like English ones, so it can look exactly like a listed name;
+//    the console refuses to add such a name to the list (voting-23). A
+//    write-in whose name does not give its own slug is shown on the review
+//    card with a warning and is never added (voting-23).
 //    A voter can also bump an open motion's voteCount by one on its own
 //    (it only drives the edit lock and the purge warning, not any result).
 //
@@ -435,6 +449,17 @@ service cloud.firestore {
 //
 //  • The Leadership password is the password of the leadership@ account, so
 //    its strength is the strength of every leadership rule here.
+//
+//  • Someone with the Admin (Leadership) password who writes to the database
+//    with their own script, not the console, can change the physician list's
+//    categories, write any ballot while a motion is open, and change a
+//    motion's wording, rule or frozen categories after it closes and before
+//    its result is saved. The rules ask for a change-history entry only on a
+//    re-open, re-vote or run-off, so the change history shows what consoles
+//    did, not every write (voting-23). Tighter close-to-save or list rules
+//    would not protect a result from a session that can already write
+//    ballots; the defence is the password. If it may have leaked, change it
+//    the same day (RUNBOOK).
 //
 //  • A saved result is only as good as the ballots it was counted from: the
 //    rules freeze the ballots at close and keep the result from changing, but
@@ -453,10 +478,20 @@ service cloud.firestore {
 //    motion is open; it prevents nothing.
 //
 //  • A sign-in problem report is the device's own account of its failed
-//    sign-ins: anyone with the ED password could send a made-up one. A device
-//    that never signs in sends nothing (the database takes nothing from a
-//    signed-out device), so the reports undercount; Google's request counts
-//    (RUNBOOK) see every try.
+//    sign-ins: anyone with the ED password could send a made-up one, times,
+//    pages and the ED account named included (the times are the device's own
+//    clock). Since voting-23 only the Admin account can send a report labelled
+//    "Admin password", and a report holds at most 30 failures; the console
+//    shows only the reasons and pages it knows ("other error" for the rest),
+//    never a report's own words. A device that never signs in sends nothing
+//    (the database takes nothing from a signed-out device), so the reports
+//    undercount; Google's request counts (RUNBOOK) see every try.
+//
+//  • Sign-in can be disrupted on purpose, for the whole room at once, and no
+//    page can prevent it. A device (phone, projector, console) already signed
+//    in keeps working. What to do in the room (carry on on paper) and the
+//    maintainer's repair are in the workspace RUNBOOK; ways to narrow it stay
+//    open as a later decision for Alvin.
 //
 //  • An open motion cannot go to the Trash once it has a vote: close it first
 //    (before its first vote, Trash makes it a draft). The ballot rules check

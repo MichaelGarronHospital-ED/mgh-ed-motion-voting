@@ -18,7 +18,7 @@ export const firebaseConfig = {
 // Two shared Firebase accounts, one per password. The PASSWORDS are the shared
 // secrets and live only in Firebase Authentication, never in this public file.
 //   • Admin password (account leadership@): the Admin console.
-//   • ED password: voting (each phone remembers it).
+//   • ED password: voting (remembered for a while, per browser).
 // Each account is RECOGNISED by its uid (the account's fixed id, public, never
 // changes), here and in firestore.rules: keep the two uids identical in both
 // (a test checks). The emails are used ONLY to sign in; nobody types them and
@@ -93,7 +93,7 @@ export const ED_UIDS = ED_ACCOUNTS.map((a) => a.uid);
 // its own number, and the console asks for this one on load (db.js
 // rulesNeedUpdate), so rules older than the page show "needs a database update".
 // A release whose page needs a rules change raises both, the rules first.
-export const RULES_NEEDED = 22;
+export const RULES_NEEDED = 23;
 
 // ---- 3. Branding ----------------------------------------------------------
 export const ORG_NAME = "MGH ED - Motion Voting";

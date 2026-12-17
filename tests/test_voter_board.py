@@ -391,6 +391,63 @@ class TestVoterBoard(Base):
         self.assertEqual(pg.locator('button[data-c="favour"]').count(), 1)
 
 
+# Hold back config/live from the moment the store exists (before the page
+# subscribes): the board never arrives until the test releases it.
+STALL_BOARD_FROM_START = """Object.defineProperty(window, '__store', { configurable: true, get() { return undefined; },
+  set(v) { Object.defineProperty(window, '__store', { value: v, writable: true, configurable: true }); v.stall('config/live'); } });"""
+
+
+class TestStartingWaits(Base):
+    """voting-23, G82 (F448, F187): before the first board arrives, a phone that
+    is online says it is still connecting, not "No connection"; "No connection"
+    is for a phone that is offline. Sign-in that takes long says so."""
+
+    def test_board_late_while_online_says_still_connecting(self):
+        pg = self.page
+        pg.clock.install()
+        pg.add_init_script(STALL_BOARD_FROM_START)
+        pg.add_init_script(h.auth_init(h.ED_EMAIL))
+        h.open_voter(pg, self.base)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.wait_for_selector("text=Connecting...")
+        pg.clock.run_for(16000)
+        pg.wait_for_selector("text=Still connecting... Voting will start when it connects. If this stays, switch to mobile data.")
+        self.assertNotIn("No connection", pg.inner_text("#app"))
+        pg.context.set_offline(True)
+        pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.")
+        self.assertNotIn("Still connecting", pg.inner_text("#app"))
+        pg.context.set_offline(False)
+        pg.wait_for_selector("text=Still connecting...")
+        pg.evaluate("window.__store.release('config/live')")
+        pg.wait_for_selector("text=No motion open right now")
+        self.assertNotIn("connect", pg.inner_text("#app").lower())
+
+    def test_a_board_received_then_lost_still_says_no_connection(self):
+        pg = self.page
+        pg.clock.install()
+        h.open_voter(pg, self.base)
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.wait_for_selector('button[data-c="favour"]')
+        pg.evaluate("window.__store.offline(true)")
+        pg.wait_for_selector("text=No connection. Voting will work again when it reconnects.")
+        self.assertNotIn("Still connecting", pg.inner_text("#app"))
+
+    def test_slow_sign_in_check_says_keep_open(self):
+        pg = self.page
+        pg.clock.install()
+        pg.add_init_script("window.__authHold = true;")
+        pg.goto(f"{self.base}/index.html")
+        pg.wait_for_selector("text=Checking sign-in...")
+        self.assertNotIn("longer than usual", pg.inner_text("#app"))
+        pg.clock.run_for(9000)
+        pg.wait_for_selector("text=Checking sign-in... This is taking longer than usual. Keep this page open.")
+        pg.evaluate("window.__auth.release()")
+        pg.wait_for_selector("#edpw")
+        self.assertNotIn("Checking sign-in", pg.inner_text("#app"))
+
+
 def seed_meeting(pg, mid="m1", **extra):
     d = {"title": "ED department meeting", "date": "2026-11-20", "status": "open", "chair": "", "notes": "",
          "checkIn": True, "archived": False, "deleted": False, "createdAt": h.ts(NOW - 99999)}
@@ -564,7 +621,7 @@ class TestOwnBallot(Base):
         pg.click('button[data-c="favour"]')
         pg.wait_for_selector(".receipt-line")
         pg.on("dialog", lambda d: d.accept())
-        pg.click("#switch-voter")
+        h.switch_voter(pg)
         h.pick_voter(pg, b)
         h.seed(pg, "polls/p1", {**h.get(pg, "polls/p1"), "status": "closed", "closedAt": h.ts(NOW)})
         build_board(pg)
@@ -573,6 +630,22 @@ class TestOwnBallot(Base):
         self.assertIn("This phone sent no vote under your name on this motion. It sent one under another name.", card)
         self.assertNotIn("This phone sent no vote on this motion.", card)
         self.assertNotIn(a, card)
+
+    def test_switch_voter_without_confirm(self):
+        """F298 (voting-23): Switch voter asked with the browser's confirm(); a
+        phone browser that stopped showing them made it do nothing. It asks on
+        the page: the link, then "Yes, switch"."""
+        pg = self.voter()
+        pg.evaluate("window.confirm = () => false")
+        seed_open(pg, ballots=[])
+        build_board(pg)
+        h.pick_voter(pg, h.GROUP1[1])
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_selector(".receipt-line")
+        pg.click("#switch-voter")
+        pg.click("#name-ask-yes")
+        pg.wait_for_selector("#search")
+        self.assertIsNone(pg.evaluate("localStorage.getItem('ed_bound')"))
 
     def test_resume_rechecks_the_board(self):
         pg = self.voter()
@@ -752,6 +825,30 @@ class TestConsoleBoard(Base):
         pg.wait_for_function("() => (window.__store.get('config/live').results || {}).c0")
         pg.wait_for_function("() => window.__store.get('config/history') !== null")
 
+    def test_board_check_sees_a_motion_whose_id_ends_in_At(self):
+        """Motion ids are random, and about 1 in 3,844 ends in "At". Time
+        fields are left out of the board compare, but a motion id is never a
+        time: the load repair adds such a motion's missing result, and a stale
+        entry for it raises the banner (voting-23)."""
+        pid = "kQ7vX2mN9pL4rT8wYzAt"
+        pg = self.page
+        pg.clock.install()
+        h.load_admin(pg, self.base)
+        seed_closed_saved(pg, pid, NOW - 120000)
+        # only its entry is missing (lastClosedId already names it)
+        h.seed(pg, "config/live", {"v": 2, "meeting": None, "open": None, "results": {}, "lastClosedId": pid})
+        h.unlock_admin(pg)
+        pg.wait_for_function("(id) => (window.__store.get('config/live').results || {})[id]", arg=pid)
+        pg.wait_for_function("() => window.__store.get('config/history') !== null")
+        pg.wait_for_timeout(300)
+        live = self.live(pg)
+        live["results"][pid]["text"] = "Old wording from a laptop a second behind"
+        h.seed(pg, "config/live", live)
+        writes = h.writes(pg, "config/live")
+        pg.clock.fast_forward(11000)
+        pg.wait_for_selector("text=The voters' screen is out of date.")
+        self.assertEqual(h.writes(pg, "config/live"), writes)
+
     def test_board_is_not_rewritten_on_ordinary_snapshots(self):
         pg = self.console(lambda pg: seed_open(pg, ballots=h.GROUP1[:3]))
         writes = h.writes(pg, "config/live")
@@ -788,6 +885,7 @@ class TestConsoleBoard(Base):
 
     def test_close_then_open_quickly_keeps_the_closed_time_on_the_board(self):
         pg = self.console(lambda pg: (seed_open(pg, "p1", ballots=h.GROUP1[:3]), h.seed_poll(pg, pid="p2", status="draft", text="Next", order=1)))
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         h.tab(pg, "motions")
         pg.click('#motion-list button[data-act="close"][data-id="p1"]')
         pg.click('#motion-list button[data-act="open"][data-id="p2"]')
@@ -820,6 +918,7 @@ class TestConsoleBoard(Base):
 
     def test_late_close_never_clears_another_motions_open(self):
         pg = self.console(lambda pg: seed_open(pg, "x1", ballots=h.GROUP1[:3]))
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         live = self.live(pg)
         live["open"] = {**live["open"], "id": "y1", "text": "Opened on laptop B"}
         h.seed(pg, "config/live", live)
@@ -833,6 +932,7 @@ class TestConsoleBoard(Base):
         it cannot land later on a motion re-opened meanwhile. The rules case (a
         close naming an older opening is refused) is in rules.results.test.mjs."""
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         pg.evaluate("window.__store.offline(true)")
@@ -966,6 +1066,32 @@ class TestBoardLogic(Base):
             return b.buildHistory(polls, [], { results: {} }).entries.map((e) => e.id);""")
         self.assertEqual(r, ["old"])
 
+    def test_board_compare_skips_times_but_never_a_motion_id_ending_in_At(self):
+        r = self.board("""
+            const entry = (extra) => ({ pos: 0, number: '1', text: 'Motion', result: { outcome: 'pass', savedAt: ts(1) }, closedAt: ts(1), ...extra });
+            const board = (results, extra) => ({ v: 2, meeting: null, open: null, lastClosedId: null, changedAt: ts(1), results, ...extra });
+            return {
+              missingAt: b.sameBoard(board({ kQ7vAt: entry() }), board({})),
+              staleAt: b.sameBoard(board({ kQ7vAt: entry() }), board({ kQ7vAt: entry({ text: 'Old' }) })),
+              missingOther: b.sameBoard(board({ kQ7vA1: entry() }), board({})),
+              // times still left out: the board's, an entry's, a result's
+              times: b.sameBoard(board({ kQ7vAt: entry() }),
+                board({ kQ7vAt: entry({ closedAt: ts(9), result: { outcome: 'pass', savedAt: ts(9) } }) }, { changedAt: ts(9) })),
+              keyKept: Object.keys(b.canonical({ results: { xAt: 1 }, changedAt: 1 })),
+              idKept: Object.keys(b.canonical({ results: { xAt: 1 } }).results),
+              // a map keyed by option ids, deeper down, is compared too
+              optionKept: Object.keys(b.canonical({ results: { a: { result: { tally: { oAt: 2, o2: 1 } } } } }).results.a.result.tally),
+              // every named time field is still left out, wherever it is
+              namedTimes: b.canonical({ x: { changedAt: 1, closedAt: 1, savedAt: 1, openedAt: 1, startedAt: 1, endedAt: 1, createdAt: 1, keep: 1 } }),
+              // the entry patch compares an id-like key too, and still never touches a time
+              patch: b.boardPatch(board({ kQ7vAt: entry({ closedAt: ts(1) }) }), board({ kQ7vAt: entry({ text: 'New', closedAt: ts(9) }) }))
+                .map(([path]) => path.join('.')),
+              arity: b.canonical.length,
+            };""")
+        self.assertEqual(r, {"missingAt": False, "staleAt": False, "missingOther": False, "times": True,
+                             "keyKept": ["results"], "idKept": ["xAt"], "optionKept": ["o2", "oAt"],
+                             "namedTimes": {"x": {"keep": 1}}, "patch": ["results.kQ7vAt.text"], "arity": 1})
+
     def test_board_patch_keeps_times_and_writes_new_entries_whole(self):
         r = self.board("""
             const entry = (extra) => ({ pos: 0, number: null, text: 'Motion', kind: 'motion', threshold: 'majority', result: null,
@@ -1096,11 +1222,12 @@ class TestRevote(Base):
         text = pg.inner_text("#motion-history-list")
         self.assertIn("Re-opened", text)
         self.assertIn("Reason: Closed early by mistake.", text)
-        self.assertIn("Earlier count: Passed, 30 to 0 points, quorum 30 of 24", text)
+        self.assertIn("Earlier count: Passed, 30 to 0 points, quorum met: 30 voted, 24 needed", text)
         self.assertIn("Closed", text)
 
     def test_change_history_in_settings_with_the_typed_name(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         pg.click("#name-chip")                             # the name chip in the header
         pg.fill("#log-name", "Kyle")
         pg.click("#name-form button[type=submit]")
@@ -1270,6 +1397,7 @@ class TestVoteSending(Base):
         pg = self.page
         pg.clock.install()
         h.open_admin(pg, self.base)
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:2])
         pg.wait_for_timeout(300)
         h.tab(pg, "results")
@@ -1758,6 +1886,59 @@ class TestDatesInAnyZone(Base):
         toronto.wait_for_timeout(300)
         for pg in (toronto, london):
             self.assertNotIn("out of date", pg.inner_text("#banners"))
+
+
+
+class TestLegacyPassRule(Base):
+    """F273 (voting-23, G25): a motion made before voting upgrade step 3 has
+    no pass rule of its own. Its row, its Edit box and the board all say
+    "more in favour"; with Settings on two-thirds it must not be counted as
+    two-thirds when it is re-voted or, as an old draft, opened."""
+
+    TWO = {"v": 1, "weights": {"1": 1, "2": 0.5, "courtesy": 0}, "quorumPercent": 50, "threshold": "twoThirds",
+           "tieRule": "tie", "checkIn": True, "retentionYears": 7, "updatedAt": h.ts(NOW - 1000)}
+    console = TestConsoleBoard.console
+    live = TestConsoleBoard.live
+
+    def open_it(self, pg, pid):
+        h.tab(pg, "motions")
+        pg.click(f'#motion-list button[data-act="open"][data-id="{pid}"]')
+        pg.wait_for_function("p => (window.__store.get('polls/' + p) || {}).status === 'open'", arg=pid)
+        return h.get(pg, "polls/" + pid)
+
+    def test_revote_of_legacy_motion_keeps_its_pass_rule(self):
+        def seed(pg):
+            h.seed(pg, "config/settings", self.TWO)
+            seed_meeting(pg, startedAt=h.ts(NOW - 600000))
+            seed_closed_saved(pg, "c1", NOW - 300000, meetingId="m1", number="1")
+        pg = self.console(seed)
+        self.assertNotIn("threshold", h.get(pg, "polls/c1"))
+        h.tab(pg, "results")
+        pg.select_option("#results-selector select", "c1")
+        pg.wait_for_timeout(200)
+        pg.click("#r-revote")
+        pg.fill("#revote-reason", "Quorum was disputed.")
+        pg.click("#revote-go")
+        pg.wait_for_function("() => window.__store.get('polls/c1').supersededBy")
+        nid = h.get(pg, "polls/c1")["supersededBy"]
+        self.assertEqual(h.get(pg, "polls/" + nid)["threshold"], "majority")
+        pg.wait_for_selector(f'#motion-list button[data-act="open"][data-id="{nid}"]', state="attached")
+        p = self.open_it(pg, nid)
+        self.assertEqual(p["rule"]["threshold"], "majority")
+        self.assertEqual(self.live(pg)["open"]["threshold"], "majority")
+
+    def test_old_draft_opens_with_the_rule_it_shows(self):
+        def seed(pg):
+            h.seed(pg, "config/settings", self.TWO)
+            seed_meeting(pg, startedAt=h.ts(NOW - 600000))
+            h.seed(pg, "polls/pd", {"text": "Old draft", "order": 0, "status": "draft", "voteCount": 0,
+                                    "archived": False, "deleted": False, "meetingId": "m1"})
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        self.assertNotIn("Two-thirds", pg.inner_text("#motion-list"))
+        p = self.open_it(pg, "pd")
+        self.assertEqual((p["threshold"], p["rule"]["threshold"]), ("majority", "majority"))
+        self.assertEqual(p["rule"]["quorumPercent"], 50)
 
 
 if __name__ == "__main__":

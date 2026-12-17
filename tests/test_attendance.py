@@ -13,6 +13,7 @@ import harness as h
 from base import Base
 from test_saved_results import seed_open, wait_result, NOW
 from test_meetings import seed_meeting
+from test_choice import seed_choice
 
 
 def board(pg):
@@ -203,7 +204,7 @@ class TestCheckIn(Base):
         pg.wait_for_selector(".receipt-line")
         code_a = pg.inner_text(".receipt-line .receipt-code")
         pg.evaluate("window.confirm = () => true")
-        pg.click("#switch-voter")
+        h.switch_voter(pg)
         h.pick_voter(pg, b)
         pg.wait_for_selector(".checkin-card")                     # B has not checked in
         pg.click('button[data-ci="remote"]')
@@ -211,7 +212,7 @@ class TestCheckIn(Base):
         pg.click('button[data-c="against"]')
         pg.wait_for_selector(".receipt-line")
         self.assertNotEqual(pg.inner_text(".receipt-line .receipt-code"), code_a)
-        pg.click("#switch-voter")
+        h.switch_voter(pg)
         h.pick_voter(pg, a)
         pg.wait_for_selector('button[data-c="favour"][aria-pressed="true"]')
         self.assertIn("You voted In favour", pg.inner_text("#app"))
@@ -235,17 +236,21 @@ class TestCheckIn(Base):
         a = h.GROUP1[0]
         pg.click('button[data-ci="room"]')
         pg.wait_for_selector("text=Checked in: in the room.")
-        said = []
-        pg.once("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        # Asked on the page (voting-23), never in a browser box.
+        boxes = []
+        pg.on("dialog", lambda d: (boxes.append(d.message), d.dismiss()))
         pg.click("#change-name")
-        pg.wait_for_timeout(100)
-        self.assertEqual(len(said), 1)
-        self.assertIn(f"You checked in as {a}.", said[0])
-        self.assertIn("That check-in stays. Tell the chair", said[0])
+        pg.wait_for_selector("#name-ask-box")
+        said = pg.inner_text("#name-ask-box")
+        self.assertIn(f"You checked in as {a}.", said)
+        self.assertIn("That check-in stays. Tell the chair", said)
+        pg.click("#name-ask-no")
+        pg.wait_for_selector("#name-ask-box", state="detached")
         self.assertIn(f"Voting as {a}", pg.inner_text("#app"))   # Cancel keeps the name
-        pg.once("dialog", lambda d: d.accept())
         pg.click("#change-name")
+        pg.click("#name-ask-yes")
         pg.wait_for_selector("#search")
+        self.assertEqual(boxes, [])
         self.assertEqual(h.get(pg, f"meetings/m1/attendance/{h.slugify(a)}")["mode"], "room")
 
     def test_not_you_without_a_check_in_asks_nothing(self):
@@ -290,12 +295,16 @@ class TestReceipts(Base):
         pg.click('button[data-c="against"]')
         pg.wait_for_selector(".receipt-line")
         code = pg.inner_text(".receipt-line .receipt-code")
-        self.assertRegex(code, r"^[2-9A-HJ-NP-Z]{5}$")
+        # voting-23 (F106): five characters, a hyphen, five more
+        self.assertRegex(code, r"^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5}$")
         self.assertIn("Recorded: Against. Receipt", pg.inner_text(".receipt-line"))
         ballot = h.get(pg, f"polls/p1/votes/{h.slugify(h.GROUP1[0])}")
         # what the console computes from the stored ballot
-        console = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceipt('p1', v)", ballot)
+        console = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceiptFull('p1', v)", ballot)
         self.assertEqual(console, code)
+        # the first five characters are the code earlier releases showed
+        old = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceipt('p1', v)", ballot)
+        self.assertEqual(code[:5], old)
         pg.click('button[data-c="favour"]')                 # a change: a new receipt
         pg.wait_for_function(f"() => document.querySelector('.receipt-line').textContent.includes('In favour')")
         self.assertNotEqual(pg.inner_text(".receipt-line .receipt-code"), code)
@@ -318,6 +327,40 @@ class TestReceipts(Base):
         pg.wait_for_selector(".receipt-line")
         self.assertEqual(pg.inner_text(".receipt-line .receipt-code"), code)
 
+    def test_with_storage_refused_the_device_id_is_marked(self):
+        """F9 (voting-23): with no storage at all the device id lives only for
+        this page, so it starts "m-" and the console can say why a reload
+        looks like a second device."""
+        self.page.add_init_script("""for (const n of ['localStorage', 'sessionStorage'])
+            Object.defineProperty(window, n, { configurable: true,
+              get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });""")
+        pg = self.voter()
+        seed_open(pg, ballots=[])
+        board(pg)
+        h.pick_voter(pg, h.GROUP1[0])
+        pg.click('button[data-c="against"]')
+        pg.wait_for_selector(".receipt-line")
+        ids = h.get(pg, f"polls/p1/votes/{h.slugify(h.GROUP1[0])}")["sessionIds"]
+        self.assertEqual(len(ids), 1)
+        self.assertTrue(ids[0].startswith("m-"), ids)
+        self.assertLessEqual(len(ids[0]), 100)   # firestore.rules isSessionId
+
+    def test_with_only_local_storage_refused_a_reload_keeps_the_device_id(self):
+        """F9 (voting-23): sessionStorage still works in some browsers that
+        refuse localStorage; the device id kept there survives a reload, so
+        the same phone is not flagged as two."""
+        self.page.add_init_script("""Object.defineProperty(window, 'localStorage', { configurable: true,
+              get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });""")
+        pg = self.page
+        pg.goto(f"{self.base}/index.html")
+        pg.wait_for_function("() => window.__store !== undefined")
+        sid = "async () => (await import('./js/db.js?v=' + window.__V)).getSessionId()"
+        before = pg.evaluate(sid)
+        self.assertFalse(before.startswith("m-"), before)
+        pg.reload()
+        pg.wait_for_function("() => window.__store !== undefined")
+        self.assertEqual(pg.evaluate(sid), before)
+
     def test_vote_that_times_out_but_landed_is_shown_as_recorded(self):
         pg = self.page
         pg.clock.install()
@@ -338,7 +381,7 @@ class TestReceipts(Base):
         pg.wait_for_selector(".receipt-line")
         self.assertNotIn("not sent", pg.inner_text("#app"))
         self.assertEqual(pg.evaluate("localStorage.getItem('ed_bound')"), slug)
-        expected = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceipt('p1', v)", h.get(pg, f"polls/p1/votes/{slug}"))
+        expected = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceiptFull('p1', v)", h.get(pg, f"polls/p1/votes/{slug}"))
         self.assertEqual(pg.inner_text(".receipt-line .receipt-code"), expected)
 
     def test_vote_that_times_out_as_the_motion_closes_is_not_called_unsent(self):
@@ -426,6 +469,72 @@ class TestReceipts(Base):
         pg.evaluate("window.__store.unmute('polls/p1/votes')")
         pg.wait_for_selector("text=Your recorded vote was changed from another device. It now says In favour.")
 
+    def test_receipt_matches_takes_old_and_new_codes_only(self):
+        """F106: a five-character receipt from a phone of an earlier release
+        still checks; an empty or cut-short code never matches."""
+        pg = self.voter()
+        r = pg.evaluate("""async () => { const c = await import('./js/count.js?v=' + window.__V);
+            const v = { slug: 'pat-example', choice: 'pick', picks: ['o3', 'o1'], submissionCount: 2 };
+            const full = c.ballotReceiptFull('q1', v), old = c.ballotReceipt('q1', v);
+            const sorted = c.ballotReceiptFull('q1', { ...v, picks: ['o1', 'o3'] });
+            return { full, old, sorted, fullOk: c.receiptMatches(full, 'q1', v), oldOk: c.receiptMatches(old, 'q1', v),
+              empty: c.receiptMatches('', 'q1', v), part: c.receiptMatches(old.slice(0, 3), 'q1', v),
+              head: c.receiptMatches(full.slice(0, 8), 'q1', v), none: c.receiptMatches(undefined, 'q1', v),
+              other: c.receiptMatches(full, 'q2', v),
+              direct: c.receiptCodeFull('q1', 'pat-example', 'pick', ['o3', 'o1'], 2) }; }""")
+        self.assertRegex(r["full"], r"^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5}$")
+        self.assertEqual(r["full"][:5], r["old"])
+        self.assertEqual(r["direct"], r["full"])
+        self.assertEqual(r["sorted"][6:], r["full"][6:])     # the second part ignores the stored order of picks
+        self.assertTrue(r["fullOk"])
+        self.assertTrue(r["oldOk"])
+        for k in ("empty", "part", "head", "none", "other"):
+            self.assertFalse(r[k], k)
+
+    def test_check_compares_picks_not_only_the_code(self):
+        """F106: in a large election someone could change a colleague's picks
+        many times until the short code came out the same, and Check my
+        recorded vote said it matched. The phone now also compares what it
+        recorded, and names the picks."""
+        pg = self.voter()
+        opts = [{"id": f"o{i}", "label": f"Dr {chr(64 + i)}"} for i in range(1, 9)]
+        seed_choice(pg, seats=5, style="election", options=opts, optionIds=[o["id"] for o in opts])
+        board(pg)
+        slug = h.slugify(h.GROUP1[0])
+        h.pick_voter(pg, h.GROUP1[0])
+        for i in range(1, 6):
+            pg.click(f'button[data-pick="o{i}"]')
+        pg.click("#submit-picks")
+        pg.wait_for_selector(".receipt-line")
+        # Someone else changes the picks, and this phone's code is made to be
+        # the stored ballot's code (as if a search had found a ballot with the
+        # same code). The own-ballot watch does not hear it in time. The
+        # receipt's change count is made to match too, so only the picks
+        # comparison can tell the two apart.
+        pg.evaluate("window.__store.mute('polls/q1/votes')")
+        b = h.get(pg, f"polls/q1/votes/{slug}")
+        tampered = {**b, "picks": ["o2", "o6", "o7", "o8", "o3"], "submissionCount": 2}
+        h.seed(pg, f"polls/q1/votes/{slug}", tampered)
+        pg.evaluate("""async (v) => { const c = await import('./js/count.js?v=' + window.__V);
+            const r = JSON.parse(localStorage.getItem('ed_receipts'));
+            const set = (e) => { e.code = c.ballotReceipt('q1', v); if (c.ballotReceiptFull) e.full = c.ballotReceiptFull('q1', v);
+              e.n = v.submissionCount; };
+            set(r.q1); Object.values(r.q1.bySlug || {}).forEach(set);
+            localStorage.setItem('ed_receipts', JSON.stringify(r)); }""", tampered)
+        pg.click("button[data-check='q1']")
+        pg.wait_for_selector("text=It does not match this phone's receipt. Please tell leadership.")
+        self.assertNotIn("It matches", pg.inner_text("#app"))
+        # The watch hears it; a new vote, checked, names the picks it found.
+        pg.evaluate("window.__store.unmute('polls/q1/votes')")
+        pg.wait_for_selector("text=Your recorded vote was changed from another device.")
+        for i in (1, 3, 5):
+            pg.click(f'button[data-pick="o{i}"]')
+        pg.click("#submit-picks")
+        pg.wait_for_selector("button[data-check='q1']")
+        pg.click("button[data-check='q1']")
+        pg.wait_for_selector("text=It matches this phone's receipt.")
+        self.assertIn("Recorded under your name: Dr A, Dr C, Dr E. It matches", pg.inner_text("#app"))
+
     def test_check_my_vote_after_close_points_to_the_receipt(self):
         """Checked just as the chair closes, before this phone heard of it: the
         ballot read is refused (closed ballots are Admin only), which is normal,
@@ -504,6 +613,43 @@ class TestLeadershipAttendance(Base):
         acts = [v["text"] for k, v in h.store(pg).items() if k.startswith("log/") and v["action"] == "attendance"]
         self.assertEqual(sorted(acts), ["Added to attendance: Lee Testname (in the room)", "Removed from attendance: Sam Sample"])
 
+    def test_checked_in_but_not_voted_is_named_before_close(self):
+        """F375 (voting-23, G55): quorum counts ballots (Abstain included),
+        never check-ins. With 30 eligible people checked in and 13 ballots,
+        the count is unchanged ("No quorum") and the console says so plainly
+        and asks the room to vote or tap Abstain before Close."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            h.seed_ballots(pg, "p1", h.GROUP1[:10], choice="favour")
+            h.seed_ballots(pg, "p1", h.GROUP1[10:13], choice="against")
+            seed_open(pg, ballots=[], meetingId="m1")
+            for n in h.GROUP1[:30]:
+                h.seed(pg, f"meetings/m1/attendance/{h.slugify(n)}", {"name": n, "slug": h.slugify(n), "mode": "room", "sessionId": "s-" + h.slugify(n), "at": h.ts(NOW)})
+            # a write-in has no points: never counted as checked in for quorum
+            h.seed(pg, "meetings/m1/attendance/zed-locum", {"name": "Zed Locum", "slug": "zed-locum", "mode": "room", "sessionId": "s-z", "at": h.ts(NOW)})
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        pg.wait_for_selector("#results-body :text('checked in but only')")
+        body = pg.inner_text("#results-body")
+        self.assertIn("30 checked in but only 13 voted. Ask everyone present to vote or tap Abstain before you close.", body)
+        self.assertIn("Only ballots count toward quorum, Abstain included. Anyone present who does not tap is not counted.",
+                      pg.text_content("#results-body .quorum .info-pop"))
+        self.assertEqual(h.outcomes(body), ["No quorum: cannot pass"])     # the count is unchanged
+
+    def test_no_check_in_hint_when_too_few_checked_in(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_open(pg, ballots=h.GROUP1[:5], meetingId="m1")
+            for n in h.GROUP1[:10]:
+                h.seed(pg, f"meetings/m1/attendance/{h.slugify(n)}", {"name": n, "slug": h.slugify(n), "mode": "room", "sessionId": "s-" + h.slugify(n), "at": h.ts(NOW)})
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        pg.wait_for_selector("#results-body .quorum")
+        pg.wait_for_timeout(300)
+        body = pg.inner_text("#results-body")
+        self.assertIn("Only ballots count toward quorum", pg.text_content("#results-body .quorum .info-pop"))
+        self.assertNotIn("checked in but only", body)
+
     def test_remote_shows_in_voters_tab(self):
         def seed(pg):
             seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
@@ -539,7 +685,14 @@ class TestLeadershipAttendance(Base):
         h.tab(pg, "results")
         with pg.expect_download() as dl:
             pg.click("#meeting-export")
-        rows = h.sheet_rows(zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes())), 4)   # Attendance
+        zf = zipfile.ZipFile(io.BytesIO(dl.value.path().read_bytes()))
+        # voting-23 (F106): the Ballots sheet carries the full receipt code
+        ballots = h.sheet_rows(zf, 3)
+        kim = next(r for r in ballots[1:] if r[2] == "Kim Third")
+        want = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceiptFull('p1', v)", h.get(pg, "polls/p1/votes/kim-third"))
+        self.assertEqual(kim[ballots[0].index("Receipt")], want)
+        self.assertRegex(want, r"^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{5}$")
+        rows = h.sheet_rows(zf, 4)   # Attendance
         col = rows[0].index("Same phone as")
         by_name = {r[0]: r for r in rows[1:]}
         self.assertEqual(by_name["Pat Example"][col], "Sam Sample (check-in)")
@@ -550,7 +703,10 @@ class TestLeadershipAttendance(Base):
         pg = self.console(lambda pg: seed_meeting(pg))
         pg.click("#open-settings")
         self.assertTrue(pg.is_checked("#check-in"))
+        # voting-23 (F206): the box says it is for meetings added later
+        self.assertIn("New meetings", pg.inner_text("label:has(#check-in)"))
         pg.uncheck("#check-in")
+        pg.once("dialog", lambda d: d.accept())      # Save lists the change and asks
         pg.click("#settings-save")
         pg.wait_for_function("() => (window.__store.get('config/settings') || {}).checkIn === false")
         h.tab(pg, "meeting")

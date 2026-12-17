@@ -42,7 +42,8 @@ let TX_FAIL = null;         // { code, n }: the next n transactions fail with co
 let BEFORE_COMMIT = null;   // run before each transaction attempt's stale check (beforeCommit)
 let LOSE_REPLY = 0;         // the next n transactions that write land, then run again (loseReply)
 let APPLY_FAIL = null;      // the next batch lands, then is refused with this code (applyThenFail)
-const LATENCY = 2;          // ms before a write is confirmed by the "server"
+let LATENCY = 2;            // ms before a write is confirmed by the "server" (latency)
+let TX_LATENCY = 0;         // ms a transaction's answer takes to come back (latency)
 
 const INC = Symbol("inc");
 const TS = Symbol("ts");
@@ -244,6 +245,7 @@ function flush() {
       if (p.failAfter) { const code = p.failAfter; done.push(() => p.reject(err(code, `${code}: the batch was sent again`))); }
       else done.push(() => p.resolve());
     } catch (e) { done.push(() => p.reject(e)); }
+    done.push(() => p.settle());
   }
   recomputeLocal();
   notify();
@@ -254,7 +256,9 @@ function enqueue(ops, isBatch) {
   const failAfter = isBatch && APPLY_FAIL ? APPLY_FAIL : null;
   if (failAfter) APPLY_FAIL = null;
   return new Promise((resolveP, rejectP) => {
-    PENDING.push({ ops, resolve: resolveP, reject: rejectP, failAfter });
+    const entry = { ops, resolve: resolveP, reject: rejectP, failAfter };
+    entry.done = new Promise((r) => { entry.settle = r; });
+    PENDING.push(entry);
     recomputeLocal();
     notify();
     scheduleFlush();
@@ -479,12 +483,21 @@ export function writeBatch() {
   return b;
 }
 
+// Resolves once every write waiting now has been answered by the "server"
+// (landed or refused), as the real SDK does; later writes are not waited for.
+// Offline it waits until the connection is back.
+export function waitForPendingWrites() {
+  return Promise.all(PENDING.map((p) => p.done)).then(() => undefined);
+}
+
 // Transactions read from the server and commit straight to it. Like the real
 // SDK they fail at once when offline (never queued), and are re-run if a
 // document they read changed before they committed.
 export async function runTransaction(db, fn) {
   if (TX_FAIL && TX_FAIL.n > 0) {
     TX_FAIL.n--;
+    // null: a plain error with no code, as a bug in the page's own code throws.
+    if (TX_FAIL.code === null) throw new TypeError("x.y is not a function");
     throw err(TX_FAIL.code, `Transaction failed: ${TX_FAIL.code}`);
   }
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -505,6 +518,8 @@ export async function runTransaction(db, fn) {
       delete: (ref) => { ops.push({ type: "delete", path: ref.__path }); return tx; },
     };
     const r = await fn(tx);
+    // Slow Wi-Fi (latency): the commit's round trip.
+    if (TX_LATENCY) await new Promise((res) => setTimeout(res, TX_LATENCY));
     if (OFFLINE) throw err("unavailable", "Transaction failed: the client is offline.");
     if (BEFORE_COMMIT) BEFORE_COMMIT();
     let stale = false;
@@ -584,7 +599,8 @@ window.__store = {
     STALE = prefix ? { prefix, docs: new Map([...cloneMap(LOCAL)].filter(([p]) => under(p, prefix))) } : null;
   },
   // The next n transactions fail at once with this code ("aborted",
-  // "failed-precondition", ...), as the SDK throws after its own retries.
+  // "failed-precondition", ...), as the SDK throws after its own retries;
+  // null throws a plain TypeError (a fault in the page itself, no code).
   failTx: (code, n = 1) => { TX_FAIL = { code, n }; },
   // fn() runs in every transaction attempt after its reads and before its
   // stale check (another device's write landing meanwhile); null ends it.
@@ -597,6 +613,10 @@ window.__store = {
   // the SDK sends again on reconnect is refused ("permission-denied": its
   // change-log entry already exists), so its promise fails with this code.
   applyThenFail: (code = "permission-denied") => { APPLY_FAIL = code; },
+  // Slow Wi-Fi: plain writes and batches are confirmed, and transactions
+  // commit, this many ms later (default 2 ms for writes, none for
+  // transactions). Snapshots and reads are not slowed.
+  latency: (ms) => { LATENCY = Math.max(0, Number(ms) || 0); TX_LATENCY = LATENCY; },
   pending: () => PENDING.length,
   // Documents delivered to the page by reads and snapshots (not from the cache).
   reads: (prefix = "") => READS.filter((p) => p.startsWith(prefix)).length,

@@ -9,6 +9,14 @@
 // passwords in a window pause that account, and then even the right password is
 // refused. Time is simulated too (Date.now), so a 20-minute meeting runs in a second.
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+
+// The page's SHA-256 (crypto.subtle, signin-guard.js tagOf) answers at once here:
+// the real one finishes on its own clock, and simulated time would run on meanwhile.
+Object.defineProperty(globalThis.crypto.subtle, "digest", { value: async (alg, data) => {
+  const b = createHash("sha256").update(data).digest();
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+} });
 
 const V = readFileSync(new URL("../../version.txt", import.meta.url), "utf8").trim();
 const args = JSON.parse(process.argv[2] || "{}");
@@ -114,22 +122,34 @@ async function openPage(dev) {
 //         year's), then asks the chair (1 to 3 minutes) and types it.
 // hammer: worst case: a browser that refuses storage, reloads before every try
 //         (so no wait holds), a new wrong guess every 4 to 8 s for 20 minutes.
+// mis:    the chair announced the password with one letter wrong and corrects it
+//         after SIM_CORRECT (5 minutes): until then everyone types the wrong one,
+//         and after a "just refused" reloads with chance SIM_RELOAD (0.15). Some
+//         phones (SIM_SAVED, 0.3) saved the wrong one and fill it in once after
+//         the correction; then everyone types the right one.
+// early+2: two hammers from the start, the room 8 to 11 minutes later (a QR code
+//         shown long before the meeting).
 const SCENARIOS = {
   normal: { n: 70, arrive: 180e3, mix: { right: 0.85, stale: 0.10, unsure: 0.05 }, typo: 0.10, hammers: 0 },
   change: { n: 70, arrive: 120e3, mix: { right: 0.35, stale: 0.50, unsure: 0.15 }, typo: 0.15, hammers: 0 },
   rush: { n: 70, arrive: 20e3, mix: { right: 0.35, stale: 0.50, unsure: 0.15 }, typo: 0.25, hammers: 0 },
   "change+2": { n: 70, arrive: 120e3, mix: { right: 0.35, stale: 0.50, unsure: 0.15 }, typo: 0.15, hammers: 2 },
   "change+5": { n: 70, arrive: 120e3, mix: { right: 0.35, stale: 0.50, unsure: 0.15 }, typo: 0.15, hammers: 5 },
+  "early+2": { n: 70, arrive: 180e3, arriveFrom: 480e3, mix: { right: 0.85, stale: 0.10, unsure: 0.05 }, typo: 0.10, hammers: 2 },
+  mis: { n: 70, arrive: 60e3, mix: { right: 1, stale: 0, unsure: 0 }, typo: 0.10, hammers: 0, mis: true },
 };
 const SC = SCENARIOS[args.scenario || "normal"];
 const GIVE_UP = 20 * 60e3;
 const GUESSES = [OLD, "Old-Pass-26", "Right-Pass-25", "MGH-ED-2026"];
+const MIS = "Right-pass-26";   // the announced password, one letter wrong
+const CORRECT = clock + Number(process.env.SIM_CORRECT || 300e3);
+const RELOAD = Number(process.env.SIM_RELOAD ?? 0.15), SAVED = Number(process.env.SIM_SAVED ?? 0.3);
 const people = [];
 for (let i = 0; i < SC.n; i++) {
   const x = R();
-  const kind = x < SC.mix.right ? "right" : x < SC.mix.right + SC.mix.stale ? "stale" : "unsure";
+  const kind = SC.mis ? "mis" : x < SC.mix.right ? "right" : x < SC.mix.right + SC.mix.stale ? "stale" : "unsure";
   const guesses = GUESSES.slice(0, 1 + Math.floor(R() * 3)).sort(() => R() - 0.5);
-  people.push({ dev: `p${i}`, kind, arrive: R() * SC.arrive, typo: SC.typo, guesses, refused: R() < 0.05, s: {} });
+  people.push({ dev: `p${i}`, kind, arrive: (SC.arriveFrom || 0) + R() * SC.arrive, typo: SC.typo, guesses, refused: R() < 0.05, saves: R() < SAVED, s: {} });
 }
 for (let i = 0; i < SC.hammers; i++) people.push({ dev: `h${i}`, kind: "hammer", arrive: R() * 60e3, refused: true, s: {} });
 for (const p of people) stores.set(p.dev, makeStore(p.refused));
@@ -156,11 +176,15 @@ function decide(p, last) {
       }
       return { value: byHand(p) };
     case "hammer": return { value: "guess-" + Math.floor(R() * 1e9).toString(36), reload: true };
+    case "mis":
+      if (clock < CORRECT) return { value: MIS, reload: last === "local" && R() < RELOAD };
+      if (p.saves && !s.filledOnce) { s.filledOnce = true; return { value: MIS, filled: true }; }
+      return { value: byHand(p) };
   }
 }
 const think = (p) => (p.kind === "hammer" ? between(4e3, 8e3) : between(3e3, 10e3));
 function kindOf(msg, words) {
-  if (msg.startsWith("That's the password that was just refused")) return "local";
+  if (msg.startsWith("That's the password that was just refused") || msg.startsWith("Two ED accounts refused this password")) return "local";
   if (msg.startsWith("Your phone filled in a saved password")) return "filled";
   if (msg.includes("Sign-in is paused")) return "paused";
   if (msg.startsWith(words.wrong)) return "wrong";
@@ -236,5 +260,5 @@ console.log(JSON.stringify({
   googleCalls: G.calls, googleWrong: G.wrong, googleRefusedPaused: G.refusedPaused,
   accountsPaused: accts.filter((a) => a.pauses > 0).length, maxPausedAtOnce: maxPaused,
   pausedAccountMinutes: Math.round(pausedMin), mostWrongOnOneAccount: Math.max(...accts.map((a) => a.wrong)),
-  pageLoads: pages, reports: globalThis.__simReports || 0,
+  pageLoads: pages, reports: globalThis.__simReports || 0, badReports: globalThis.__simBadReports || 0,
 }));

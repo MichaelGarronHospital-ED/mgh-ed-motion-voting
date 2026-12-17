@@ -9,17 +9,18 @@
 //  never after the motion closes. Coming back to the page (unlocked, back from
 //  another app, back online) reads the board once from the server.
 // ============================================================================
-import { slugify } from "./roster.js?v=voting-22";
-import { ORG_NAME } from "./config.js?v=voting-22";
+import { personSlug, nameProblem } from "./roster.js?v=voting-23";
+import { ORG_NAME } from "./config.js?v=voting-23";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
   countOnce, outcomeWords, outcomeKind, localDate, tsMillis, checkIn, getOwnBallot,
-  receiptCode, ballotReceipt, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
+  receiptCode, receiptCodeFull, receiptMatches, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
   leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState, rosterWriteins, isBusy,
-} from "./db.js?v=voting-22";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-22";
-import { signInGuard, holdButton, watchFilled, ED_WORDS } from "./signin-guard.js?v=voting-22";
+  findPersonTyped, likelyPeople, nameMatches, tidyPersonName, isRemoved, listedPeople,
+} from "./db.js?v=voting-23";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-23";
+import { signInGuard, holdButton, watchFilled, watchCapsLock, ED_WORDS } from "./signin-guard.js?v=voting-23";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
@@ -94,7 +95,9 @@ let earlier = { state: "idle" };   // "Show earlier results"
 const stale = new Map();        // motion id -> { timer, state, result } for a late result
 
 // What this phone sent (kept on the phone, last 50 motions): pollId -> { slug,
-// choice, at, code, n, picks, bySlug }. Since voting-21 every name used on this
+// choice, at, code, full, n, picks, bySlug }. code: the five-character receipt
+// earlier releases showed (an open tab of one still reads it); full: the
+// receipt shown since voting-23 (count.js receiptCodeFull). Since voting-21 every name used on this
 // phone keeps its own receipt in bySlug (a shared phone: the second person's
 // vote no longer replaces the first's). The top level is the newest one, as
 // before, so a tab of the previous release still reads it. Read through receiptFor.
@@ -120,7 +123,8 @@ function bySlugOf(e) {
 }
 function keepReceipt(pollId, slug, choice, picks, count) {
   const r = receipts();
-  const entry = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count), n: count || 1 };
+  const entry = { slug, choice, at: Date.now(), code: receiptCode(pollId, slug, choice, picks, count),
+    full: receiptCodeFull(pollId, slug, choice, picks, count), n: count || 1 };
   if (picks) entry.picks = picks;
   r[pollId] = { ...entry, bySlug: { ...bySlugOf(r[pollId]), [slug]: entry } };
   ls.set("ed_receipts", JSON.stringify(newest50(r)));
@@ -243,7 +247,10 @@ document.addEventListener("visibilitychange", () => {
   recheckBoard();
 });
 window.addEventListener("pageshow", (e) => { if (e.persisted) recheckBoard(); });
-window.addEventListener("online", () => { recheckBoard(); });
+window.addEventListener("online", () => { recheckBoard(); render(); });
+// Before the first board, the wait says "Still connecting" while the phone is
+// online and "No connection" while it is not (voting-23, G82).
+window.addEventListener("offline", () => render());
 
 // ---- another version on the site (voting-21) -----------------------------------
 // A tab left open between meetings would keep running old code. The page says
@@ -402,11 +409,18 @@ function signedOutAgain() {
 }
 
 // ---- the ED password ---------------------------------------------------------
-// Voting needs the ED password once per device; Firebase remembers the sign-in,
-// so after that a voter scans the QR code and goes straight to the ballot. A
+// Voting needs the ED password; Firebase remembers the sign-in for a while, per
+// browser, so a voter who signed in recently scans the QR code and goes
+// straight to the ballot. iPhones clear a site's saved data after about 7 days
+// without a visit, and a link opened inside Outlook, Teams or Gmail has its own
+// storage, so most voters enter the password again at each monthly meeting. A
 // leadership session in the same browser also counts (see db.js). Data starts
 // only once someone is signed in: the rules refuse everyone else.
 let member = null, authKnown = false, started = false;
+// Firebase has not said yet whether this phone is signed in: after 8 s the
+// wait says it is taking longer (voting-23, G82).
+let authSlow = false;
+setTimeout(() => { if (!authKnown) { authSlow = true; render(); } }, 8000);
 watchMember((u) => {
   member = u; authKnown = true;
   if (u && !started) { started = true; startData(); gate.flush(); }   // failed sign-ins noted earlier on this device
@@ -443,7 +457,11 @@ function render() {
   watchSilence();
   watchOwn();
   if (!authKnown || !member || !me) trackShown(null);
-  if (!authKnown) { lastHtml = null; app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...</p></div>`; return; }
+  if (!authKnown) {
+    lastHtml = null;
+    app.innerHTML = `<div class="card"><p class="ed-hint center">Checking sign-in...${authSlow ? " This is taking longer than usual. Keep this page open." : ""}</p></div>`;
+    return;
+  }
   // The password screen is drawn once: a redraw would empty the box being typed in.
   if (!member) { if (lastHtml !== "gate" || !document.getElementById("edgate")) { lastHtml = "gate"; app.innerHTML = gateHTML(); wireGate(); } return; }
   if (!me) {
@@ -521,10 +539,11 @@ function gateHTML() {
       <label class="ed-label" for="edpw">ED password
         <input class="ed-field" id="edpw" name="password" type="password" autocomplete="current-password" aria-describedby="edpw-help" required />
       </label>
+      <p class="ed-hint hide" id="edpw-caps">Caps Lock is on.</p>
       <p class="ed-hint" id="edpw-help">Not working on iPhone? Clear the box, type the password by hand, then tap Save when your phone offers.</p>
       <p id="ederr" class="ed-error err hide" role="alert"></p>
       <button id="edgo" class="ed-btn ed-btn-filled" type="submit">Continue</button>
-      <p class="ed-hint">This device remembers it, so you only enter it once.</p>
+      <p class="ed-hint">This browser keeps you signed in for a while. iPhones forget after about a week without a visit, so keep the password handy for each meeting.</p>
     </form>
   </div></div>`;
 }
@@ -533,6 +552,7 @@ function wireGate() {
   const btn = document.getElementById("edgo");
   const say = (msg) => { err.innerHTML = icon("alert", 18) + `<span>${escapeHtml(msg)}</span>`; err.classList.remove("hide"); };
   const filled = watchFilled(pw);   // a saved password the phone filled in (signin-guard.js)
+  watchCapsLock(pw, document.getElementById("edpw-caps"));
   pw.focus();
   // A wait from an earlier try (a reload, or the projector on this device) still holds.
   const waiting = gate.pending(ED_WORDS);
@@ -554,17 +574,17 @@ function pickerHTML() {
     <p class="notice name-note">${icon("alert", 20)}<span>${escapeHtml(nameNote)}</span></p>` : ""}
     <p class="notice">${icon("warn", 20)}<span>Choose <strong>your own name only</strong> and vote once. Votes are linked to your name and device and checked for duplicates.</span></p>
     <label class="ed-label" for="search">Find your name
-      <input class="ed-field" id="search" type="text" placeholder="Start typing your name" autocomplete="off" />
+      <input class="ed-field" id="search" type="text" placeholder="Start typing your name" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" />
     </label>
     <div id="name-confirm" class="card-inset stack-sm name-confirm hide" role="group" aria-labelledby="name-ask"></div>
     <ul id="namelist" class="namelist" aria-label="Physicians"></ul>
     <button id="writein-btn" type="button" class="ed-btn ed-btn-plain linkbtn" aria-expanded="false" aria-controls="writein-box">My name isn't listed</button>
     <div id="writein-box" class="hide stack">
       <label class="ed-label" for="writein">Type your full name
-        <input class="ed-field" id="writein" type="text" placeholder="First Last" autocomplete="off" />
+        <input class="ed-field" id="writein" type="text" placeholder="First Last" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" maxlength="80" />
       </label>
       <button id="writein-confirm" type="button" class="ed-btn ed-btn-filled"${rosterReady ? "" : " disabled"}>Continue</button>
-      <p class="ed-hint">New names are added to the record for leadership to review.</p>
+      <p class="ed-hint">Admin checks new names before their vote counts.</p>
     </div>
   </div>`;
 }
@@ -576,10 +596,12 @@ function renderNames(filter = "") {
       ? "The list has not loaded yet. Check your connection." : "Loading the list of names..."}</li>`;
     return;
   }
-  const f = filter.trim().toLowerCase();
-  const list = currentRoster().filter((p) => p.name.toLowerCase().includes(f));
+  // Accents folded on both sides (voting-23): "helene" finds "Hélène Côté".
+  // Each typed word starts a word of the name, "Dr" and punctuation ignored
+  // (voting-23, G5): "Example, Pat" and "Dr Example" find Pat Example.
+  const list = currentRoster().filter((p) => nameMatches(filter, p.name));
   el.innerHTML = list.length
-    ? list.map((p) => `<li data-slug="${escapeHtml(p.slug)}"><button type="button" class="name">${escapeHtml(p.name)}</button></li>`).join("")
+    ? list.map((p) => `<li data-slug="${escapeHtml(p.slug)}"><button type="button" class="name notranslate" translate="no">${escapeHtml(p.name)}</button></li>`).join("")
     : `<li class="none">No match. Use “My name isn't listed” below.</li>`;
 }
 // Said when typing pauses: how many names match the search box.
@@ -634,12 +656,32 @@ function wirePicker() {
   });
   document.getElementById("writein-confirm").addEventListener("click", () => {
     if (!rosterReady) return;
-    const name = document.getElementById("writein").value.trim();
+    const typed = document.getElementById("writein").value.trim();
+    // Tidied first (voting-23, G5): "Example, Pat" is "Pat Example", and a
+    // leading "Dr" goes, so a listed physician is never a new name.
+    const name = tidyPersonName(typed);
     if (name.length < 3) { notify("Please type your full name."); return; }
-    const slug = slugify(name);
-    const p = rosterPerson(slug);
-    if (p) askName({ name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false }, null);
-    else askName({ name, slug, group: "writein", weight: 0, isWriteIn: true }, null);
+    // Another alphabet, hidden marks, nothing to key it by, or too long for the
+    // database: say why now, not "No connection" at the vote (voting-23).
+    // A listed name, however it is written, is that person (findPersonTyped:
+    // also one stored under its key from before voting-23).
+    const p = findPersonTyped(typed);
+    const bad = p && (p.name === name || p.name === typed) ? null : nameProblem(name, { max: 80 });
+    if (bad) { notify(bad); return; }
+    const slug = personSlug(name);   // a respelled name's kept key (voting-23)
+    // A write-in given a category before voting-23 (writeIn: true) stays a
+    // write-in under its stored key, as it voted then: its category counts
+    // there. Its name as stored, else as typed (the text that gave the key).
+    const listed = (q) => (q.writeIn
+      ? { name: q.name !== q.slug ? q.name : typed, slug: q.slug, group: "writein", weight: 0, isWriteIn: true }
+      : { name: q.name, slug: q.slug, group: q.group, weight: q.weight, isWriteIn: false });
+    const writeIn = { name, slug, group: "writein", weight: 0, isWriteIn: true };
+    if (p) { askName(listed(p), null); return; }
+    // A name that looks like a listed one asks "Is this you?" first: only
+    // "No, I'm not on the list" makes a write-in. Write-ins with a category
+    // only by a stored name (one known only by its key has no name to show).
+    const like = likelyPeople(name, listedPeople().filter((q) => !q.writeIn || q.name !== q.slug))[0];
+    askName(like ? listed(like) : writeIn, null, like ? writeIn : null);
   });
 }
 // A tap on a name asks first, in large type: the name next to yours is one
@@ -653,11 +695,18 @@ let askedAt = 0;   // when the "Vote as" question last appeared (0: not showing)
 // question appears those taps are ignored: the question keeps the name tapped
 // first (fix round 4).
 function justAsked() { return askedAt > 0 && Date.now() - askedAt < YES_WAIT_MS; }
-function askName(v, fromSlug) {
+// orElse (voting-23, G5): the write-in a typed name would be when it only
+// looks like the listed name v: the question is "Is this you: <Name>?" and
+// "No, I'm not on the list" votes as the typed name.
+function askName(v, fromSlug, orElse) {
   const box = document.getElementById("name-confirm");
   if (!box) return;
   if (!box.classList.contains("hide") && justAsked()) return;
-  box.innerHTML = `<p class="ask" id="name-ask">Vote as <strong>${escapeHtml(v.name)}</strong>?</p>
+  box.innerHTML = orElse
+    ? `<p class="ask" id="name-ask">Is this you: <strong class="notranslate" translate="no">${escapeHtml(v.name)}</strong>?</p>
+    <div class="row"><button type="button" id="name-yes" class="ed-btn ed-btn-filled" data-wait="1">Yes, that's me</button>
+      <button type="button" id="name-no" class="ed-btn ed-btn-plain" data-wait="1">No, I'm not on the list</button></div>`
+    : `<p class="ask" id="name-ask">Vote as <strong class="notranslate" translate="no">${escapeHtml(v.name)}</strong>?</p>
     <div class="row"><button type="button" id="name-yes" class="ed-btn ed-btn-filled" data-wait="1">Yes, that's me</button>
       <button type="button" id="name-back" class="ed-btn ed-btn-plain">Pick again</button></div>`;
   box.classList.remove("hide");
@@ -666,8 +715,10 @@ function askName(v, fromSlug) {
   // aria-disabled, so a screen reader landing on it never hears "dimmed" or
   // "disabled" (data-wait only tells the tests when the wait is over).
   const yes = document.getElementById("name-yes");
-  setTimeout(() => yes.removeAttribute("data-wait"), YES_WAIT_MS);
+  const no = document.getElementById("name-no");
+  setTimeout(() => { yes.removeAttribute("data-wait"); if (no) no.removeAttribute("data-wait"); }, YES_WAIT_MS);
   yes.addEventListener("click", () => { if (!justAsked()) setVoter(v); });
+  if (no) { no.addEventListener("click", () => { if (!justAsked()) setVoter(orElse); }); yes.focus(); return; }
   document.getElementById("name-back").addEventListener("click", () => {
     askedAt = 0;
     box.classList.add("hide"); box.innerHTML = "";
@@ -692,6 +743,7 @@ function setVoter(v) {
 // A new name on this phone: messages about the last name's vote or check-in
 // are not this person's.
 function nameChanged() {
+  nameAsk = null;
   voteMsg = null; checkInMsg = ""; checkInAgain = false; checks.clear();
   voterTab = "vote"; clearDraft(); nameNote = "";
 }
@@ -707,7 +759,23 @@ function deviceBound() { return ls.get("ed_bound"); }
 // non-physician would only type it again): voteBody says where it stands.
 // Not while a vote is on its way: its lock and receipt follow it.
 function checkMe() {
-  if (!me || !me.slug || !rosterReady || sending || sendingTap) return;
+  if (!me || !rosterReady || sending || sendingTap) return;
+  // A write-in an older page took that the database never takes (voting-23):
+  // no English letter (an empty key) or too long. Every vote under it failed
+  // as "No connection"; ask again, saying why.
+  if (me.isWriteIn && (!me.slug || me.slug.length > 100 || String(me.name || "").length > 200)) {
+    dropName(me.slug ? "Please type just your first and last name." : "Please type your name in English letters.");
+    return;
+  }
+  if (!me.slug) return;
+  // Admin matched this write-in to a listed person (voting-23, G5: "Same
+  // person as"): the phone becomes that person, as if the name were picked.
+  if (me.isWriteIn) {
+    const wi = rosterWriteins();
+    const w = own1(wi, me.slug) ? wi[me.slug] : null;
+    const to = w && w.status === "same" && typeof w.as === "string" ? rosterPerson(w.as) : null;
+    if (to) { matchedTo(to, Array.isArray(w.moved) ? w.moved : []); return; }
+  }
   const p = rosterPerson(me.slug);
   if (p && me.isWriteIn) {
     me = { name: p.name, slug: p.slug, group: p.group, weight: p.weight, isWriteIn: false };
@@ -715,6 +783,31 @@ function checkMe() {
   } else if (!p && !me.isWriteIn) {
     dropName("Your name was changed on the list. Please find your name again.");
   }
+}
+// The write-in on this phone is the listed person `to`: the name, the lock
+// and the receipts of the motions whose ballot Admin moved (moved: their ids)
+// follow. A closed motion's ballot stays under the typed name, so its receipt does too.
+function matchedTo(to, moved) {
+  const was = me.slug;
+  me = { name: to.name, slug: to.slug, group: to.group, weight: to.weight, isWriteIn: false };
+  ls.set("ed_voter", JSON.stringify(me));
+  if (deviceBound() === was) ls.set("ed_bound", to.slug);
+  const r = receipts();
+  let changed = false;
+  moved.forEach((pid) => {
+    const e = receiptFor(pid, was, r);
+    if (!e) return;
+    const entry = { ...e, slug: to.slug, code: receiptCode(pid, to.slug, e.choice, e.picks, e.n || 1),
+      full: receiptCodeFull(pid, to.slug, e.choice, e.picks, e.n || 1) };
+    delete entry.bySlug;
+    const by = bySlugOf(r[pid]);
+    delete by[was];
+    r[pid] = { ...entry, bySlug: { ...by, [to.slug]: entry } };
+    changed = true;
+  });
+  if (changed) ls.set("ed_receipts", JSON.stringify(r));
+  checks.clear();
+  notify(`Admin matched you to ${to.name}.`);
 }
 // Back to the picker: the name goes, and the lock if it is this name's.
 function dropName(note) {
@@ -727,6 +820,13 @@ function dropName(note) {
 // to the list), or still new. Points are never mentioned to voters.
 function writeinNote() {
   if (!rosterReady || !me.isWriteIn || rosterPerson(me.slug)) return "";
+  // A physician taken off the list who typed their name (voting-23, G26):
+  // the vote is sent as a write-in at 0 points, and Admin sees it for Restore.
+  if (isRemoved(me.slug)) {
+    const t = "Your name was taken off the voters' list. Tell the chair now so your vote counts.";
+    sayOnce("writein", t);
+    return `<div class="notice writein-note">${icon("alert", 20)}<span>${t}</span></div>`;
+  }
   const wi = rosterWriteins();
   if (own1(wi, me.slug) && wi[me.slug] && wi[me.slug].status === "dismissed") {
     sayOnce("writein", "Your name is not on the physicians list. If you are on it under another spelling, tap Find my name.");
@@ -734,6 +834,8 @@ function writeinNote() {
       <button type="button" id="find-name" class="ed-btn ed-btn-tinted btn-sm">Find my name</button></span></div>`;
   }
   sayOnce("writein", "");
+  // Given a category before voting-23: already counted, nothing to review.
+  if (resolvedPerson(me.slug).group !== "writein") return "";
   return `<p class="ed-hint writein-note">Your name is new to the list. ED leadership will review it.</p>`;
 }
 
@@ -778,12 +880,18 @@ function voteBody() {
   // confirmed before it is used ("Vote as <Name>?"), so a mis-tap is caught
   // before the first vote. The console marks a phone used for more than one name.
   const bound = deviceBound();
-  const head = `<div class="voter-line"><span class="ed-muted">Voting as <strong>${escapeHtml(me.name)}</strong></span>
+  const head = `<div class="voter-line"><span class="ed-muted">Voting as <strong class="notranslate" translate="no">${escapeHtml(me.name)}</strong></span>
     ${bound ? `<button type="button" id="switch-voter" class="ed-btn ed-btn-plain linkbtn">Switch voter</button>`
-            : `<button type="button" id="change-name" class="ed-btn ed-btn-plain linkbtn">Not you?</button>`}</div>${writeinNote()}`;
+            : `<button type="button" id="change-name" class="ed-btn ed-btn-plain linkbtn">Not you?</button>`}</div>${nameAskHTML(bound)}${writeinNote()}`;
   if (board === undefined && !boardSlow) return head + `<p class="ed-hint">Connecting...</p>`;
   const ci = checkInHTML();
-  if (board === undefined) return head + `<p class="notice">${icon("alert", 20)}<span>${dbSilent ? DB_SILENT_MSG : "No connection. Voting will work again when it reconnects."}</span></p>`;
+  // No board yet after 15 s. Online (a slow first load, voting-23, G82): still
+  // connecting. "No connection" only while the phone reports being offline.
+  if (board === undefined) {
+    const msg = dbSilent ? DB_SILENT_MSG : navigator.onLine === false ? "No connection. Voting will work again when it reconnects."
+      : "Still connecting... Voting will start when it connects. If this stays, switch to mobile data.";
+    return head + `<p class="notice">${icon("alert", 20)}<span>${msg}</span></p>`;
+  }
   const open = openMotion();
   if (open) {
     // Only reveal a choice THIS device sent under this name (its receipt):
@@ -805,9 +913,9 @@ function voteBody() {
     return head + `
       <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
       ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
-      <h2 class="motion-text" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
-      ${open.amendsNumber ? `<details class="about amend-fold" data-amend="${escapeHtml(open.id)}"${amendOpen.has(open.id) ? " open" : ""}><summary data-fold="${escapeHtml(open.id)}">Amendment to motion ${escapeHtml(open.amendsNumber)}</summary><p class="ed-hint">${escapeHtml(open.amendsText || "")}</p></details>` : ""}
-      ${(open.threshold || (open.rule && open.rule.threshold)) === "twoThirds" ? `<p class="ed-hint">Needs two-thirds of the points cast to pass.</p>` : ""}
+      <h2 class="motion-text notranslate" translate="no" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
+      ${open.amendsNumber ? `<details class="about amend-fold" data-amend="${escapeHtml(open.id)}"${amendOpen.has(open.id) ? " open" : ""}><summary data-fold="${escapeHtml(open.id)}">Amendment to motion ${escapeHtml(open.amendsNumber)}</summary><p class="ed-hint notranslate" translate="no">${escapeHtml(open.amendsText || "")}</p></details>` : ""}
+      ${((open.rule && open.rule.threshold) || open.threshold) === "twoThirds" ? `<p class="ed-hint">Needs two-thirds of the points for and against to pass. Abstaining does not count either way.</p>` : ""}
       <div class="votes" role="group" aria-label="Your vote">${CHOICES.map(tile).join("")}</div>
       ${sendingLine(busy)}${voteMsgHTML(open)}${note}
       <p class="ed-hint">${mine ? `You voted <strong>${escapeHtml(labelOf(mine.choice))}</strong>. You can change it until voting closes.`
@@ -823,7 +931,7 @@ function voteBody() {
 function receiptLine(open, mine) {
   if (!mine || !mine.code) return "";
   const what = mine.choice === "pick" ? "your picks" : labelOf(mine.choice);
-  return `<p class="ed-hint receipt-line">Recorded${open.number ? ` for Motion ${escapeHtml(open.number)}` : ""}: ${escapeHtml(what)}. Receipt <span class="receipt-code">${escapeHtml(mine.code)}</span>. ${escapeHtml(clockTime(mine.at))}.</p>
+  return `<p class="ed-hint receipt-line">Recorded${open.number ? ` for Motion ${escapeHtml(open.number)}` : ""}: ${escapeHtml(what)}. Receipt <span class="receipt-code notranslate" translate="no">${escapeHtml(mine.full || mine.code)}</span>. ${escapeHtml(clockTime(mine.at))}.</p>
     ${checks.has(open.id) ? checkNote(open.id, checks.get(open.id))
       : `<div><button type="button" class="ed-btn ed-btn-tinted btn-sm" data-check="${escapeHtml(open.id)}">Check my recorded vote</button></div>`}`;
 }
@@ -986,7 +1094,7 @@ function choiceBallot(open, mine, note) {
   const unsentAttrs = (on) => (on ? ` data-unsent="true"` : "");
   const unsentTag = (on) => (on ? `<span class="unsent-tag" aria-hidden="true">Not sent</span><span class="sr">, not sent yet</span>` : "");
   const pickBusy = (id) => !!busy && !multi && busy.choice === "pick" && (busy.picks || []).includes(id);
-  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option${pickBusy(o.id) ? " sending" : ""}" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}"${sendingAttrs(pickBusy(o.id))}${unsentAttrs(unsent(o.id))}${lock}><span class="opt-label">${escapeHtml(o.label)}</span>${unsentTag(unsent(o.id))}</button>`).join("");
+  const tiles = (open.options || []).map((o) => `<button type="button" class="vote option${pickBusy(o.id) ? " sending" : ""}" data-pick="${escapeHtml(o.id)}" aria-pressed="${chosen(o.id)}"${sendingAttrs(pickBusy(o.id))}${unsentAttrs(unsent(o.id))}${lock}><span class="opt-label notranslate" translate="no">${escapeHtml(o.label)}</span>${unsentTag(unsent(o.id))}</button>`).join("");
   const abstainBusy = !!busy && !multi && busy.choice === "abstain";
   const abstainUnsent = multi && draft.abstain && !sentAbstain;
   // Several picks: Abstain is drafted like a name (data-draft-abstain), not sent.
@@ -995,11 +1103,11 @@ function choiceBallot(open, mine, note) {
     : `<button type="button" class="vote option abstain-tile${abstainBusy ? " sending" : ""}" data-c="abstain" aria-pressed="${!!(mine && mine.choice === "abstain")}"${sendingAttrs(abstainBusy)}${off}>${icon("minus", 22)}Abstain</button>`;
   const revote = open.revoteOf ? `<p class="ed-hint"><span class="ed-pill ed-pill-info">${/^run-off/i.test(open.revoteReason || "") ? "Run-off" : "Re-vote"}</span> Reason: ${escapeHtml(open.revoteReason || "")}</p>` : "";
   const labels = Object.fromEntries((open.options || []).map((o) => [o.id, o.label]));
-  const said = mine ? (mine.choice === "abstain" ? "You abstained." : `You voted for ${escapeHtml((mine.picks || []).map((id) => labels[id] || id).join(" and "))}.`) : "";
+  const said = mine ? (mine.choice === "abstain" ? "You abstained." : `You voted for <span class="notranslate" translate="no">${escapeHtml((mine.picks || []).map((id) => labels[id] || id).join(" and "))}</span>.`) : "";
   return `
     <span class="ed-pill ed-pill-good"><span class="dot"></span>Voting open</span>${newMotionPill()}
     ${open.number ? `<p class="motion-num">Motion ${escapeHtml(open.number)}</p>` : ""}
-    <h2 class="motion-text" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
+    <h2 class="motion-text notranslate" translate="no" data-land tabindex="-1">${escapeHtml(open.text)}</h2>${revote}${againHTML(open, mine)}
     <p class="ed-hint">${multi ? `Pick up to ${seats}, or Abstain, then tap Submit vote.` : open.style === "election" ? "Pick 1 candidate." : "Pick 1."}${seats === 1 && open.threshold === "majority" ? " The winner needs more than half of the points." : ""}</p>
     <div class="votes options" role="group" aria-label="Your vote">${tiles}
       ${abstain}</div>
@@ -1048,7 +1156,7 @@ function resultCard(id, e, opts = {}) {
   if (e.supersededBy) pills.push(`<span class="ed-pill ed-pill-quiet">Replaced by a re-vote</span>`);
   else if (e.revoteOf) pills.push(`<span class="ed-pill ed-pill-info">Re-vote</span>`);
   else pills.push(`<span class="ed-pill ed-pill-quiet">Closed</span>`);
-  const top = `<div class="row">${pills.join("")}</div>${e.number ? `<p class="motion-num">Motion ${escapeHtml(e.number)}</p>` : ""}<h2 class="motion-text">${escapeHtml(e.text)}</h2>`;
+  const top = `<div class="row">${pills.join("")}</div>${e.number ? `<p class="motion-num">Motion ${escapeHtml(e.number)}</p>` : ""}<h2 class="motion-text notranslate" translate="no">${escapeHtml(e.text)}</h2>`;
   let body;
   let r = e.result;
   let note = "";
@@ -1073,7 +1181,7 @@ function resultCard(id, e, opts = {}) {
     const what = rc.choice === "pick" ? "your picks" : labelOf(rc.choice);
     // Closed: the ballots are Admin only, so the check is Admin's (the console
     // shows the same code from the stored ballot).
-    extra.push(`<div class="stack-sm receipt-box"><p class="ed-hint">Your receipt: <span class="receipt-code">${escapeHtml(rc.code)}</span> (${escapeHtml(what)})</p>
+    extra.push(`<div class="stack-sm receipt-box"><p class="ed-hint">Your receipt: <span class="receipt-code notranslate" translate="no">${escapeHtml(rc.full || rc.code)}</span> (${escapeHtml(what)})</p>
       ${checks.has(id) ? checkNote(id, checks.get(id)) : ""}
       <p class="ed-hint">To check what was recorded under your name, show this code to ED leadership (the Admin console shows the same code). It does not prove who tapped.</p></div>`);
   } else if (tried) {
@@ -1092,16 +1200,33 @@ function resultCard(id, e, opts = {}) {
   return `<div class="card stack" id="r-${escapeHtml(id)}">${top}${body}${note}${extra.join("")}</div>`;
 }
 // "Check my recorded vote": one read of this name's ballot, compared with the
-// phone's receipt.
+// phone's receipt: the code (count.js receiptMatches) AND what the phone
+// recorded (the choice, the picks as a set, the change count), so a ballot
+// with other picks never reads as a match even if its code came out the same
+// (voting-23). On a match it names the picks.
 const checks = new Map();   // motion id -> { ok, text }
+function sameAsReceipt(id, v, rc) {
+  if (!receiptMatches(rc.full || rc.code, id, v) || v.choice !== rc.choice) return false;
+  if (rc.n && (v.submissionCount || 1) !== rc.n) return false;
+  if (rc.choice !== "pick") return true;
+  const set = (x) => JSON.stringify((Array.isArray(x) ? x : []).map(String).sort());
+  return set(v.picks) === set(rc.picks);
+}
+// "Dr A, Dr C" from the open motion's options (an id it does not know: "your picks").
+function picksWords(id, v) {
+  const open = openMotion();
+  const labels = open && open.id === id ? Object.fromEntries((open.options || []).map((o) => [o.id, o.label])) : {};
+  const ids = Array.isArray(v.picks) ? v.picks : [];
+  return ids.length && ids.every((p) => own1(labels, p)) ? ids.map((p) => labels[p]).join(", ") : "your picks";
+}
 async function checkMyVote(id) {
   const rc = receiptFor(id, me.slug);
   if (!rc) return;
   try {
     const v = await withTimeout(getOwnBallot(id, rc.slug), 10000);
     if (!v) checks.set(id, { ok: false, text: "No vote is recorded under your name. Please tell leadership." });
-    else if (ballotReceipt(id, v) === rc.code) {
-      const what = v.choice === "pick" ? "your picks" : labelOf(v.choice);
+    else if (sameAsReceipt(id, v, rc)) {
+      const what = v.choice === "pick" ? picksWords(id, v) : labelOf(v.choice);
       checks.set(id, { ok: true, text: `Recorded under your name: ${what}. It matches this phone's receipt.` });
     } else checks.set(id, { ok: false, text: "It does not match this phone's receipt. Please tell leadership." });
   } catch (e) {
@@ -1178,6 +1303,38 @@ async function loadEarlier() {
   render();
 }
 
+// Switch voter, and Not you? after a check-in, ask on the page (voting-23,
+// G71): a tap shows the question under the link, with Yes and Cancel; never
+// the browser's confirm(), which a phone browser can stop showing, leaving the
+// link doing nothing. It belongs to the name on screen and survives redraws.
+let nameAsk = null;   // { kind: "switch" | "change", slug } while asking
+function nameAskOf(bound) {
+  return nameAsk && me && nameAsk.slug === me.slug && nameAsk.kind === (bound ? "switch" : "change") ? nameAsk : null;
+}
+function nameAskHTML(bound) {
+  const a = nameAskOf(bound);
+  if (!a) return "";
+  const lines = a.kind === "switch"
+    ? ["Switch to another name on this phone?",
+      `The vote already cast under ${me.name} stays counted. If that is not your name, tell the chair now, before voting closes, so Admin can remove it.`,
+      "Admin sees when one phone is used for more than one name."]
+    : [`You checked in as ${me.name}. That check-in stays. Tell the chair so Admin can remove it.`, "Pick another name?"];
+  return `<div id="name-ask-box" class="card-inset stack-sm" role="group" aria-labelledby="name-ask-text">
+    <div id="name-ask-text" class="stack-sm">${lines.map((l) => `<p>${escapeHtml(l)}</p>`).join("")}</div>
+    <div class="row"><button type="button" id="name-ask-yes" class="ed-btn ed-btn-filled btn-sm">${a.kind === "switch" ? "Yes, switch" : "Yes, pick another name"}</button>
+      <button type="button" id="name-ask-no" class="ed-btn ed-btn-plain btn-sm">Cancel</button></div></div>`;
+}
+function askNameChange(kind) {
+  if (!nameAskOf(deviceBound())) { nameAsk = { kind, slug: me.slug }; render(); }
+  const no = document.getElementById("name-ask-no");
+  if (no) no.focus({ preventScroll: true });
+}
+function dropNameAsk(focusId) {
+  nameAsk = null; render();
+  const el = focusId && document.getElementById(focusId);
+  if (el) el.focus({ preventScroll: true });
+}
+
 // ---- wiring ----------------------------------------------------------------
 function wireVoter() {
   document.querySelectorAll("details[data-amend]").forEach((d) => d.addEventListener("toggle", () => {
@@ -1194,10 +1351,21 @@ function wireVoter() {
     // Admin can take it off): say so before the name goes.
     const m = board && board.meeting;
     const ci = m && m.status === "open" ? checkInOf(m.id, me.slug) : null;
-    if (ci && (ci.mode === "room" || ci.mode === "remote")
-      && !confirm(`You checked in as ${me.name}. That check-in stays. Tell the chair so Admin can remove it.\n\nPick another name?`)) return;
+    if (ci && (ci.mode === "room" || ci.mode === "remote")) { askNameChange("change"); return; }
     ls.del("ed_voter"); me = null; nameChanged(); render();
   });
+  const ay = document.getElementById("name-ask-yes");
+  if (ay) ay.addEventListener("click", () => {
+    const a = nameAskOf(deviceBound());
+    if (!a || stillSending()) return;
+    nameAsk = null;
+    // Switch voter clears the lock and the name, but KEEPS the device id
+    // (ed_session_id), so the console still sees one phone used for more than one name.
+    if (a.kind === "switch") ls.del("ed_bound");
+    ls.del("ed_voter"); me = null; nameChanged(); render();
+  });
+  const an = document.getElementById("name-ask-no");
+  if (an) an.addEventListener("click", () => dropNameAsk(deviceBound() ? "switch-voter" : "change-name"));
   const fn = document.getElementById("find-name");
   if (fn) fn.addEventListener("click", () => {
     if (stillSending()) return;
@@ -1207,12 +1375,7 @@ function wireVoter() {
   if (sv) sv.addEventListener("click", (e) => {
     e.preventDefault();
     if (stillSending()) return;
-    if (!confirm(`Switch to another name on this phone?\n\nThe vote already cast under ${me.name} stays counted. If that is not your name, tell the chair now, before voting closes, so Admin can remove it.\n\nAdmin sees when one phone is used for more than one name.`)) return;
-    // Clear the lock and the name, but KEEP the device id (ed_session_id), so
-    // the console still sees one phone used for more than one name.
-    ls.del("ed_voter");
-    ls.del("ed_bound");
-    me = null; nameChanged(); render();
+    askNameChange("switch");
   });
   document.querySelectorAll("button[data-c]").forEach((b) =>
     b.addEventListener("click", () => submit(b.dataset.c, b.dataset.c === "abstain" && openMotion() && openMotion().kind === "choice" ? [] : undefined)));

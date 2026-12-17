@@ -16,8 +16,23 @@ function withToken(u) {
   } };
 }
 export function getAuth() { return { __auth: true, get currentUser() { return withToken(current); } }; }
+// js/db.js starts sign-in with initializeAuth and the browser's three storage
+// kinds, without Google's popup helper (voting-23, G82). The stand-in keeps
+// what it was given so a test can check it.
+export const indexedDBLocalPersistence = { type: "LOCAL", __kind: "indexedDB" };
+export const browserLocalPersistence = { type: "LOCAL", __kind: "localStorage" };
+export const browserSessionPersistence = { type: "SESSION", __kind: "sessionStorage" };
+export function initializeAuth(app, deps) {
+  window.__authDeps = { persistence: ((deps && deps.persistence) || []).map((p) => p.__kind),
+                        popupRedirectResolver: !!(deps && deps.popupRedirectResolver) };
+  return getAuth();
+}
+// window.__authHold = true (an init script): the saved sign-in is not known
+// until window.__auth.release(), as when Firebase is slow to start.
+const held = [];
 export function onAuthStateChanged(auth, cb) {
   watchers.push(cb);
+  if (window.__authHold) { held.push(cb); return () => { const i = watchers.indexOf(cb); if (i >= 0) watchers.splice(i, 1); }; }
   // Like the real SDK, the first call comes after the caller's code has run
   // (Firebase first restores the saved sign-in), never during the subscribe.
   Promise.resolve().then(() => { if (watchers.includes(cb)) cb(current); });
@@ -50,7 +65,9 @@ export async function signInWithEmailAndPassword(auth, email, password) {
   if (window.__authErrorCode) { const e = new Error("failed"); e.code = window.__authErrorCode; throw e; }
   if (window.__authOffline) { const e = new Error("offline"); e.code = "auth/network-request-failed"; throw e; }
   const bad = () => { const e = new Error("bad password"); e.code = "auth/invalid-credential"; return e; };
-  if (!password || window.__authReject) throw bad();
+  // window.__refuse = [emails]: these accounts do not have this password (an
+  // account left on an old password), answered like a wrong password.
+  if (!password || window.__authReject || (window.__refuse || []).includes(email)) throw bad();
   // The two accounts' real uids (the same as js/config.js and firestore.rules;
   // test_accounts.py checks). The page recognises them by uid, never by email.
   let uid = email && email.startsWith("leadership") ? "3eigCLaK0RQ5PmVhxfDgI0qoYzQ2" : "CXyo7yciWpc78J1TQYRzrPpu77C3";
@@ -64,4 +81,5 @@ export async function signInWithEmailAndPassword(auth, email, password) {
 }
 export async function signOut() { current = null; emit(); }
 
-window.__auth = { current: () => current, force: (u) => { current = u; emit(); } };
+window.__auth = { current: () => current, force: (u) => { current = u; emit(); },
+  release: () => { window.__authHold = false; held.splice(0).forEach((cb) => { if (watchers.includes(cb)) cb(current); }); } };

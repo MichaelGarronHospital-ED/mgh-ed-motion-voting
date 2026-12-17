@@ -1,19 +1,19 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8" />
-  <meta name="mv-version" content="voting-22" />
+  <meta name="mv-version" content="voting-23" />
   <!-- Only this site's own files and Firebase may run or connect. Blocks any
        script that gets injected into the page. Keep in step with js/db.js. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://apis.google.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src https://ed-motion-voting-99b96.firebaseapp.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <!-- The address is public; this only asks search engines not to list the page. -->
   <meta name="robots" content="noindex" />
   <meta name="color-scheme" content="light dark" />
   <title>Motion Voting · Admin</title>
   <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/ed-ui.css?v=voting-22" />
-  <link rel="stylesheet" href="css/styles.css?v=voting-22" />
+  <link rel="stylesheet" href="css/ed-ui.css?v=voting-23" />
+  <link rel="stylesheet" href="css/styles.css?v=voting-23" />
 </head>
 <body>
   <main>
@@ -34,17 +34,20 @@
           <label class="ed-label" for="pass">Admin password
             <input class="ed-field" id="pass" name="password" type="password" autocomplete="current-password" aria-describedby="pass-help" />
           </label>
+          <p class="ed-hint hide" id="pass-caps">Caps Lock is on.</p>
           <p class="ed-hint" id="pass-help">Not working on iPhone? Clear the box, type the password by hand, then tap Save when your phone offers.</p>
           <p id="gate-err" class="ed-error err hide" role="alert">Incorrect password.</p>
           <button id="enter" type="submit" class="ed-btn ed-btn-filled">Continue</button>
         </fieldset>
       </form>
-      <p id="boot-note" class="boot-note">Starting... If this message stays, reload the page.</p>
+      <p id="boot-note" class="boot-note">Starting...</p>
     </div>
   </div>
 
   <!-- console. Elements with data-icon get that line icon, and each
-       <span data-info> becomes an (i) info button, when js/admin.js loads. -->
+       <span data-info> becomes an (i) info button, when js/admin.js loads.
+       Typing in a data-guard form that is not saved yet makes Log out and
+       closing the tab ask first (js/admin.js unsavedTyping). -->
   <div id="console" class="wrap wide hide">
     <header class="topbar">
       <span class="ed-badge" aria-hidden="true">ED</span>
@@ -54,7 +57,7 @@
           <summary class="chip no-caret" id="name-chip" title="Your name for the change history" data-icon="person"><span id="name-chip-text">Add your name</span><span class="chip-dot hide" id="name-chip-dot" aria-hidden="true"></span></summary>
           <form id="name-form" class="menu-pop name-pop stack-sm">
             <label class="ed-label" for="log-name">Your name for the change history
-              <input class="ed-field" id="log-name" type="text" maxlength="80" autocomplete="name" placeholder="For example: Kyle" />
+              <input class="ed-field" id="log-name" type="text" maxlength="80" autocomplete="name" autocorrect="off" autocapitalize="words" spellcheck="false" placeholder="For example: Kyle" />
             </label>
             <div class="row"><button type="submit" class="ed-btn ed-btn-filled btn-sm">Save</button>
               <span data-info="Shown next to the changes you make here (open, close, re-open, re-vote). Kept on this laptop, not checked." data-about="your name"></span></div>
@@ -130,13 +133,13 @@
         </div>
         <div class="toolbar">
           <label class="sr" for="roster-filter">Filter by name</label>
-          <input class="ed-field search" id="roster-filter" type="search" placeholder="Filter by name" autocomplete="off" />
+          <input class="ed-field search" id="roster-filter" type="search" placeholder="Filter by name" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" />
           <button type="button" id="add-toggle" class="ed-btn ed-btn-tinted btn-sm" aria-expanded="false" aria-controls="add-form" data-icon="plus">Add physician</button>
           <button type="button" id="paste-toggle" class="ed-btn ed-btn-plain btn-sm" aria-expanded="false" aria-controls="paste-box">Paste a list</button>
         </div>
-        <form id="add-form" class="card-inset stack-sm hide">
+        <form id="add-form" class="card-inset stack-sm hide" data-guard>
           <label class="ed-label" for="add-name">Full name
-            <input class="ed-field" id="add-name" type="text" placeholder="First Last" autocomplete="off" />
+            <input class="ed-field" id="add-name" type="text" placeholder="First Last" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" />
           </label>
           <div class="stack-sm">
             <span class="ed-label" id="add-cat-label">Category</span>
@@ -148,10 +151,10 @@
             <button type="button" id="add-cancel" class="ed-btn ed-btn-plain btn-sm">Cancel</button>
             <span data-info="They appear in the voters' name list straight away. Closed motions keep their results." data-about="adding a physician"></span></div>
         </form>
-        <div id="paste-box" class="card-inset stack-sm hide">
+        <div id="paste-box" class="card-inset stack-sm hide" data-guard>
           <div class="card-head"><label class="field-label" for="paste-text">Paste the list</label>
-            <span data-info="Paste two columns from Excel (name, category), or one line per person: &quot;Name, category&quot;. &quot;Example, Pat&quot; is read as Pat Example. Categories: Full, Half, or No vote (also 1, 2, 0, Group 1, Group 2, Courtesy). Up to 300 lines. Nothing changes until you choose Apply." data-about="pasting a list"></span></div>
-          <textarea class="ed-field" id="paste-text" rows="6"></textarea>
+            <span data-info="Paste two columns from Excel (name, category), or one line per person: &quot;Name, category&quot;. &quot;Example, Pat&quot; is read as Pat Example. Categories: Full, Half, or No vote (also 1, 2, 0, Group 1, Group 2, Courtesy). Titles like Dr. and MD are left out. The roster you export can be pasted back. Up to 300 lines. Nothing changes until you choose Apply." data-about="pasting a list"></span></div>
+          <textarea class="ed-field" id="paste-text" rows="6" autocorrect="off" autocapitalize="words" spellcheck="false"></textarea>
           <div class="row"><button type="button" id="paste-preview" class="ed-btn ed-btn-tinted btn-sm">Preview</button>
             <button type="button" id="paste-cancel" class="ed-btn ed-btn-plain btn-sm">Cancel</button></div>
           <div id="paste-result" class="stack-sm"></div>
@@ -159,12 +162,13 @@
         <div class="tablebox"><table id="roster-table" class="ed-table"></table></div>
       </div>
       <div class="card stack hide" id="removed-card"></div>
+      <div class="card stack hide" id="dismissed-card"></div>
     </section>
 
     <!-- MOTIONS: the agenda; open and close each vote -->
     <section id="tab-motions" class="hide">
       <div class="tab-tools"><button type="button" id="add-motion-toggle" class="ed-btn ed-btn-tinted btn-sm" aria-expanded="false" aria-controls="add-motion-card" data-icon="plus">Add a motion</button></div>
-      <div class="card stack hide" id="add-motion-card">
+      <div class="card stack hide" id="add-motion-card" data-guard>
         <div class="ed-seg kind-seg" id="new-kind" role="group" aria-label="Type">
           <button type="button" data-kind="motion" aria-pressed="true">Motion</button><button type="button" data-kind="question" aria-pressed="false">Question</button><button type="button" data-kind="election" aria-pressed="false">Election</button>
         </div>
@@ -173,9 +177,9 @@
         </label>
         <div id="choice-fields" class="stack-sm hide">
           <label class="ed-label" for="new-options"><span id="new-options-label">Options, one per line</span>
-            <textarea class="ed-field" id="new-options" rows="4"></textarea>
+            <textarea class="ed-field" id="new-options" rows="4" autocorrect="off" autocapitalize="words" spellcheck="false"></textarea>
           </label>
-          <p class="ed-hint">2 to 20. They cannot change once voting starts.</p>
+          <p class="ed-hint">2 to 20. Abstain is on every ballot already. They cannot change once voting starts.</p>
           <label class="ed-label" for="new-seats"><span id="new-seats-label">How many can each person pick?</span>
             <input class="ed-field narrow" id="new-seats" type="number" min="1" max="19" step="1" value="1" inputmode="numeric" />
           </label>
@@ -189,7 +193,7 @@
         <label class="ed-label" for="new-threshold" id="new-threshold-wrap">Pass rule
           <select class="ed-field" id="new-threshold">
             <option value="majority">More points in favour than against</option>
-            <option value="twoThirds">At least two-thirds of the points cast</option>
+            <option value="twoThirds">At least two-thirds of the points for and against (abstentions not counted)</option>
           </select>
         </label>
         <p class="ed-hint" id="add-motion-target"></p>
@@ -217,7 +221,7 @@
       <div class="card stack hide" id="voters-card">
         <div class="spread">
           <div class="card-head"><h2>Who voted</h2>
-            <span data-info="Needs review: the same name voted from two or more devices. Same phone as: one phone was used for more than one name in this meeting (a vote on any of its motions, or a check-in); it names the other name and where. Submissions is how many times a flagged person changed their vote; it is still one ballot in the tally. Remote: they checked in to this meeting as remote. Hover or tap a vote to see the receipt code a phone showed: if the person shows you a different one, the vote under their name was changed after." data-about="who voted"></span></div>
+            <span data-info="Needs review: the same name voted from two or more devices. Same phone as: one phone was used for more than one name in this meeting (a vote on any of its motions, or a check-in); it names the other name and where. Submissions is how many times a flagged person changed their vote; it is still one ballot in the tally. Remote: they checked in to this meeting as remote. Hover or tap a vote to see the receipt code a phone showed: if the person shows you a different one, the vote under their name was changed after. A phone that voted before the voting-23 update shows only the first five characters." data-about="who voted"></span></div>
           <button id="export" type="button" class="ed-btn ed-btn-plain icon-btn" aria-label="Export this motion (CSV)" title="Export this motion (CSV)" data-icon="download"></button>
         </div>
         <p class="ed-hint" id="voters-note"></p>
@@ -258,13 +262,13 @@
               </label>
             </div>
           </fieldset>
-          <label class="ed-label" for="q-pct">Quorum: percent of eligible voters (rounded up)
+          <label class="ed-label" for="q-pct">Quorum: percent of eligible voters who must cast a ballot (Abstain counts; rounded up)
             <input class="ed-field narrow" id="q-pct" type="number" min="1" max="100" step="1" inputmode="numeric" />
           </label>
           <label class="ed-label" for="threshold">Default pass rule for new motions
             <select class="ed-field" id="threshold">
               <option value="majority">More points in favour than against</option>
-              <option value="twoThirds">At least two-thirds of the points cast (abstentions not counted)</option>
+              <option value="twoThirds">At least two-thirds of the points for and against (abstentions not counted)</option>
             </select>
           </label>
           <label class="ed-label" for="tie-rule">A tie shows as
@@ -273,21 +277,27 @@
               <option value="fails">Tie: does not pass</option>
             </select>
           </label>
-          <label class="check"><input type="checkbox" id="check-in" /> Check-in at meetings: phones ask "In the room or remote?" (optional for voters)</label>
+          <p class="ed-hint">Either way a tie does not pass; this only sets the words.</p>
+          <div class="card-head"><label class="check"><input type="checkbox" id="check-in" /> New meetings ask phones to check in: "In the room or remote?" (optional for voters)</label>
+            <span data-info="A meeting already added keeps its own setting: Meeting tab, Edit details." data-about="check-in"></span></div>
           <div class="stack-sm">
             <div class="card-head"><label class="field-label" for="keep-years">Keep the change history at least (years)</label>
               <span data-info="7 is the lowest allowed. Counted in calendar years: an entry from Nov 20, 2026 can be deleted from Nov 21, 2033." data-about="keeping the history"></span></div>
             <input class="ed-field narrow" id="keep-years" type="number" min="7" max="50" step="1" inputmode="numeric" />
           </div>
           <p id="rules-err" class="ed-error hide" role="alert"></p>
-          <div><button type="submit" id="settings-save" class="ed-btn ed-btn-filled">Save voting rules</button></div>
+          <div class="row"><button type="submit" id="settings-save" class="ed-btn ed-btn-filled">Save voting rules</button>
+            <span id="rules-unsaved" class="ed-hint" aria-live="polite"></span></div>
         </form>
       </div>
       <div class="card stack" id="signins-card">
         <div class="card-head"><h2>Sign-in problems</h2>
-          <span data-info="Failed sign-ins that phones and laptops noted, sent once they could sign in: when, which page, and Google's reason. A device that never got in sends nothing. Never a password or a name." data-about="sign-in problems"></span></div>
+          <span data-info="Failed sign-ins that phones and laptops noted, sent once they could sign in: when each one failed (by the device's own clock), which page, which ED account refused it, and Google's reason. A report is the device's own claim: anyone with the ED password could send a made-up one, so only reasons the console knows are shown. A device that never got in sends nothing. Never a password or a name." data-about="sign-in problems"></span></div>
         <div><button type="button" id="signins-load" class="ed-btn ed-btn-tinted btn-sm">Show the latest 30</button></div>
+        <p id="signins-alert" class="hide" role="status"></p>
+        <p id="signins-summary" class="ed-hint hide"></p>
         <ul id="signins-list" class="plain-list history-list"></ul>
+        <div><button type="button" id="signins-more" class="ed-btn ed-btn-plain btn-sm hide">Show more</button></div>
       </div>
       <div class="card stack" id="history-card">
         <div class="card-head"><h2>Change history</h2>
@@ -314,7 +324,9 @@
     </div>
   </div>
 
-  <div id="toast" class="toast ed-toast hide" role="status" aria-live="polite"></div>
-  <script type="module" src="js/admin.js?v=voting-22"></script>
+  <div id="toast" class="toast ed-toast toast-off" role="status" aria-live="polite"></div>
+  <!-- Says "Still loading" or "Could not load" while "Starting..." is still shown (a plain script: it runs even when Firebase cannot load). -->
+  <script src="js/boot.js?v=voting-23"></script>
+  <script type="module" src="js/admin.js?v=voting-23"></script>
 </body>
 </html>

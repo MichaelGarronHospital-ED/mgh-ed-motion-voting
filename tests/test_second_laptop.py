@@ -160,6 +160,7 @@ class TestSecondLaptop(Base):
 
     def test_settings_save_from_an_out_of_date_form_is_refused(self):
         pg = self.console(lambda pg: h.seed(pg, "config/settings", self.settings()))
+        pg.on("dialog", lambda d: d.accept())          # Save lists the changes and asks (voting-23)
         pg.click("#open-settings")
         pg.fill("#keep-years", "9")                    # an edit on this laptop
         # another laptop saves quorum 60 and two-thirds

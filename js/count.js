@@ -2,6 +2,7 @@
 //  COUNTING. Pure functions, no Firebase: how ballots become a result.
 //  db.js re-exports these and supplies who is in which category.
 // ============================================================================
+import { slugify, personSlug, foldName, nameProblem } from "./roster.js?v=voting-23";
 
 export const CHOICES = ["favour", "against", "abstain"];
 
@@ -49,6 +50,29 @@ export const LEGACY_RULE = Object.freeze({
 });
 export const DEFAULT_RULE = LEGACY_RULE;
 export function copyRule(r) { return JSON.parse(JSON.stringify(r)); }
+
+// What a Settings save changes, one plain line per field that differs
+// (voting-23): "Quorum 50% to 60%". stored: the settings saved (null: none
+// yet, which reads as the defaults); next: the form's values. Settings' Save
+// asks with these, and the change history keeps them.
+const SETTINGS_DEFAULTS = { weights: DEFAULT_RULE.weights, quorumPercent: DEFAULT_RULE.quorumPercent,
+  threshold: DEFAULT_RULE.threshold, tieRule: DEFAULT_RULE.tieRule, retentionYears: 7, checkIn: true };
+const PASS_WORDS = { majority: "more in favour", twoThirds: "two-thirds" };
+const TIE_WORDS = { tie: "Tie", fails: "Tie: does not pass" };
+export function settingsChanges(stored, next) {
+  const a = { ...SETTINGS_DEFAULTS, ...(stored || {}) }, b = { ...SETTINGS_DEFAULTS, ...(next || {}) };
+  const num = (x) => { const n = Number(x); return x !== null && x !== "" && Number.isFinite(n) ? String(n) : "not set"; };
+  const out = [];
+  const line = (x, y, say) => { if (x !== y) out.push(say(x, y)); };
+  [["1", "Full vote"], ["2", "Half vote"], ["courtesy", "No vote"]].forEach(([k, name]) =>
+    line(num((a.weights || {})[k]), num((b.weights || {})[k]), (x, y) => `${name} ${x} to ${y} points`));
+  line(num(a.quorumPercent), num(b.quorumPercent), (x, y) => `Quorum ${x}% to ${y}%`);
+  line(String(a.threshold), String(b.threshold), (x, y) => `Pass rule for new motions: ${PASS_WORDS[x] || x} to ${PASS_WORDS[y] || y}`);
+  line(String(a.tieRule), String(b.tieRule), (x, y) => `Tie shows as ${TIE_WORDS[x] || x} to ${TIE_WORDS[y] || y}`);
+  line(num(a.retentionYears), num(b.retentionYears), (x, y) => `Keep history ${x} to ${y} years`);
+  line(a.checkIn !== false, b.checkIn !== false, (x, y) => `New meetings ask phones to check in: ${x ? "yes" : "no"} to ${y ? "yes" : "no"}`);
+  return out;
+}
 
 // The rule a new motion would open with under these settings (null = none saved).
 export function ruleFromSettings(settings, threshold) {
@@ -193,8 +217,61 @@ function computeChoice(poll, votes, groupOf, rule, eligible, quorumNeeded) {
     writeIns: t.writeIns, flags: t.flags, rule: copyRule(rule),
   };
 }
+// Who goes into a run-off of a saved choice result, or null when it has none.
+// "More than half" not reached ("noMajority"): the leader plus every option
+// level with second place, so a tie for second is never broken by the order
+// the options were typed (F27, voting-23). Options keep the result's ranked
+// order. tiedFor: the options level in second place, when more than one.
+export function runoffPick(poll) {
+  const r = poll && poll.result;
+  if (!r || r.kind !== "choice" || r.outcome !== "noMajority") return null;
+  const opts = (r.options || []).filter((o) => units(o.weight) > 0);
+  if (opts.length < 2) return null;
+  const second = units(opts[1].weight);
+  const tiedFor = opts.slice(1).filter((o) => units(o.weight) === second).map((o) => o.id);
+  return { ids: [opts[0].id, ...tiedFor], seats: 1, kept: [], tiedFor: tiedFor.length > 1 ? tiedFor : [] };
+}
+// The options typed for a question or election (one per line), checked
+// (voting-23). Returns { problem } or { labels, seats }. Each label is cleaned
+// (NFKC, every run of spaces, non-breaking ones too, made one space, ends
+// trimmed) and the cleaned label is what is stored.
+// - A line meaning abstain is refused: every ballot already has the built-in
+//   Abstain, and a typed one would count as a real answer (F94). "No vote" is
+//   refused only as a candidate: in a question it can be a real answer (it is
+//   the name of a voting category).
+// - Two lines for one candidate are refused (F170): for an election the key is
+//   nameKey ("Dr. Smith", "Dr Smith" and "Smith, John" / "John Smith" are one);
+//   a question compares case and spaces only, so "1.5 hours" and "15 hours" stay.
+const ABSTAIN_LINES = new Set(["abstain", "abstention", "abstaining", "i abstain"]);
+function cleanOptionLabel(l) {
+  return String(l || "").normalize("NFKC").replace(/\s+/g, " ").trim();
+}
+export function checkChoiceOptions(text, seats, style) {
+  const election = style === "election";
+  const word = election ? "candidates" : "options";
+  const labels = String(text || "").split(/\r?\n/).map(cleanOptionLabel).filter(Boolean);
+  const n = Number(seats);
+  if (labels.length < 2 || labels.length > 20) return { problem: `Type 2 to 20 ${word}, one per line.` };
+  if (labels.some((l) => l.length > 120)) return { problem: `Each of the ${word} can be up to 120 characters.` };
+  const plain = (l) => l.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const abstains = (l) => ABSTAIN_LINES.has(l) || (election && l === "no vote");
+  if (labels.some((l) => abstains(plain(l)))) return { problem: "Every ballot already has an Abstain button. Remove the Abstain line." };
+  const keyOf = (l) => (election && nameKey(l)) || l.toLowerCase();
+  const seen = new Map();
+  for (const l of labels) {
+    const k = keyOf(l);
+    if (seen.has(k)) {
+      const first = seen.get(k);
+      return { problem: election ? `"${first}" and "${l}" look like the same candidate. Keep one.` : `"${first}" and "${l}" are the same option. Keep one.` };
+    }
+    seen.set(k, l);
+  }
+  if (!Number.isInteger(n) || n < 1 || n > labels.length - 1)
+    return { problem: election ? "Seats must be fewer than the number of candidates." : "People must be able to pick at least 1, and fewer than all the options." };
+  return { labels, seats: n };
+}
 // "Dr A and Dr B", "Dr A, Dr B and Dr C".
-function andList(xs) { return xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`; }
+export function andList(xs) { return xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`; }
 function choiceWords(r) {
   const label = (id) => ((r.options || []).find((o) => o.id === id) || {}).label || id;
   const election = r.style === "election";
@@ -228,9 +305,12 @@ export function outcomeWords(result, audience = "voter") {
     default: return "";
   }
 }
-// The verdict style (pass | fail | tie | noq) for an outcome.
+// The verdict style (pass | fail | tie | noq) for an outcome. A motion's tie
+// under "Tie: does not pass" has the fail style (voting-23): its words say it
+// did not pass. The words themselves are unchanged, so saved records keep them.
 export function outcomeKind(result) {
   const o = result && result.outcome;
+  if (o === "tie" && result.kind !== "choice" && result.rule && result.rule.tieRule === "fails") return "fail";
   return o === "pass" || o === "decided" ? "pass" : o === "fail" || o === "none" ? "fail" : o === "tie" || o === "noMajority" ? "tie" : "noq";
 }
 
@@ -312,6 +392,42 @@ export function sortMotions(polls, meetings) {
     || num(tsMillis(a.createdAt)) - num(tsMillis(b.createdAt)));
 }
 
+// ---- the roster document as it arrives (voting-23) -----------------------------
+// config/roster made safe to read: four maps with no built-in keys (a key such
+// as "constructor" is only there if stored), each keeping only values of the
+// kind the console writes. groups: text up to 20 characters ("1", "2",
+// "courtesy"); added: { name } with a name in text (trimmed, at most 200);
+// removed: true or false; writeins: an object, its name made text (the key if
+// it has none). Anything else, only possible by hand, is left out, so one bad
+// entry never empties the phones' list or stops a close. Every value the
+// console writes passes unchanged. skipped (optional): gets "added/<key>" and
+// so on for each entry left out.
+export function cleanRoster(d, skipped = []) {
+  const src = d && typeof d === "object" ? d : {};
+  const map = (k) => (src[k] && typeof src[k] === "object" && !Array.isArray(src[k]) ? src[k] : {});
+  const out = { groups: Object.create(null), added: Object.create(null), removed: Object.create(null), writeins: Object.create(null) };
+  const keep = (k, slug, v) => { if (v === undefined) skipped.push(`${k}/${slug}`); else out[k][slug] = v; };
+  Object.keys(map("groups")).forEach((slug) => {
+    const g = src.groups[slug];
+    keep("groups", slug, typeof g === "string" && g.length <= 20 ? g : undefined);
+  });
+  Object.keys(map("added")).forEach((slug) => {
+    const a = src.added[slug];
+    const name = a && typeof a === "object" && typeof a.name === "string" ? a.name.trim().slice(0, 200) : "";
+    keep("added", slug, name ? (name === a.name ? a : { ...a, name }) : undefined);
+  });
+  Object.keys(map("removed")).forEach((slug) => {
+    const r = src.removed[slug];
+    keep("removed", slug, typeof r === "boolean" ? r : undefined);
+  });
+  Object.keys(map("writeins")).forEach((slug) => {
+    const w = src.writeins[slug];
+    if (!w || typeof w !== "object" || Array.isArray(w)) { keep("writeins", slug, undefined); return; }
+    keep("writeins", slug, typeof w.name === "string" ? w : { ...w, name: w.name == null ? slug : String(w.name) });
+  });
+  return out;
+}
+
 // ---- pasting the physician list (voting upgrade, step 3) -----------------------
 // Category words people use: Full / Full vote / 1 / Group 1; Half / Half vote /
 // 2 / Group 2; No vote / Courtesy / 0.
@@ -320,78 +436,301 @@ const CAT_WORDS = {
   "half": "2", "half vote": "2", "2": "2", "group 2": "2", "group2": "2", "0.5": "2",
   "no vote": "courtesy", "courtesy": "courtesy", "0": "courtesy", "none": "courtesy",
 };
+// Hyphens and underscores read as spaces (voting-23): "Half-vote", "full_vote".
 export function categoryWord(w) {
-  const k = String(w || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const k = String(w || "").trim().toLowerCase().replace(/[-_]/g, " ").replace(/\s+/g, " ");
   return Object.prototype.hasOwnProperty.call(CAT_WORDS, k) ? CAT_WORDS[k] : null;
 }
-const slugOf = (name) => name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-// "Example, Patricia" becomes "Patricia Example".
-function tidyName(n) {
-  let s = String(n || "").replace(/\s+/g, " ").trim();
-  const m = /^([^,]+),\s*(.+)$/.exec(s);
-  if (m) s = `${m[2].trim()} ${m[1].trim()}`;
-  return s;
-}
-// Same surname, and one first name starts the other (Pat / Patricia): likely one person.
+// Same surname, and the first names are related: one starts the other (Pat /
+// Patricia), or a given name of one is among the other's given names (Omar
+// Kit / Kit, voting-23). Likely one person. Accents folded (voting-23):
+// "Zoé" and "Zoe" are one first name.
 function looksAlike(a, b) {
-  const pa = a.toLowerCase().split(" "), pb = b.toLowerCase().split(" ");
+  const pa = foldName(a).toLowerCase().split(" "), pb = foldName(b).toLowerCase().split(" ");
   if (pa.length < 2 || pb.length < 2 || pa[pa.length - 1] !== pb[pb.length - 1]) return false;
   const fa = pa[0], fb = pb[0];
-  return fa !== fb && fa.length >= 3 && fb.length >= 3 && (fa.startsWith(fb.slice(0, 3)) || fb.startsWith(fa.slice(0, 3)));
+  if (fa !== fb && fa.length >= 3 && fb.length >= 3 && (fa.startsWith(fb.slice(0, 3)) || fb.startsWith(fa.slice(0, 3)))) return true;
+  const ga = pa.slice(0, -1), gb = pb.slice(0, -1);
+  return pa.join(" ") !== pb.join(" ") && ga.some((w) => w.length >= 2 && gb.includes(w));
+}
+
+// ---- one person, however the name is typed (voting-23, G5) ----------------------
+// A listed physician may type "Dr. Pat Example" or "Example, Pat" (as the
+// hospital's sheets write it). These find the listed person, so nobody votes
+// as a new name worth 0 points or is added a second time.
+// The name as it is meant: spaces collapsed, "Last, First" turned round, and a
+// leading title (Dr, Dr., Doctor) dropped when a name follows it.
+// A suffix after a comma ("Pat Example, Jr.") is not a first name.
+const TITLE = /^(dr\.?|doctor)\s+(?=\S)/i;
+const SUFFIX = /^(jr|sr|ii|iii|iv|md|phd)\.?$/i;
+export function tidyPersonName(n) {
+  let s = String(n || "").replace(/\s+/g, " ").trim().replace(TITLE, "");
+  const m = /^([^,]+),\s*(.+)$/.exec(s);
+  if (m && !SUFFIX.test(m[2].trim())) s = `${m[2].trim()} ${m[1].trim()}`.replace(TITLE, "");
+  return s;
+}
+// For comparing names only (never stored): the tidied name with accents
+// folded, lowercased, apostrophes and periods dropped, other marks a space.
+// "Dr. Hélène Côté", "Côté, Hélène" and "helene cote" are one key.
+export function nameKey(n) {
+  return foldName(tidyPersonName(n)).toLowerCase().replace(/['’‘.]/g, "")
+    .replace(/[^a-z0-9]+/g, " ").trim();
+}
+// The phone's name search: every typed word starts some word of the name
+// ("exa pa", "Example, Pat", "Dr Example"), accents, punctuation and a
+// leading "Dr" ignored. A plain part of the name still matches ("ample").
+export function nameMatches(query, name) {
+  const fold = (t) => foldName(t).toLowerCase().replace(/\s+/g, " ");
+  const q = String(query || "").trim();
+  if (!q) return true;
+  if (fold(name).includes(fold(q))) return true;
+  const words = (t) => foldName(t).toLowerCase().replace(/['’‘.]/g, "").split(/[^a-z0-9]+/).filter(Boolean);
+  const typed = words(q);
+  if (typed.length > 1 && (typed[0] === "dr" || typed[0] === "doctor")) typed.shift();
+  if (typed.length === 1 && (typed[0] === "dr" || typed[0] === "doctor")) return true;
+  const have = words(name);
+  return typed.every((w) => have.some((h) => h.startsWith(w)));
+}
+// Listed people a typed name probably means, likeliest first: the same key,
+// the same words in another order, the same first and last word (a middle
+// name left out), looksAlike (same surname, first names share their first
+// three letters: Meg and Megan, or a given name in common: Omar Kit and Kit),
+// or the same first name and a surname one
+// letter off (a typo: Exampel and Example). roster: [{ name, slug, ... }].
+function oneOff(a, b) {
+  if (a === b || Math.abs(a.length - b.length) > 1 || Math.min(a.length, b.length) < 4) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1)
+    || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));   // two letters swapped
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+export function likelyPeople(name, roster) {
+  const key = nameKey(name);
+  if (!key) return [];
+  const words = key.split(" ");
+  const sorted = words.slice().sort().join(" ");
+  const tidy = tidyPersonName(name);
+  const rank = (p) => {
+    const k = nameKey(p.name);
+    if (k === key) return 0;
+    const w = k.split(" ");
+    if (w.slice().sort().join(" ") === sorted) return 1;
+    if (words.length >= 2 && w.length >= 2 && w[0] === words[0] && w[w.length - 1] === words[words.length - 1]) return 2;
+    if (looksAlike(p.name, tidy)) return 3;
+    if (words.length >= 2 && w.length >= 2 && w[0] === words[0] && oneOff(w[w.length - 1], words[words.length - 1])) return 4;
+    return -1;
+  };
+  return (roster || []).map((p) => ({ p, r: rank(p) })).filter((x) => x.r >= 0)
+    .sort((a, b) => a.r - b.r || String(a.p.name).localeCompare(String(b.p.name))).map((x) => x.p);
+}
+
+// ---- reading one pasted line (voting-23, G73) -------------------------------------
+// A line's fields: split on tabs (a copy from Excel or Google Sheets), or else
+// on commas the CSV way (a field in double quotes may hold commas, and ""
+// inside it is one quote mark). Each field trimmed, with its surrounding
+// quote marks taken off.
+function unquote(f) {
+  const t = String(f).trim();
+  return t.length >= 2 && t[0] === '"' && t[t.length - 1] === '"' ? t.slice(1, -1).replace(/""/g, '"').trim() : t;
+}
+function splitLine(line) {
+  if (line.includes("\t")) return line.split("\t").map(unquote);
+  const out = [];
+  let cur = "", q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) {
+      if (ch !== '"') cur += ch;
+      else if (line[i + 1] === '"') { cur += '"'; i++; }
+      else q = false;
+    } else if (ch === '"' && !cur.trim()) { q = true; cur = ""; }
+    else if (ch === ",") { out.push(cur.trim()); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+// A header row (line 1 only), such as the console's own roster file's
+// "Name,Category,Points per vote".
+const HEADER = /^(name|names|physician|physicians|full name)$/i;
+const UNCATEGORIZED = /^uncategori[sz]ed$/i;
+// Credentials after a name ("Pat Example MD FRCPC", "Example, Pat, M.D.") are
+// left out, so they are never read as a first name. "DO" only in capitals (Do
+// is also a surname).
+const CREDENTIAL = /^(md|frcpc|frcp|ccfp|ccfp\(em\)|ccfp-em|phd|msc|mph|mbbs|facep)$/i;
+const isCredential = (w) => { const k = w.replace(/\./g, ""); return k === "DO" || CREDENTIAL.test(k); };
+// The name as it is meant: credentials taken off the end of each comma part
+// (a part made only of credentials goes), then tidyPersonName (a leading Dr,
+// "Last, First" turned round).
+function cleanName(n) {
+  const parts = String(n || "").split(",").map((part) => {
+    const w = part.trim().split(/\s+/).filter(Boolean);
+    while (w.length && isCredential(w[w.length - 1])) w.pop();
+    return w.join(" ");
+  }).filter(Boolean);
+  return tidyPersonName(parts.join(", "));
+}
+// A new name that is likely a piece of one (a cell split over two lines, a
+// lone word): not added, the Admin checks it. Why, or null.
+function oddNewName(name) {
+  if (/["“”]/.test(name)) return "it has a quote mark";
+  if (!name.includes(" ")) return "only one word";
+  if (name.length < 5) return "too short";
+  return null;
 }
 
 // Read a pasted list (from Excel: two columns; or lines "Name, category") and
 // compare it with the list in use. roster: [{ name, slug, group }] (today's
 // list, removed people left out). same: { pastedSlug: existingSlug | "new" }
-// answers to "same person?". Returns the preview:
+// answers to "same person?". removed (voting-23, optional): [{ name, slug,
+// group }], the removed people with their stored category. Returns the preview:
 //   added [{name, slug, group}], changed [{name, slug, from, to}], unchanged [names],
-//   missing [{name, slug}] (in the list but not pasted), problems [{line, text, kind, ...}].
-export function parseRoster(text, roster, same = {}) {
+//   missing [{name, slug}] (in the list but not pasted), problems [{line, text, kind, ...}],
+//   restored [{name, slug, before, to}] (removed people pasted again: back on
+//   the list; with no category pasted, their old one),
+//   held [{name, slug}] and open (voting-23): listed people an unanswered
+//   "same person?" points at, and how many questions are unanswered. Held
+//   people are never in missing, so "Also remove" cannot take them off.
+//   notes (voting-23): how many lines had columns after the category (points,
+//   notes), which are not read.
+// How a line is read (voting-23, G73): a tab line is name, category (more
+// columns are notes); a comma line is name fields, then the first field that is
+// a category word, then notes. Line 1 may be a header. Credentials and a
+// leading Dr are left out. Problem kinds: "unclear" (not understood), "twice"
+// (listed twice), "kept" (a listed physician on a line not fully understood:
+// left as is, never missing), "alike" (same person?), "taken" (the person a
+// "Same person" answer points at has their own line), "check" (a new name that
+// looks like a piece of one), "nocat" (a new name with no category).
+// Two passes (voting-23, G74): first every line that names a listed (or
+// removed) physician exactly, then the rest in line order, so a "same
+// person?" question only ever points at someone not already matched.
+export function parseRoster(text, roster, same = {}, removed = []) {
   const lines = String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const out = { added: [], changed: [], unchanged: [], missing: [], problems: [], tooMany: lines.length > 300 };
-  const bySlug = {};
+  const out = { added: [], changed: [], unchanged: [], missing: [], problems: [], restored: [], held: [], open: 0, notes: 0, tooMany: lines.length > 300 };
+  const gone = Object.create(null);
+  (removed || []).forEach((p) => { gone[p.slug] = p; });
+  (removed || []).forEach((p) => { const k = slugify(p.name); if (!gone[k]) gone[k] = p; });
+  // Keys as slugify gives them (voting-23, accents folded, the same rule as the
+  // phone's write-in and Add); a name stored under its key from before
+  // (legacySlug) is found by its name too, so it is never added twice. The
+  // same nameKey (punctuation, case) is the same person too (voting-23).
+  // No built-in keys (voting-23): a pasted "Constructor" is a new name.
+  const bySlug = Object.create(null), byKey = Object.create(null);
   roster.forEach((p) => { bySlug[p.slug] = p; });
-  const seen = {};
+  roster.forEach((p) => { const k = slugify(p.name); if (!bySlug[k]) bySlug[k] = p; });
+  roster.forEach((p) => { const k = nameKey(p.name); if (k && !byKey[k]) byKey[k] = p; });
+  const listed = (n) => (n ? bySlug[personSlug(n)] || bySlug[slugify(n)] || byKey[nameKey(n)] || null : null);
+  const find = (raw) => listed(tidyPersonName(raw)) || listed(cleanName(raw));
+  const seen = Object.create(null);   // slug -> the line number that has them
+  const answer = (k) => (same && Object.prototype.hasOwnProperty.call(same, k) ? same[k] : undefined);
+  const problem = (r, kind, msg, more) => out.problems.push({ line: r.no, text: r.line, kind, msg, ...(more || {}) });
+  const match = (r, target, cat) => {
+    seen[target.slug] = r.no;
+    if (cat && cat !== target.group) out.changed.push({ name: target.name, slug: target.slug, from: target.group, to: cat });
+    else out.unchanged.push(target.name);
+  };
+  const rest = [];
+  // Pass 1.
   lines.slice(0, 300).forEach((line, i) => {
-    let name, cat = null, catText = "";
+    const r = { no: i + 1, line };
+    const f = splitLine(line);
+    if (i === 0 && HEADER.test(f[0])) return;
+    let nameFields, catText = "", alts = [];
     if (line.includes("\t")) {
-      const cols = line.split("\t").map((c) => c.trim()).filter(Boolean);
-      name = cols[0] || ""; catText = cols[1] || "";
+      const cols = f.filter(Boolean);
+      nameFields = [cols[0] || ""]; catText = cols[1] || "";
+      if (cols.length > 2) out.notes++;
     } else {
-      const parts = line.split(",").map((c) => c.trim());
-      if (parts.length > 1 && categoryWord(parts[parts.length - 1])) { catText = parts.pop(); }
-      name = parts.join(", ");
+      // "Uncategorized" (the roster file's word for an odd stored category)
+      // ends the name too, with no category: the person is left as is.
+      const k = f.findIndex((x, j) => j > 0 && (categoryWord(x) || UNCATEGORIZED.test(x)));
+      if (k > 0) {
+        nameFields = f.slice(0, k); catText = UNCATEGORIZED.test(f[k]) ? "" : f[k];
+        if (f.slice(k + 1).some(Boolean)) out.notes++;
+      } else {
+        // No category word: the whole line is the name, or a listed name
+        // ("Last, First", or the first field) followed by something unread.
+        nameFields = f;
+        if (f.length > 2) alts.push({ raw: f.slice(0, 2).join(", "), more: f.slice(2).join(", ") });
+        if (f.length > 1) alts.push({ raw: f[0], more: f.slice(1).join(", ") });
+      }
     }
-    if (catText) {
-      cat = categoryWord(catText);
-      if (!cat) { out.problems.push({ line: i + 1, text: line, kind: "unclear", msg: "Line not understood" }); return; }
+    const raw = nameFields.join(", ");
+    const name = cleanName(raw);
+    const cat = catText ? categoryWord(catText) : null;
+    let target = find(raw), more = catText && !cat ? catText : "";
+    if (!target) {
+      const alt = alts.find((a) => find(a.raw));
+      if (alt) { target = find(alt.raw); more = alt.more; }
     }
-    name = tidyName(name);
-    const slug = slugOf(name);
-    if (!slug || !/[a-z]/i.test(name) || name.length < 3) { out.problems.push({ line: i + 1, text: line, kind: "unclear", msg: "Line not understood" }); return; }
-    if (seen[slug]) { out.problems.push({ line: i + 1, text: line, kind: "twice", msg: `Listed twice: ${name}` }); return; }
-    seen[slug] = true;
-    let target = bySlug[slug];
-    if (!target && same[slug] && same[slug] !== "new" && bySlug[same[slug]]) { target = bySlug[same[slug]]; seen[target.slug] = true; }
     if (target) {
-      seen[target.slug] = true;
-      if (cat && cat !== target.group) out.changed.push({ name: target.name, slug: target.slug, from: target.group, to: cat });
-      else out.unchanged.push(target.name);
+      if (seen[target.slug]) { problem(r, "twice", `Listed twice: ${target.name}`); return; }
+      if (more) {
+        seen[target.slug] = r.no;
+        problem(r, "kept", `${target.name}: category not understood ("${more}"), left as is`, { slug: target.slug });
+        return;
+      }
+      match(r, target, cat);
       return;
     }
-    const alike = same[slug] === "new" ? null : roster.find((p) => looksAlike(p.name, name));
-    if (alike) { out.problems.push({ line: i + 1, text: line, kind: "alike", msg: `Looks like ${alike.name}: same person?`, slug, other: alike.slug, name }); return; }
-    if (!cat) { out.problems.push({ line: i + 1, text: line, kind: "nocat", msg: `No category for a new name: ${name}` }); return; }
+    if (catText && !cat) { problem(r, "unclear", "Line not understood"); return; }
+    const slug = personSlug(name);   // a respelled name's kept key (voting-23)
+    if (!slug || !/[a-z]/i.test(foldName(name)) || name.length < 3) { problem(r, "unclear", "Line not understood"); return; }
+    const odd = /["“”]/.test(name) ? oddNewName(name) : null;   // before nameProblem, which says "English letters"
+    if (odd) { problem(r, "check", `Check this name: ${name} (${odd}), not added`); return; }
+    const bad = nameProblem(name, { admin: true });
+    if (bad) { problem(r, "unclear", `Line not understood: ${bad}`); return; }
+    if (seen[slug]) { problem(r, "twice", `Listed twice: ${name}`); return; }
+    seen[slug] = r.no;
+    const back = gone[slug];
+    if (back) {
+      if (seen[back.slug] && back.slug !== slug) { problem(r, "twice", `Listed twice: ${back.name}`); return; }
+      seen[back.slug] = r.no;
+      out.restored.push({ name: back.name, slug: back.slug, before: back.group, to: cat || back.group });
+      return;
+    }
+    rest.push({ r, name, slug, cat });
+  });
+  // Pass 2: the lines that named nobody listed.
+  const held = Object.create(null);
+  rest.forEach(({ r, name, slug, cat }) => {
+    const ans = answer(slug);
+    if (ans && ans !== "new" && bySlug[ans]) {
+      const t = bySlug[ans];
+      if (seen[t.slug]) { problem(r, "taken", `${t.name} is already on line ${seen[t.slug]}: ${name} is not added`); return; }
+      match(r, t, cat);
+      return;
+    }
+    if (ans !== "new") {
+      const alike = likelyPeople(name, roster.filter((p) => !seen[p.slug]))[0];
+      if (alike) {
+        out.open++;
+        if (!held[alike.slug]) { held[alike.slug] = true; out.held.push({ name: alike.name, slug: alike.slug }); }
+        problem(r, "alike", `Looks like ${alike.name}: same person?`, { slug, other: alike.slug, name });
+        return;
+      }
+    }
+    const odd = oddNewName(name);
+    if (odd) { problem(r, "check", `Check this name: ${name} (${odd}), not added`); return; }
+    if (!cat) { problem(r, "nocat", `No category for a new name: ${name}`); return; }
     out.added.push({ name, slug, group: cat });
   });
-  roster.forEach((p) => { if (!seen[p.slug]) out.missing.push({ name: p.name, slug: p.slug }); });
+  roster.forEach((p) => { if (!seen[p.slug] && !held[p.slug]) out.missing.push({ name: p.name, slug: p.slug }); });
+  out.problems.sort((x, y) => x.line - y.line);
   return out;
 }
 
 // ---- agendas (voting upgrade, step 4) ---------------------------------------------
 // A meeting's motions in agenda order, numbered 1, 2, 2a, 2a.1, 3: main motions
 // by `order`, each followed by its amendments (`amends` = the motion they
-// change), each followed by amendments to that amendment (two levels at most).
+// change), each followed by amendments to that amendment. The console adds
+// two levels at most, but older data can hold a deeper one (voting-23): it is
+// numbered on (2a.1.1) and never left out. An amendment whose motion is in
+// the Trash, or not in the list, is a main motion in its own place. A motion
+// still not reached (`amends` that go round in a circle, only possible by
+// hand) comes last as a main motion: no motion outside the Trash is ever
+// dropped, so none is missing from the Motions tab, phones or the records.
 // Returns [{ poll, number, depth, parent }] (motions in the Trash left out, and
 // archived drafts: they have no number).
 // EVERY CALLER MUST PASS THE MEETING'S FULL LIST, Trash and Archived included:
@@ -409,7 +748,10 @@ export function parseRoster(text, roster, same = {}) {
 // keeps it for the first on the agenda; the second walks on (and the console
 // saves its new number: numbersToSave).
 const letters = (i) => (i < 26 ? String.fromCharCode(97 + i) : letters(Math.floor(i / 26) - 1) + String.fromCharCode(97 + (i % 26)));
-const ABOVE = [/^(\d+)[a-z]/, /^(\d+[a-z]+)\./];   // the motion above an amendment's number, per level
+// The number of the motion at level `depth` above a deeper number: level 0
+// "2" in "2a" or "2a.1", level 1 "2a" in "2a.1", level 2 "2a.1" in "2a.1.1".
+const ABOVE = [/^(\d+)[a-z]/, /^(\d+[a-z]+)\./];
+const above = (depth) => ABOVE[depth] || new RegExp(`^(\\d+[a-z]+(?:\\.\\d+){${depth - 1}})\\.`);
 const savedNum = (p) => (typeof p.number === "string" && p.number ? p.number : null);
 export function agendaOrder(polls) {
   const kidsAll = (id) => polls.filter((x) => x.amends === id);
@@ -425,12 +767,20 @@ export function agendaOrder(polls) {
   const kids = (id) => list.filter((p) => p.amends === id).sort(byOrder);
   // Every saved number, and the numbers of the motions above each, is taken.
   const taken = new Set();
-  polls.forEach((p) => { const s = savedNum(p); if (s) { taken.add(s); ABOVE.forEach((re) => { const m = re.exec(s); if (m) taken.add(m[1]); }); } });
-  const kept = (p, depth) => {
+  polls.forEach((p) => {
+    const s = savedNum(p);
+    if (!s) return;
+    taken.add(s);
+    for (let d = 0, m; (m = above(d).exec(s)); d++) taken.add(m[1]);
+  });
+  // `seen`: each motion is looked at once, so `amends` in a circle end.
+  const kept = (p, depth, seen = new Set([p.id])) => {
     const own = savedNum(p);
-    if (own || depth > 1) return own;
+    if (own) return own;
     for (const k of kidsAll(p.id).sort(byOrder)) {
-      const m = ABOVE[depth].exec(kept(k, depth + 1) || "");
+      if (seen.has(k.id)) continue;
+      seen.add(k.id);
+      const m = above(depth).exec(kept(k, depth + 1, seen) || "");
       if (m) return m[1];
     }
     return null;
@@ -450,15 +800,32 @@ export function agendaOrder(polls) {
   };
   const idx = (s) => { let v = 0; for (const c of s) v = v * 26 + (c.charCodeAt(0) - 96); return v - 1; };
   const out = [];
-  level(list.filter((p) => !p.amends || !ids.has(p.amends)).sort(byOrder), 0,
-    (i) => String(i + 1), (n) => (/^\d+$/.test(n) ? Number(n) - 1 : -1)).forEach(([m, n]) => {
-    out.push({ poll: m, number: n, depth: 0, parent: null });
-    level(kids(m.id), 1, (j) => n + letters(j), (x) => (x.startsWith(n) && /^[a-z]+$/.test(x.slice(n.length)) ? idx(x.slice(n.length)) : -1)).forEach(([a, an]) => {
-      out.push({ poll: a, number: an, depth: 1, parent: m.id });
-      level(kids(a.id), 2, (k) => `${an}.${k + 1}`, (x) => (x.startsWith(an + ".") && /^\d+$/.test(x.slice(an.length + 1)) ? Number(x.slice(an.length + 1)) - 1 : -1))
-        .forEach(([b, bn]) => out.push({ poll: b, number: bn, depth: 2, parent: a.id }));
+  const reached = new Set();
+  // A level's motions are numbered together, then each is followed by its
+  // own amendments: 2a, 2b under 2 (letters), 2a.1, 2a.2 under 2a and so on
+  // down (dots).
+  const under = (p, n, depth) => {
+    const ks = kids(p.id).filter((k) => !reached.has(k.id));
+    ks.forEach((k) => reached.add(k.id));
+    const fmt = depth === 0 ? (j) => n + letters(j) : (k) => `${n}.${k + 1}`;
+    const at = depth === 0
+      ? (x) => (x.startsWith(n) && /^[a-z]+$/.test(x.slice(n.length)) ? idx(x.slice(n.length)) : -1)
+      : (x) => (x.startsWith(n + ".") && /^\d+$/.test(x.slice(n.length + 1)) ? Number(x.slice(n.length + 1)) - 1 : -1);
+    level(ks, depth + 1, fmt, at).forEach(([k, kn]) => {
+      out.push({ poll: k, number: kn, depth: depth + 1, parent: p.id });
+      under(k, kn, depth + 1);
     });
-  });
+  };
+  const mains = (items) => {
+    items.forEach((p) => reached.add(p.id));
+    level(items, 0, (i) => String(i + 1), (n) => (/^\d+$/.test(n) ? Number(n) - 1 : -1)).forEach(([m, n]) => {
+      out.push({ poll: m, number: n, depth: 0, parent: null });
+      under(m, n, 0);
+    });
+  };
+  mains(list.filter((p) => !p.amends || !ids.has(p.amends)).sort(byOrder));
+  // Never dropped: one not reached above comes last, as a main motion.
+  for (const p of list.filter((x) => !reached.has(x.id)).sort(byOrder)) if (!reached.has(p.id)) mains([p]);
   return out;
 }
 export function agendaNumbers(polls) {
@@ -583,6 +950,12 @@ export function todayLocal() { return localDate(Date.now()); }
 // extra is stored. If they differ, the vote under that name was changed by
 // someone else (or something went wrong). It shows what was recorded under a
 // name; it does not prove who tapped, and it is not secret.
+// Since voting-23 the code is "7F3KQ-M2XHC": the first five characters are the
+// code earlier releases showed (receiptCode, kept as it was, so receipts and
+// records from before still line up), the last five come from a second,
+// separate hash of the same things (picks in sorted order). A different ballot
+// with the same full code would take about 2^50 tries, and the phone also
+// compares the choice and picks it recorded (vote.js checkMyVote).
 const RECEIPT_ABC = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";   // no 0, O, 1 or I
 export function receiptCode(pollId, slug, choice, picks, submissionCount) {
   const what = choice === "pick" ? `pick:${(picks || []).join(",")}` : String(choice);
@@ -594,6 +967,35 @@ export function receiptCode(pollId, slug, choice, picks, submissionCount) {
   return out;
 }
 export function ballotReceipt(pollId, v) { return receiptCode(pollId, v.slug, v.choice, v.picks, v.submissionCount); }
+// 53 bits from two 32-bit lanes (cyrb53 style), separate from receiptCode's hash.
+function hash53(s) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+// The full receipt (voting-23): the old five characters, a hyphen, five more.
+export function receiptCodeFull(pollId, slug, choice, picks, submissionCount) {
+  const what = choice === "pick" ? `pick:${(Array.isArray(picks) ? [...picks].map(String).sort() : []).join(",")}` : String(choice);
+  let n = hash53(`${pollId}|${slug}|${what}|${submissionCount || 1}`);
+  let tail = "";
+  for (let i = 0; i < 5; i++) { tail += RECEIPT_ABC[n % 32]; n = Math.floor(n / 32); }
+  return `${receiptCode(pollId, slug, choice, picks, submissionCount)}-${tail}`;
+}
+export function ballotReceiptFull(pollId, v) { return receiptCodeFull(pollId, v.slug, v.choice, v.picks, v.submissionCount); }
+// Does a code a phone kept belong to this stored ballot? A five-character code
+// (a phone of an earlier release) is the old code; an eleven-character one is
+// the full code. Anything else, an empty or cut-short code included, is not.
+export function receiptMatches(code, pollId, v) {
+  if (typeof code !== "string" || !v || typeof v !== "object") return false;
+  if (code.length === 5) return code === ballotReceipt(pollId, v);
+  if (code.length === 11) return code === ballotReceiptFull(pollId, v);
+  return false;
+}
 
 // The phone's own ballot compared with what this phone sent (voting-21).
 // receipt: { choice, picks } kept on the phone; ballot: the stored ballot or

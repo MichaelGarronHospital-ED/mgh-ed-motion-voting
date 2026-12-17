@@ -273,6 +273,7 @@ details.about > p { margin-top:2px; }
   padding:var(--ed-gutter); background:rgba(0,0,0,.45); }
 .sheet { width:100%; max-width:440px; margin:0; box-shadow:var(--ed-shadow-lg); }
 .sheet h2:focus-visible { box-shadow:var(--ed-ring); }
+#sheet-status { white-space:pre-line; }   /* a question's lines (Save in Settings lists each change) */
 .saved-line { display:flex; align-items:flex-start; gap:8px; font-size:var(--ed-text-sm); color:var(--ed-ink); }
 .saved-line .i { margin-top:1px; }
 .saved-line.warn { flex-wrap:wrap; align-items:center; }
@@ -283,6 +284,7 @@ details.about > p { margin-top:2px; }
 .plain-list { list-style:none; margin:0; padding:0; font-size:var(--ed-text-sm); }
 .plain-list li { padding:6px 0; border-bottom:1px solid var(--ed-line-soft); overflow-wrap:anywhere; }
 .plain-list li:last-child { border-bottom:none; }
+.plain-list .keylist li { padding:0; border-bottom:none; }   /* a Details list inside a row (Sign-in problems) */
 
 /* ---- admin console: settings, paste, write-ins (voting upgrade step 3) ------- */
 .plain-fieldset { border:0; margin:0; padding:0; min-width:0; }
@@ -385,6 +387,9 @@ td.receipt code, .receipt-code { font:600 var(--ed-text-sm)/1.2 ui-monospace, SF
   pointer-events:none; }   /* text only: a tap goes to what is under it (a quick correction on a small phone) */
 /* The voter page: at the top, never over the vote tiles. */
 .toast.toast-top { top:calc(env(safe-area-inset-top, 0px) + 12px); bottom:auto; }
+/* Gone, but still in the page (voting-23): the console's toast is its live
+   region, so it is never display:none. Looks only. */
+.toast.toast-off, .toast:empty { padding:0; background:none; box-shadow:none; }
 
 /* ---- Printed results (printAll) -------------------------------------------- */
 #printReport { display:none; }
@@ -495,6 +500,9 @@ details.menu > summary { cursor:pointer; }
 
 /* ---- Results tab ------------------------------------------------------------- */
 .result-head { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:40px; margin-bottom:-8px; }
+.result-id { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#other-open { flex-wrap:wrap; align-items:center; }
+#other-open > span { flex:1 1 16em; }
 .foot-line { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
 .saved-line.has-info { align-items:center; }
 #voters-table td.choice { cursor:default; }

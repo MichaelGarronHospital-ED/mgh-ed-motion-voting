@@ -7,9 +7,10 @@ import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
   movePoll, moveToMeeting, agendaOrder, parseAgenda, localDate, tsMillis, groupIds, groupOpened, gateIsOpen,
   passedAmendments, currentLive, dayTime,
-} from "./db.js?v=voting-22";
-import { escapeHtml, toast, icon } from "./util.js?v=voting-22";
-import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting, setDraft, draftOf, clearDraft, draftReachable } from "./admin-state.js?v=voting-22";
+} from "./db.js?v=voting-23";
+import { escapeHtml, toast, icon } from "./util.js?v=voting-23";
+import { checkChoiceOptions } from "./count.js?v=voting-23";
+import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting, setDraft, draftOf, clearDraft, draftReachable, hold, held, noWheelChange, reopenBlocked } from "./admin-state.js?v=voting-23";
 
 let editingId = null;          // motion currently being edited (only allowed before first vote)
 let amendingId = null;         // motion getting a new amendment
@@ -27,7 +28,10 @@ export function wireMotions() {
     syncKind();
   }));
   $("new-seats").addEventListener("input", syncKind);
-  $("add-motion").addEventListener("click", async () => {
+  noWheelChange($("new-seats"));     // the wheel scrolls the page, never the seats (voting-23)
+  // Off until the save settles (voting-23): a double click adds it once. The
+  // text is cleared only once it is saved, so nothing typed is lost.
+  $("add-motion").addEventListener("click", () => hold("add-motion", async () => {
     const text = $("new-motion").value.trim();
     if (text.length < 3) { toast(newKind === "motion" ? "Type the motion first." : "Type the question first."); return; }
     let choice = null;
@@ -41,15 +45,22 @@ export function wireMotions() {
       if (!meetingId) return;        // the chair said no (it says why)
       const threshold = choice ? (choice.seats === 1 ? $("new-winner").value : "plurality") : $("new-threshold").value;
       await addPoll(text, threshold, meetingId, null, choice);
+      R.actionDone("motion:new");
       $("new-motion").value = ""; $("new-options").value = ""; $("new-seats").value = "1";
-      toast(choice ? (newKind === "election" ? "Election added" : "Question added") : "Motion added");
-    } catch (e) { R.actionFailed(e, "Not allowed: the database refused the new motion."); }
-  });
+      // The pass rule and "Winner needs" go back to their defaults (voting-23,
+      // F203): one two-thirds motion never makes the next ones two-thirds.
+      $("new-winner").selectedIndex = 0;
+      syncDefaultThreshold(true);
+      syncKind();   // seats is 1 again, so "Winner needs" shows again (F29)
+      toast(choice ? (newKind === "election" ? "Election added" : "Question added")
+        : threshold === "twoThirds" ? "Motion added (needs two-thirds)" : "Motion added");
+    } catch (e) { R.actionFailed(e, "Not allowed: the database refused the new motion.", "motion:new"); }
+  }, 400));
   $("agenda-preview").addEventListener("click", previewAgenda);
   $("add-motion-toggle").addEventListener("click", () => {
     addOpen = $("add-motion-card").classList.contains("hide");
     syncAddForm();
-    if (addOpen) $("new-motion").focus();
+    if (addOpen) { syncKind(); $("new-motion").focus(); }
   });
   $("add-motion-cancel").addEventListener("click", () => { addOpen = false; syncAddForm(); renderMotions(); $("add-motion-toggle").focus(); });
   // A redraw skipped while someone was typing in a row happens when they leave it.
@@ -98,7 +109,7 @@ function syncRowButtons(el) {
   const ready = R.canOpenClose();
   el.querySelectorAll('button[data-act="close"]').forEach((b) => {
     const p = pollById(b.dataset.id);
-    b.disabled = !(ready && !(p && p.status === "open" && (p._pending || p.openedAt === null)));
+    b.disabled = !(ready && !(p && p.status === "open" && (p._pending || p.openedAt === null)) && !held("close:" + b.dataset.id));
   });
   el.querySelectorAll('button[data-act="open"], button[data-act="reopen"], button[data-act="revote"]').forEach((b) => { b.disabled = !ready; });
 }
@@ -113,30 +124,30 @@ function syncKind() {
   $("new-winner-wrap").classList.toggle("hide", Number($("new-seats").value) !== 1);
 }
 // The options typed for a question or election, checked.
+// count.js checkChoiceOptions (voting-23): no typed Abstain line, one
+// candidate never twice, and the cleaned labels are what is stored.
 function readChoice() {
-  const lines = $("new-options").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const seats = Number($("new-seats").value);
-  const word = newKind === "election" ? "candidates" : "options";
-  if (lines.length < 2 || lines.length > 20) return { problem: `Type 2 to 20 ${word}, one per line.` };
-  if (lines.some((l) => l.length > 120)) return { problem: `Each of the ${word} can be up to 120 characters.` };
-  if (new Set(lines.map((l) => l.toLowerCase())).size !== lines.length) return { problem: `Two of the ${word} are the same.` };
-  if (!Number.isInteger(seats) || seats < 1 || seats > lines.length - 1)
-    return { problem: newKind === "election" ? "Seats must be fewer than the number of candidates." : "People must be able to pick at least 1, and fewer than all the options." };
-  return { value: { style: newKind === "election" ? "election" : "question", seats, options: lines.map((label, i) => ({ id: `o${i + 1}`, label })) } };
+  const style = newKind === "election" ? "election" : "question";
+  const c = checkChoiceOptions($("new-options").value, $("new-seats").value, style);
+  if (c.problem) return { problem: c.problem };
+  return { value: { style, seats: c.seats, options: c.labels.map((label, i) => ({ id: `o${i + 1}`, label })) } };
 }
 
-// The Add form's pass rule starts at the default from Settings.
+// The Add form's pass rule starts at the default from Settings. A pick by
+// hand holds until that motion is added, or until this laptop saves a new
+// default (force, voting-23).
 let thresholdTouched = false;
-export function syncDefaultThreshold() {
+export function syncDefaultThreshold(force) {
   const sel = $("new-threshold");
   if (!sel.dataset.wired) { sel.dataset.wired = "1"; sel.addEventListener("change", () => { thresholdTouched = true; }); }
+  if (force === true) thresholdTouched = false;
   if (!thresholdTouched) sel.value = (currentSettings() && currentSettings().threshold) || "majority";
 }
 R.syncDefaultThreshold = syncDefaultThreshold;
 const THRESH_SELECT = (id, v) => `<label class="ed-label">Pass rule
         <select class="ed-field" data-thresh="${id}">
           <option value="majority" ${v !== "twoThirds" ? "selected" : ""}>More points in favour than against</option>
-          <option value="twoThirds" ${v === "twoThirds" ? "selected" : ""}>At least two-thirds of the points cast</option>
+          <option value="twoThirds" ${v === "twoThirds" ? "selected" : ""}>At least two-thirds of the points for and against (abstentions not counted)</option>
         </select></label>`;
 
 // Agenda numbers of every motion (per meeting), for the rows and messages.
@@ -162,7 +173,7 @@ function archivedName(p, nums) {
 function syncAddForm(empty) {
   if (empty !== undefined) lastEmpty = empty;
   const open = addOpen === null ? lastEmpty && gateIsOpen() : addOpen;
-  $("add-motion").disabled = !S.ready;
+  addMotionButton();
   // A previewed agenda waits too; it is let go once (never while its own add is on its way).
   const ag = $("agenda-add");
   if (ag && !S.ready) { ag.disabled = true; ag.dataset.waiting = "1"; }
@@ -178,6 +189,8 @@ function syncAddForm(empty) {
   if (R.addTarget && target) target.textContent = R.addTarget();
 }
 let lastEmpty = true;
+function addMotionButton() { $("add-motion").disabled = !S.ready || held("add-motion"); }
+R.addMotionButton = addMotionButton;
 let lastSelId;                 // the meeting the Add form's open state belongs to
 let lastHtml = null;           // what #motion-list was last drawn from
 // The actions a row's More menu offers, to tell whether it changed in a redraw.
@@ -309,7 +322,7 @@ function motionRow(p, agenda) {
   const num = agenda ? agenda.number : "";
   const label = num ? `motion ${num}` : "this motion";
   if (editingId === p.id) {
-    return `<div class="poll-item editing">
+    return `<div class="poll-item editing" data-guard>
       <label class="ed-label">Motion wording
         <textarea class="ed-field" data-edit="${id}" rows="3">${escapeHtml(p.text)}</textarea>
       </label>
@@ -351,8 +364,8 @@ function motionRow(p, agenda) {
   const details = `<details class="about details-fold" data-fold="${id}" ${draft || openFolds.has(p.id) ? "open" : ""}><summary>Details</summary>
       <form class="stack-sm" data-details="${id}">
         <div class="rules-grid two">
-          <label class="ed-label">Mover<input class="ed-field" name="mover" type="text" maxlength="200" list="roster-names" value="${escapeHtml(dv.mover)}" /></label>
-          <label class="ed-label">Seconder<input class="ed-field" name="seconder" type="text" maxlength="200" list="roster-names" value="${escapeHtml(dv.seconder)}" /></label>
+          <label class="ed-label">Mover<input class="ed-field" name="mover" type="text" maxlength="200" list="roster-names" autocorrect="off" autocapitalize="words" spellcheck="false" value="${escapeHtml(dv.mover)}" /></label>
+          <label class="ed-label">Seconder<input class="ed-field" name="seconder" type="text" maxlength="200" list="roster-names" autocorrect="off" autocapitalize="words" spellcheck="false" value="${escapeHtml(dv.seconder)}" /></label>
         </div>
         <label class="ed-label">Notes<textarea class="ed-field" name="notes" rows="2" maxlength="2000">${escapeHtml(dv.notes)}</textarea></label>
         ${times ? `<p class="ed-hint">${escapeHtml(times)}</p>` : ""}
@@ -363,7 +376,8 @@ function motionRow(p, agenda) {
   const dis = ready ? "" : "disabled";
   const more = [
     p.status === "open" && !locked ? `<button type="button" class="menu-item" data-act="edit" data-id="${id}">Edit</button>` : "",
-    p.status === "closed" ? `<button type="button" class="menu-item" data-act="reopen" data-id="${id}" ${dis}>Re-open</button>` : "",
+    // Not once its meeting has ended (voting-23, F438): Re-vote instead.
+    p.status === "closed" && !reopenBlocked(p, currentMeetings()) ? `<button type="button" class="menu-item" data-act="reopen" data-id="${id}" ${dis}>Re-open</button>` : "",
     p.status === "closed" && p.result && !p.supersededBy ? `<button type="button" class="menu-item" data-act="revote" data-id="${id}" ${dis}>Re-vote</button>` : "",
     canAmend ? `<button type="button" class="menu-item" data-act="amend" data-id="${id}">Add amendment</button>` : "",
     canMove && agenda ? `<button type="button" class="menu-item" data-act="move-pick" data-id="${id}">Move to a meeting</button>` : "",
@@ -374,7 +388,7 @@ function motionRow(p, agenda) {
       <summary class="ed-btn ed-btn-plain icon-btn no-caret" aria-label="More actions for ${escapeHtml(label)}" title="More">${icon("more", 18)}</summary>
       <div class="menu-pop">${more}</div></details>` : "";
   const lockWords = p.result ? "Result saved" : "Locked: voting started";
-  return `<div class="poll-item depth-${agenda ? agenda.depth : 0}">
+  return `<div class="poll-item depth-${agenda ? Math.min(agenda.depth, 2) : 0}">
     <div class="text"><div class="meta">${num ? `<span class="agenda-num">${escapeHtml(num)}</span>` : ""}${statusPill(p.status)}${p.amends ? '<span class="ed-pill ed-pill-quiet">Amendment</span>' : ""}${p.kind === "choice" ? `<span class="ed-pill ed-pill-quiet">${p.style === "election" ? "Election" : "Question"}</span>` : ""}${(p.threshold || (p.rule && p.rule.threshold)) === "twoThirds" ? '<span class="ed-pill ed-pill-quiet">Two-thirds</span>' : ""}${locked ? `<span class="locknote" title="${lockWords}">${icon("lock", 16)}<span class="sr">${lockWords}</span></span>` : ""}</div>
       <p>${escapeHtml(p.text)}</p>
       ${p.kind === "choice" ? `<p class="ed-hint">${escapeHtml((p.options || []).map((o) => o.label).join(", "))}. ${p.seats > 1 ? `Pick up to ${p.seats}.` : "Pick 1."}${p.seats === 1 && p.threshold === "majority" ? " Winner needs more than half." : ""}</p>` : ""}
@@ -387,7 +401,7 @@ function motionRow(p, agenda) {
         ? `<button type="button" class="ed-btn ed-btn-filled btn-sm" data-act="open" data-id="${id}" ${dis}>Open</button>`
           + (!locked ? `<button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="edit" data-id="${id}">Edit</button>` : "")
         : p.status === "open"
-        ? `<button type="button" class="ed-btn ed-btn-filled btn-sm" data-act="close" data-id="${id}" ${ready && !pendingOpen ? "" : "disabled"}>Close</button>`
+        ? `<button type="button" class="ed-btn ed-btn-filled btn-sm" data-act="close" data-id="${id}" ${ready && !pendingOpen && !held("close:" + p.id) ? "" : "disabled"}>Close</button>`
           + `<button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="goto-results" data-id="${id}">Live results</button>`
         : `<button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="view-results" data-id="${id}">Results</button>`}
       ${move}<span class="row-end">${order}${moreMenu}</span>
@@ -428,7 +442,7 @@ function trashedRow(p) {
     <div class="text"><div class="meta">${open ? '<span class="ed-pill ed-pill-warn">Still open</span>' : '<span class="ed-pill ed-pill-quiet">In trash</span>'}${where ? `<span class="ed-hint">${escapeHtml(where)}</span>` : ""}</div><p>${escapeHtml(p.text)}</p>
       ${hint ? `<p class="ed-hint">${hint}</p>` : ""}</div>
     <div class="row">
-      ${voted ? `<button type="button" class="ed-btn ed-btn-filled btn-sm" data-act="close" data-id="${id}" ${R.canOpenClose() ? "" : "disabled"}>Close</button>` : ""}
+      ${voted ? `<button type="button" class="ed-btn ed-btn-filled btn-sm" data-act="close" data-id="${id}" ${R.canOpenClose() && !held("close:" + p.id) ? "" : "disabled"}>Close</button>` : ""}
       <button type="button" class="ed-btn ed-btn-tinted btn-sm" data-act="restore" data-id="${id}">Restore</button>
       ${open ? "" : `<button type="button" class="ed-btn ed-btn-danger btn-sm" data-act="purge" data-id="${id}">Delete permanently</button>`}
     </div>
@@ -442,11 +456,12 @@ async function saveDetails(f) {
   b.disabled = true;
   try {
     await updatePoll(id, patch);
+    R.actionDone(`motion:details:${id}`);
     clearDraft("row:" + id);
     const line = f.querySelector("[data-unsaved]"); if (line) line.classList.add("hide");
     toast("Details saved.");
   }
-  catch (e) { R.actionFailed(e, "Not allowed: the database refused this change."); }
+  catch (e) { R.actionFailed(e, "Not allowed: the database refused this change.", `motion:details:${id}`); }
   finally { b.disabled = false; if (R.motionsStale) renderMotions(); }
 }
 async function addAmendment(f) {
@@ -456,10 +471,11 @@ async function addAmendment(f) {
   const parent = S.polls.find((p) => p.id === id);
   try {
     await addPoll(text, parent.threshold, parent.meetingId, id);
+    R.actionDone(`motion:amend:${id}`);
     amendingId = null; clearDraft("amend:" + id);
     toast("Amendment added.");
     renderMotions();
-  } catch (e) { R.actionFailed(e, "Not allowed: the database refused the amendment."); }
+  } catch (e) { R.actionFailed(e, "Not allowed: the database refused the amendment.", `motion:amend:${id}`); }
 }
 
 export async function motionAction(act, id) {
@@ -468,7 +484,7 @@ export async function motionAction(act, id) {
   if (act === "open") {
     await R.openFlow(id);
   } else if (act === "close") {
-    await R.closeFlow(id);
+    await R.askClose(id);
   } else if (act === "reopen") {
     // Re-open needs a reason: the form is on the Results tab.
     S.selectedPollId = id; S.reopenFor = id;
@@ -487,8 +503,8 @@ export async function motionAction(act, id) {
     R.showTab("results"); R.results(); R.voters();
   } else if (act === "up" || act === "down") {
     pendingFocus = [act, id];
-    try { if (!(await movePoll(id, act))) { toast(act === "up" ? "Already first." : "Already last."); renderMotions(); } }
-    catch (e) { pendingFocus = null; R.actionFailed(e, "Not allowed: the database refused this change."); }
+    try { if (!(await movePoll(id, act))) { toast(act === "up" ? "Already first." : "Already last."); renderMotions(); } else R.actionDone(`motion:order:${id}`); }
+    catch (e) { pendingFocus = null; R.actionFailed(e, "Not allowed: the database refused this change.", `motion:order:${id}`); }
   } else if (act === "amend") {
     const r = nums[id];
     if (r && r.depth >= 2) { toast("Vote on this amendment first."); return; }
@@ -504,11 +520,11 @@ export async function motionAction(act, id) {
     if (!sel) return;
     const m = currentMeetings().find((x) => x.id === sel.value);
     if (!m) return;
-    try { await moveToMeeting(id, m.id); toast(`Moved to ${meetingLabel(m)}.`); R.historyChanged(); movingId = null; }
+    try { await moveToMeeting(id, m.id); R.actionDone(`motion:meeting:${id}`); toast(`Moved to ${meetingLabel(m)}.`); R.historyChanged(); movingId = null; }
     catch (e) {
       // Voted or opened in its meeting meanwhile (another laptop): it stays there.
       if (e && e.why === "voted") { toast("Not moved: a motion in it was voted in this meeting, and its result stays there. Re-vote it in the other meeting instead."); movingId = null; renderMotions(); }
-      else await R.actionFailed(e, "Not allowed: the database refused this change.");
+      else await R.actionFailed(e, "Not allowed: the database refused this change.", `motion:meeting:${id}`);
     }
   } else if (act === "archive") {
     // Its amendments go with it, in the same write (fix round 11): left on the
@@ -517,13 +533,16 @@ export async function motionAction(act, id) {
     const kids = groupIds(polls.filter((p) => !p.deleted), id).slice(1).filter((k) => !pollOf(k).archived);
     const openKid = kids.map(pollOf).find((p) => p.status === "open");
     if (openKid) { toast(`Not archived: ${archivedName(openKid, nums)} is open for voting. Close it first.`); return; }
-    if (kids.length && !confirm(`Archive this motion and its ${kids.length} amendment${kids.length === 1 ? "" : "s"}? They are hidden from voters and keep their numbers. An amendment is never left on the agenda without its motion.${onProjector(id)}`)) return;
+    const amendments = (k) => `${k.length} amendment${k.length === 1 ? "" : "s"}`;
+    if (kids.length && !(await R.ask({ title: "Archive this motion and its amendments?", yes: `Archive it and its ${amendments(kids)}`,
+      text: `Archive this motion and its ${amendments(kids)}? They are hidden from voters and keep their numbers. An amendment is never left on the agenda without its motion.${onProjector(id)}` }))) return;
     // A saved result leaves phones (and the projector, if it is on it): ask
     // first (voting-22). Archive sits right under Re-vote in the menu.
     const me = pollOf(id);
     if (!kids.length && me.status === "closed" && me.result
-      && !confirm(`Archive ${archivedName(me, nums).replace(/^[AM]/, (c) => c.toLowerCase())}? Its result leaves the phones' results until you unarchive it.${onProjector(id)}`)) return;
-    await guard(setArchived(id, true, kids), kids.length ? "Motion and its amendments archived." : "Motion archived.");
+      && !(await R.ask({ title: "Archive this saved result?", yes: "Archive",
+        text: `Archive ${archivedName(me, nums).replace(/^[AM]/, (c) => c.toLowerCase())}? Its result leaves the phones' results until you unarchive it.${onProjector(id)}` }))) return;
+    await guard(`motion:archive:${id}`, setArchived(id, true, kids), kids.length ? "Motion and its amendments archived." : "Motion archived.");
   } else if (act === "unarchive") {
     // An amendment comes back only with its motion (fix round 11).
     const pollOf = (k) => polls.find((p) => p.id === k) || {};
@@ -534,8 +553,13 @@ export async function motionAction(act, id) {
       return;
     }
     const kids = groupIds(polls.filter((p) => !p.deleted), id).slice(1).filter((k) => pollOf(k).archived);
-    const withKids = kids.length > 0 && confirm(`Also unarchive its ${kids.length} amendment${kids.length === 1 ? "" : "s"}?`);
-    await guard(setArchived(id, false, withKids ? kids : []), withKids ? "Motion and its amendments unarchived." : "Motion unarchived.");
+    // One question, three answers (voting-23): Cancel unarchives nothing.
+    const n = kids.length, some = `${n} amendment${n === 1 ? "" : "s"}`;
+    const said = n ? await R.ask({ title: `Also unarchive its ${some}?`, text: `Also unarchive its ${some}?`,
+      yes: `Unarchive it and its ${some}`, third: "Unarchive the motion only" }) : "third";
+    if (!said) return;
+    const withKids = said === true;
+    await guard(`motion:archive:${id}`, setArchived(id, false, withKids ? kids : []), withKids ? "Motion and its amendments unarchived." : "Motion unarchived.");
   } else if (act === "edit") {
     editingId = id; renderMotions();
   } else if (act === "cancel") {
@@ -549,7 +573,7 @@ export async function motionAction(act, id) {
     const patch = { text };
     const th = document.querySelector(`select[data-thresh="${id}"]`);
     if (th && poll.status === "draft") patch.threshold = th.value;
-    if (await guard(updatePoll(id, patch), "Motion updated.", "Not allowed: voting has started, so the wording is locked.")) { editingId = null; renderMotions(); }
+    if (await guard(`motion:edit:${id}`, updatePoll(id, patch), "Motion updated.", "Not allowed: voting has started, so the wording is locked.")) { editingId = null; renderMotions(); }
   } else if (act === "del") {
     // Its amendments (and theirs), deepest first: they go before the motion,
     // so no amendment ever stands alone on the agenda (fix round 8). Nothing
@@ -565,18 +589,25 @@ export async function motionAction(act, id) {
     const n = (typeof p.number === "string" && p.number) || (nums[id] && nums[id].number) || "";
     // An open one (no vote yet) stops being open in the same write and waits
     // in the Trash as a draft (db.js trashPoll, fix round 10).
-    if (!confirm(p.status === "open"
-      ? "Move this motion to Trash? Voting on it stops now. It's hidden from voters, and you can restore it from the Trash section below as a draft, to open again later."
-      : p.status === "closed" && p.meetingId && n
-      ? `Move motion ${n} to the Trash? Its saved result leaves phones and this meeting's records until you restore it. Number ${n} stays reserved for it.${onProjector(id)}`
-      : `Move this motion to Trash? It's hidden from voters but you can restore it from the Trash section below.${onProjector(id)}`)) return;
-    const withKids = kids.length > 0 && confirm(`Also move its ${kids.length} amendment${kids.length === 1 ? "" : "s"} to Trash?`);
+    // With amendments, one question with three answers (voting-23): two
+    // questions in a row is what lets a browser offer to stop asking.
+    const some = `${kids.length} amendment${kids.length === 1 ? "" : "s"}`;
+    const said = await R.ask({ title: "Move to Trash?", yes: kids.length ? `Move it and its ${some}` : "Move to Trash",
+      third: kids.length ? "Move the motion only" : "",
+      text: (p.status === "open"
+        ? "Move this motion to Trash? Voting on it stops now. It's hidden from voters, and you can restore it from the Trash section below as a draft, to open again later."
+        : p.status === "closed" && p.meetingId && n
+        ? `Move motion ${n} to the Trash? Its saved result leaves phones and this meeting's records until you restore it. Number ${n} stays reserved for it.${onProjector(id)}`
+        : `Move this motion to Trash? It's hidden from voters but you can restore it from the Trash section below.${onProjector(id)}`)
+        + (kids.length ? ` It has ${some}.` : "") });
+    if (!said) return;
+    const withKids = kids.length > 0 && said === true;
     // A first vote that reached the motion meanwhile keeps it open (why "voted").
     const trash = async (k) => {
-      try { await trashPoll(k); toast("Moved to Trash."); R.historyChanged(); return true; }
+      try { await trashPoll(k); R.actionDone(`motion:trash:${k}`); toast("Moved to Trash."); R.historyChanged(); return true; }
       catch (e) {
         if (e && e.why === "voted") toast("Not moved to Trash: a vote on it arrived just now, so it stays open. Close it instead: its result is saved with this meeting.");
-        else await R.actionFailed(e, "Not allowed: the database refused this change.");
+        else await R.actionFailed(e, "Not allowed: the database refused this change.", `motion:trash:${k}`);
         return false;
       }
     };
@@ -589,16 +620,17 @@ export async function motionAction(act, id) {
     const p = polls.find((x) => x.id === id) || {};
     const openNoVote = p.status === "open" && !((p.voteCount || 0) > 0) && !p.result;
     const byMistake = p.status === "draft" && typeof p.number === "string" && p.number;   // opened by mistake, then trashed
-    await guard(restorePoll(id), openNoVote || byMistake ? "Restored as a draft."
+    await guard(`motion:restore:${id}`, restorePoll(id), openNoVote || byMistake ? "Restored as a draft."
       : p.status === "open" ? "Motion restored. Its vote is open again on phones: close it if it should not be." : "Motion restored.");
   } else if (act === "purge") {
     const poll = polls.find((p) => p.id === id);
     const n = poll && poll.voteCount ? poll.voteCount : 0;
-    if (confirm(`Permanently delete this motion${n ? ` and its ${n} recorded vote(s)` : ""}? This cannot be undone.${poll && poll.number ? ` Its number, ${poll.number}, can then go to another motion.` : ""}`)) {
-      try { await purgePoll(id); toast("Permanently deleted."); R.historyChanged(); }
+    if (await R.ask({ title: "Delete this motion permanently?", yes: "Delete permanently",
+      text: `Permanently delete this motion${n ? ` and its ${n} recorded vote(s)` : ""}? This cannot be undone.${poll && poll.number ? ` Its number, ${poll.number}, can then go to another motion.` : ""}` })) {
+      try { await purgePoll(id); R.actionDone(`motion:purge:${id}`); toast("Permanently deleted."); R.historyChanged(); }
       catch (e) {
         if (e && e.why === "open") toast("Close the motion first.");
-        else await R.actionFailed(e, "Not allowed: only a motion in the Trash can be deleted permanently.");
+        else await R.actionFailed(e, "Not allowed: only a motion in the Trash can be deleted permanently.", `motion:purge:${id}`);
       }
     }
   }
@@ -620,7 +652,7 @@ function previewAgenda() {
 async function addAgenda() {
   const m = R.selectedMeeting();
   if (!m || !agendaRows) return;
-  if (!R.confirmMeetingDate(m, "Add these motions to it", true)) return;
+  if (!(await R.confirmMeetingDate(m, "Add these motions to it", true))) return;
   // Keep only good rows whose parents are also kept; re-point parents.
   const keep = [];
   const map = {};
@@ -633,9 +665,10 @@ async function addAgenda() {
   $("agenda-add").disabled = true;
   try {
     await addPolls(keep, m.id);
+    R.actionDone("motion:agenda");
     toast(`Added ${keep.length} motion${keep.length === 1 ? "" : "s"} to ${meetingLabel(m)}.`);
     $("agenda-text").value = ""; $("agenda-result").innerHTML = ""; agendaRows = null;
-  } catch (e) { $("agenda-add").disabled = false; R.actionFailed(e, "Not allowed: the database refused the agenda."); }
+  } catch (e) { $("agenda-add").disabled = false; R.actionFailed(e, "Not allowed: the database refused the agenda.", "motion:agenda"); }
 }
 
 // " The projector goes back to the QR code." when this motion's verdict is
@@ -645,10 +678,11 @@ function onProjector(id) {
   return live && !live.open && live.lastClosedId === id ? " The projector goes back to the QR code." : "";
 }
 
-// Run a save; toast on success, or say in plain words why it failed.
-async function guard(promise, okText, refusedText = "Not allowed: the database refused this change.") {
-  try { await promise; toast(okText); R.historyChanged(); return true; }
-  catch (e) { await R.actionFailed(e, refusedText); return false; }
+// Run a save; toast on success, or say in plain words why it failed. key:
+// the action and the motion, for the console's "Not saved" line (R.actionFailed).
+async function guard(key, promise, okText, refusedText = "Not allowed: the database refused this change.") {
+  try { await promise; R.actionDone(key); toast(okText); R.historyChanged(); return true; }
+  catch (e) { await R.actionFailed(e, refusedText, key); return false; }
 }
 
 R.motions = renderMotions;

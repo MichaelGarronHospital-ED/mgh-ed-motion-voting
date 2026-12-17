@@ -4,8 +4,8 @@
 //  admin-roster.js and records.js; they share state through S and redraw each
 //  other through R, so no module imports another (no import cycles).
 // ============================================================================
-import { escapeHtml, icon } from "./util.js?v=voting-22";
-import { todayLocal, tsMillis, localDate } from "./count.js?v=voting-22";
+import { escapeHtml, icon, toast } from "./util.js?v=voting-23";
+import { todayLocal, tsMillis, localDate } from "./count.js?v=voting-23";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -16,6 +16,14 @@ export const S = {
   activeVotes: [],
   activeLoaded: false,   // has the open motion's first ballot snapshot arrived?
   selectedPollId: null,  // Results/Voters: which motion to view (null = current/open)
+  openedHere: null,      // a motion this laptop just opened or re-opened, shown until it is seen open
+  // Log out and closing the tab (voting-23, G56): work of several steps that is
+  // not a result save (a permanent delete; End meeting does not wait on it),
+  // a write still queued with no connection (from the listeners), and how long
+  // Log out waits for both before it asks (tests set it lower).
+  working: 0,
+  unsent: false,
+  logoutWait: 8000,
 };
 
 // Redraw hooks, set by each module: R.motions(), R.results(), R.voters(),
@@ -43,6 +51,13 @@ export function statusPill(status) {
 export function catLabel(g){return g==="1"?"Full vote":g==="2"?"Half vote":g==="courtesy"?"No vote":g==="removed"?"Removed":"Uncategorized";}
 export function uiCat(g){return g==="1"||g==="2"||g==="courtesy"?catLabel(g):"Uncategorized";}   // on screen
 export function groupLabel(g){return catLabel(g);}   // same short labels in the Voters table / CSV
+// A ballot's category in Who voted and the records (voting-23, G26): a
+// write-in whose vote counts says so ("Full vote (write-in)"); "Write-in"
+// only when it counts 0 points.
+export function ballotCategory(v, group, weight) {
+  if (!v || !v.isWriteIn) return groupLabel(group);
+  return weight > 0 ? `${catLabel(group)} (write-in)` : "Write-in";
+}
 
 // "Fri, Nov 20, 2026" from a stored YYYY-MM-DD date (local text, never shifted).
 export function niceDate(d, withYear = true) {
@@ -55,6 +70,22 @@ export function niceDate(d, withYear = true) {
 // restored. `meetings`: currentMeetings(), the Trash included.
 export function inTrashedMeeting(p, meetings) {
   return !!(p && p.meetingId) && (meetings || []).some((m) => m.id === p.meetingId && m.deleted);
+}
+// An ended meeting can be resumed the same day (voting-22), after an End
+// pressed by mistake or too early. An earlier day's meeting never is.
+export function meetingResumable(m) {
+  const today = todayLocal();
+  return !!m && m.status === "closed" && !m.deleted && localDate(m.endedAt) === today && localDate(m.startedAt) === today;
+}
+// A closed motion whose meeting has ended is not re-opened (voting-23, F438):
+// its new ballots would be added to the old ones and that meeting's minutes
+// would change. Re-vote starts a fresh vote in today's meeting instead.
+// Motions with no meeting ("Earlier motions") can still be re-opened.
+export function reopenBlocked(p, meetings) {
+  const m = p && p.meetingId ? (meetings || []).find((x) => x.id === p.meetingId) : null;
+  if (!m || m.deleted || m.status !== "closed") return "";
+  return "This motion's meeting has ended. To vote on it again, use Re-vote: it starts a fresh vote in today's meeting."
+    + (meetingResumable(m) ? " Ended by mistake? Resume it on the Meeting tab, then Re-open." : "");
 }
 export function meetingLabel(m) { return m ? `${m.title || "Meeting"}, ${niceDate(m.date)}` : ""; }
 // "today", "past" or "future": a meeting's date against today's (both local text).
@@ -245,7 +276,7 @@ export function holdable(fn, zone) {
   const ids = zone ? [].concat(zone) : null;
   const run = () => fn();
   wireHold();
-  return function held(...args) {
+  return function waitsForClick(...args) {
     if (!pressed && !aiming(ids)) { waiting.delete(run); return fn(...args); }   // this run covers one that waited
     if (!waiting.has(run)) waiting.set(run, { zone: ids, since: Date.now() });
     if (!pressed && !aimT) aimT = setTimeout(() => runWaiting(false), 250);
@@ -253,11 +284,32 @@ export function holdable(fn, zone) {
   };
 }
 
+// ---- double taps (voting-23) -------------------------------------------------
+// A console button that saves holds until its save settles: a second tap, or
+// a tap on the button a redraw put in its place, does nothing. hold(key, fn,
+// settleMs) runs fn once and ignores the same key while fn runs and for
+// settleMs after it ends. It is keyed, not just b.disabled: rows and cards are
+// rebuilt from the local copy a moment after each write, and a fresh button
+// would be enabled. Each renderer draws a held key's buttons disabled
+// (held(key)), and R.redrawHeld() redraws them when a hold starts and ends.
+S.holds = new Set();
+export function held(key) { return S.holds.has(key); }
+export async function hold(key, fn, settleMs = 800) {
+  if (S.holds.has(key)) return undefined;
+  S.holds.add(key);
+  if (R.redrawHeld) R.redrawHeld();
+  try { return await fn(); }
+  finally {
+    setTimeout(() => { S.holds.delete(key); if (R.redrawHeld) R.redrawHeld(); }, settleMs);
+  }
+}
+
 // ---- typed but not saved (voting-22) -----------------------------------------
 // What is typed into a details form (the meeting's Edit details, a motion's
 // Details, Attendance's Add someone) is kept here as it is typed, so a redraw
 // from the stored values never drops it. Keys: "meeting:<id>", "row:<pollId>",
-// "att:<meetingId>". A field typed back to what is stored is no longer a
+// "att:<meetingId>", and the Settings form while edited ("settings:rules",
+// voting-23). A field typed back to what is stored is no longer a
 // draft; Save details clears the key. Log out and closing the tab ask while
 // there is one (hasDrafts).
 const drafts = new Map();               // key -> { field: value }
@@ -292,6 +344,16 @@ export function hasDrafts(only) {
     const i = k.indexOf(":") + 1, fn = reachable[k.slice(0, i)];
     return !fn || !!fn(k.slice(i));
   });
+}
+
+// A number box the mouse wheel never changes (voting-23, F356). In Chrome and
+// Edge the wheel over a box that has focus steps its number instead of
+// scrolling the page: a quorum of 50 became 25 on the way down the form. The
+// box lets go of focus as the wheel turns, so the page scrolls and the number
+// stays. The arrow keys still step it: that is done on purpose.
+export function noWheelChange(el) {
+  if (!el) return;
+  el.addEventListener("wheel", () => { if (document.activeElement === el) el.blur(); }, { passive: true });
 }
 
 // Shown on screen? checkVisibility() is missing before Safari 17.4.
@@ -342,4 +404,9 @@ export function download(blob, name) {
   a.download = name;
   document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+}
+// The one message after a download with names (voting-23, F358): it stays in
+// Downloads, where the next user of a shared computer would find it.
+export function namedFileToast(what = "names and votes") {
+  toast(`Saved to Downloads. It has ${what}: move it to OneDrive, and on a shared computer delete it from Downloads.`);
 }

@@ -154,6 +154,28 @@ class TestOpenNeverInTheTrash(Console):
         for pid in ("d1", "a1", "a2"):
             self.assertFalse(h.get(pg, f"polls/{pid}")["deleted"], pid)
 
+    def test_delete_refuses_when_an_amendment_two_levels_down_is_being_voted(self):
+        """F149 (G67): the amendment being voted is under an amendment. Delete
+        on the main motion moves nothing, so the vote stays on phones, and
+        Delete permanently is never offered for it."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d1", "Main motion", order=0)
+            seed_motion(pg, "a1", "Amendment", order=0, amends="d1")
+            seed_open(pg, "a11", ballots=h.GROUP1[:3], meetingId="m1", amends="a1", order=0)
+        pg = self.console(seed)
+        h.tab(pg, "motions")
+        msgs = dialogs(pg, [True, True])
+        h.motion_act(pg, "del", "d1")
+        toast_has(pg, "Amendment 1a.1 is open for voting. Close it first.")
+        self.assertEqual(msgs, [])
+        self.assertIsNone(pg.query_selector("#sheet[data-ask]:not(.hide)"))
+        for pid in ("d1", "a1", "a11"):
+            self.assertFalse(h.get(pg, f"polls/{pid}")["deleted"], pid)
+        self.assertEqual(h.get(pg, "polls/a11")["status"], "open")
+        self.assertEqual(len([k for k in h.store(pg) if k.startswith("polls/a11/votes/")]), 3)
+        self.assertIsNone(pg.query_selector('#motion-list button[data-act="purge"]'))
+
 
 class TestTrashedMeeting(Console):
     """F132: a meeting in the Trash takes its motions with it."""

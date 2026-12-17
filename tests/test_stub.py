@@ -169,6 +169,24 @@ class TestStub(Base):
         self.assertEqual(r, {"cache": ["a"], "server": ["a", "b"], "listen": ["a", "b"], "tx": True,
                              "other": ["s1"], "after": ["a", "b"]})
 
+    def test_wait_for_pending_writes_waits_for_the_writes_queued_then(self):
+        """waitForPendingWrites (voting-23, G56): resolves once the writes
+        waiting at the call have reached the server; offline it waits."""
+        r = self.fs("""
+            const db = fs.getFirestore();
+            window.__store.offline(true);
+            fs.setDoc(fs.doc(db, 'config/w1'), { a: 1 });
+            let done = false;
+            fs.waitForPendingWrites(db).then(() => { done = true; });
+            await new Promise((res) => setTimeout(res, 50));
+            const offline = done;
+            window.__store.offline(false);
+            await new Promise((res) => setTimeout(res, 50));
+            const nothing = await Promise.race([fs.waitForPendingWrites(db).then(() => 'resolved'),
+              new Promise((res) => setTimeout(() => res('waiting'), 50))]);
+            return { offline, after: done, landed: window.__store.get('config/w1'), nothing };""")
+        self.assertEqual(r, {"offline": False, "after": True, "landed": {"a": 1}, "nothing": "resolved"})
+
     def test_fail_tx_and_before_commit(self):
         """failTx: the next n transactions fail with that code, then they work.
         beforeCommit: another device's write lands inside every attempt, so a

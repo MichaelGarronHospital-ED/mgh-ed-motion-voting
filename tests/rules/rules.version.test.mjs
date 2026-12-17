@@ -1,7 +1,7 @@
 // ============================================================================
 //  Which page the live rules are for (voting-21). rulesVersion/{n} is an empty
 //  path that every signed-in account may get for n up to the rules' own number
-//  (22 now, since voting-22); nothing is stored there and nobody writes it. The console's
+//  (23 now, since voting-23); nothing is stored there and nobody writes it. The console's
 //  rulesNeedUpdate() (js/db.js) asks for rulesVersion/<RULES_NEEDED>: rules
 //  older than the page (not yet published, or rolled back) refuse it, so the
 //  console says "needs a database update" on load. Before this, the console
@@ -59,7 +59,8 @@ describe("rulesVersion (these rules)", () => {
 });
 
 // Older rules, from git: voting-19 (before the forty accounts), voting-20 (no
-// rulesVersion), voting-21 (rulesVersion up to 21; live before voting-22), and R9 (the last of the October
+// rulesVersion), voting-21 (rulesVersion up to 21; live before voting-22), voting-22 (up to
+// 22; live before voting-23), and R9 (the last of the October
 // tags, which must never be published again). Each must make the console say
 // "needs a database update". A shallow clone without these commits skips
 // (CI fetches the whole history).
@@ -69,7 +70,7 @@ function rulesAt(ref) {
       { cwd: new URL("../..", import.meta.url), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch (e) { return null; }
 }
-for (const [label, ref] of [["voting-19", "4f68769"], ["voting-20", "2d06cdb"], ["voting-21", "85cfef6"], ["R9", "rules-voting-R9-2026-10-17"]]) {
+for (const [label, ref] of [["voting-19", "4f68769"], ["voting-20", "2d06cdb"], ["voting-21", "85cfef6"], ["voting-22", "rules-voting-22-2026-12-16"], ["R9", "rules-voting-R9-2026-10-17"]]) {
   describe(`rules older than the page: ${label}`, () => {
     const text = rulesAt(ref);
     let env;

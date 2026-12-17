@@ -113,7 +113,8 @@ def snapshot(ref="origin/main"):
             need.setdefault(target, set()).update(exports_of(git("show", f"{ref}:js/{target}")))
     pages = {}
     for p in PAGES:
-        m = re.search(r'<script[^>]*\bsrc="(js/[a-z0-9-]+\.js)', git("show", f"{ref}:{p}"))
+        # The page's module (js/boot.js, a plain script before it since voting-23, is not its code).
+        m = re.search(r'<script type="module"[^>]*\bsrc="(js/[a-z0-9-]+\.js)', git("show", f"{ref}:{p}"))
         if m:
             pages[p] = m.group(1)
     out = {"from": git("show", f"{ref}:version.txt").strip(),
