@@ -1,14 +1,14 @@
 // Admin console: the Physicians tab (one line of counts, categories, add,
 // remove, restore, write-ins to review, and updating the list by pasting).
-import { ROSTER_BY_SLUG } from "./roster.js?v=voting-23";
+import { ROSTER_BY_SLUG } from "./roster.js?v=voting-24";
 import {
   setPersonGroup, resolvedRoster, effectiveGroup, addPhysician, removePhysician, restorePhysician,
   removedRoster, rosterPerson, isRemoved, rosterWriteins, dismissWritein, applyRosterChanges, currentRule,
   liveEligible, quorumNeededFor, weightIn, parseRoster, sameAsListed, likelyPeople, findPersonTyped, tidyPersonName,
   ruleFor, listedPeople, addWritein, undoDismiss, writeinsToReview, dismissedWriteins, localDate, gateMissing,
-} from "./db.js?v=voting-23";
-import { escapeHtml, fmt, csv, toast } from "./util.js?v=voting-23";
-import { $, S, R, catLabel, download, namedFileToast, infoButtonHtml, iconBtn, hold, held, niceDate } from "./admin-state.js?v=voting-23";
+} from "./db.js?v=voting-24";
+import { escapeHtml, fmt, csv, toast } from "./util.js?v=voting-24";
+import { $, S, R, catLabel, download, namedFileToast, infoButtonHtml, iconBtn, hold, held, niceDate } from "./admin-state.js?v=voting-24";
 
 let rosterFilter = "";
 const knownWriteins = Object.create(null);   // slug -> name, from ballots seen this session (also kept in config/roster.writeins); own keys only (voting-23)

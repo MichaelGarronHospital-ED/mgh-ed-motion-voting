@@ -122,7 +122,14 @@ Firebase Firestore for real-time vote storage. See `README.md` for full setup.
 
 ## Files
 
-- `index.html` → voter view (loads `js/vote.js`).
+- `index.html` → voter view (loads `js/vote.js`). Since voting-24 its header ends with
+  **Log out** too (the ED standard, Alvin 2026-12-17), on the name list and the ballot:
+  "Logging out…", waits up to 8 s for a vote or check-in on its way, then asks on the
+  page (`#logout-ask`, focus on Stay) only if one has not arrived or the browser is also
+  signed in to Admin; then the gate says "You are logged out." once. It ends the sign-in
+  only: `ed_voter`, `ed_bound` and the receipts stay, so a second name on one phone is
+  still only through Switch voter. Header and question are kept in step on the name list
+  by `syncLogout` (the list is never redrawn).
 - `screen.html` → the meeting screen for the projector (loads `js/screen.js`). Display
   only: turnout, quorum, timer, the saved result, the QR code. It reuses the browser's
   existing sign-in and never signs in over it (one sign-in per browser for every tab);

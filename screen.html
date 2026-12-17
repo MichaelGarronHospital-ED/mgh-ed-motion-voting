@@ -2,7 +2,7 @@
 <html lang="en" translate="no" class="notranslate">
 <head>
   <meta charset="UTF-8" />
-  <meta name="mv-version" content="voting-23" />
+  <meta name="mv-version" content="voting-24" />
   <!-- Only this site's own files and Firebase may run or connect. Blocks any
        script that gets injected into the page. Keep in step with js/db.js. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'" />
@@ -12,19 +12,19 @@
   <meta name="color-scheme" content="light dark" />
   <title>Motion Voting · Meeting screen</title>
   <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/ed-ui.css?v=voting-23" />
-  <link rel="stylesheet" href="css/styles.css?v=voting-23" />
+  <link rel="stylesheet" href="css/ed-ui.css?v=voting-24" />
+  <link rel="stylesheet" href="css/styles.css?v=voting-24" />
   <!-- Fetch the Firebase files and the data layer at once, not one import after
        another (a slow phone waited 35 s or more). Keep in step with js/db.js. -->
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js" />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js" />
   <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js" />
-  <link rel="modulepreload" href="js/db.js?v=voting-23" />
+  <link rel="modulepreload" href="js/db.js?v=voting-24" />
 </head>
 <body class="screen-page">
   <main id="screen" class="screen"><p class="boot-note">Starting...</p></main>
   <!-- Says "Still loading" or "Could not load" while "Starting..." is still shown (a plain script: it runs even when Firebase cannot load). -->
-  <script src="js/boot.js?v=voting-23"></script>
-  <script type="module" src="js/screen.js?v=voting-23"></script>
+  <script src="js/boot.js?v=voting-24"></script>
+  <script type="module" src="js/screen.js?v=voting-24"></script>
 </body>
 </html>

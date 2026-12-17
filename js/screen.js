@@ -9,14 +9,14 @@
 //  Listens to config/live (the board), config/screen (the console's controls),
 //  config/roster (who is eligible) and the open motion's ballots (turnout).
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-23";
+import { ORG_NAME } from "./config.js?v=voting-24";
 import {
   watchMember, voterSignIn, onLive, onScreen, onRosterOverrides, onVotesFor, classify, onAttendance,
   resultOf, outcomeWords, outcomeKind, liveEligible, quorumNeededFor, clockTime, countOnce, withTimeout, LEGACY_RULE,
   isLeader, DB_SILENT_MSG, leaveRefusedAccount, edRefusals, edAccepted, rosterKnown,
-} from "./db.js?v=voting-23";
-import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage, quorumWords } from "./util.js?v=voting-23";
-import { signInGuard, holdButton, watchFilled, watchCapsLock, ED_WORDS } from "./signin-guard.js?v=voting-23";
+} from "./db.js?v=voting-24";
+import { escapeHtml, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage, quorumWords } from "./util.js?v=voting-24";
+import { signInGuard, holdButton, watchFilled, watchCapsLock, ED_WORDS } from "./signin-guard.js?v=voting-24";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "screen");   // fewer wrong passwords reach Google (signin-guard.js)

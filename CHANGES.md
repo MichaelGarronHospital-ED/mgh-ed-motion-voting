@@ -4,6 +4,23 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Log out on the voting page (voting-24, Dec 2026)
+
+Page only: no rules change (`RULES_NEEDED` stays 23).
+
+- The voting page has **Log out** at the top right, on the name list and the ballot,
+  like every ED tool. It says "Logging out…", waits a few seconds for a vote or check-in
+  still on its way, and asks first (focus on Stay) only if something would be lost: a
+  vote or check-in that has not arrived, or an Admin sign-in in the same browser (the
+  console and projector would log out too). Then the password screen says "You are
+  logged out."
+- It ends the sign-in only. The name, the lock after voting and the receipts stay on
+  the phone, so logging out and back in never lets one phone vote under a second name.
+  That is still **Switch voter**, which Admin sees.
+- Tests: `tests/test_voter_logout.py`.
+
+---
+
 ## Names, counts you can trust, and safer sign-in (voting-23, Dec 2026)
 
 Rules first, then the page. The rules accept a sign-in report labelled Admin password

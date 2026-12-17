@@ -9,8 +9,8 @@
 //  never after the motion closes. Coming back to the page (unlocked, back from
 //  another app, back online) reads the board once from the server.
 // ============================================================================
-import { personSlug, nameProblem } from "./roster.js?v=voting-23";
-import { ORG_NAME } from "./config.js?v=voting-23";
+import { personSlug, nameProblem } from "./roster.js?v=voting-24";
+import { ORG_NAME } from "./config.js?v=voting-24";
 import {
   onLive, castVote, getSessionId, onRosterOverrides, resolvedPerson, currentRoster, rosterPerson,
   watchMember, voterSignIn, leaderSignOut, classify, withTimeout, getHistoryOnce,
@@ -18,9 +18,9 @@ import {
   receiptCode, receiptCodeFull, receiptMatches, clockTime, isLeader, pollStatusNow, isLimit, LIMIT_MSG, DB_SILENT_MSG,
   leaveRefusedAccount, edRefusals, edAccepted, onOwnBallot, getLiveOnce, ownBallotState, rosterWriteins, isBusy,
   findPersonTyped, likelyPeople, nameMatches, tidyPersonName, isRemoved, listedPeople,
-} from "./db.js?v=voting-23";
-import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-23";
-import { signInGuard, holdButton, watchFilled, watchCapsLock, ED_WORDS } from "./signin-guard.js?v=voting-23";
+} from "./db.js?v=voting-24";
+import { escapeHtml, labelOf, toast, icon, verdictHTML, stackedBar, fmt, choiceBars, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-24";
+import { signInGuard, holdButton, watchFilled, watchCapsLock, ED_WORDS } from "./signin-guard.js?v=voting-24";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 const gate = signInGuard("ed", "vote");   // fewer wrong passwords reach Google (signin-guard.js)
@@ -400,6 +400,10 @@ function failed(e) {
 }
 let askAgain = false;
 try { askAgain = !!sessionStorage.getItem("mv_ed_again"); sessionStorage.removeItem("mv_ed_again"); } catch (e) { /* private mode */ }
+// After Log out the password screen says "You are logged out." once (a later
+// reload of it does not).
+let loggedOut = false;
+try { loggedOut = !!sessionStorage.getItem("mv_voter_out"); sessionStorage.removeItem("mv_voter_out"); } catch (e) { /* private mode */ }
 function signedOutAgain() {
   // An ED sign-in the database refuses (rules that do not list this phone's
   // account) would be refused again after the right password: move first.
@@ -407,6 +411,79 @@ function signedOutAgain() {
   try { sessionStorage.setItem("mv_ed_again", "1"); } catch (e) { /* private mode */ }
   leaderSignOut();
 }
+
+// ---- Log out (the ED standard; Alvin asked for it here, 2026-12-17) -----------------
+// "Log out" in words, last at the top right of the header, on every signed-in
+// screen (the name list and the ballot). On a tap it says "Logging out…", waits
+// a few seconds for a vote or check-in still on its way, and asks first (on the
+// page, focus on Stay) only when something would be lost: a vote or check-in
+// that has not reached the database, or an Admin sign-in in this browser (one
+// sign-in per browser, so the console and projector would go too). Then the
+// password screen says "You are logged out."
+// It ends the sign-in only. The chosen name, the lock after voting and the
+// receipts stay on this phone, so logging out and back in never frees a phone
+// to vote under a second name: that is still Switch voter, which tells Admin.
+const LOGOUT_WAIT = 8000;
+let leaving = false;     // Log out pressed: "Logging out…" until the page reloads, or Stay
+let logoutAsk = null;    // the lines of the question on the page, while asking
+let gone = false;        // signing out now
+let reloading = false;   // the page is on its way to the password screen
+function reloadOnce() { if (!reloading) { reloading = true; location.reload(); } }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const logoutKey = () => (leaving ? "1" : "0") + (logoutAsk ? logoutAsk.length : "");
+function logoutButtonHTML() {
+  return `<button type="button" id="logout" class="ed-btn ed-btn-plain logout-btn"${leaving ? " disabled" : ""}>${leaving ? "Logging out…" : "Log out"}</button>`;
+}
+function logoutAskHTML() {
+  if (!logoutAsk) return "";
+  return `<div id="logout-ask" class="card-inset stack-sm" role="group" aria-labelledby="logout-ask-text">
+    <div id="logout-ask-text" class="stack-sm"><p><strong>Log out?</strong></p>${logoutAsk.map((l) => `<p>${escapeHtml(l)}</p>`).join("")}</div>
+    <div class="row"><button type="button" id="logout-yes" class="ed-btn ed-btn-filled btn-sm">Log out anyway</button>
+      <button type="button" id="logout-no" class="ed-btn ed-btn-plain btn-sm">Stay</button></div></div>`;
+}
+// The name list is not redrawn on a change (what is typed would go): the
+// header and the question are brought in step here instead.
+function syncLogout() {
+  const b = document.getElementById("logout"), slot = document.getElementById("logout-slot");
+  if (b) { b.disabled = leaving; b.textContent = leaving ? "Logging out…" : "Log out"; }
+  if (slot && slot.dataset.k !== logoutKey()) { slot.dataset.k = logoutKey(); slot.innerHTML = logoutAskHTML(); }
+}
+function logoutChanged(focus) {
+  render(); syncLogout();
+  if (focus) focusId(focus);
+}
+const voteOnItsWay = () => !!(sending || sendingTap);
+async function logOut() {
+  if (leaving || gone) return;
+  leaving = true; logoutAsk = null; logoutChanged();
+  if (voteOnItsWay() || checkInsOut) {
+    notify(voteOnItsWay() ? "Finishing your vote first..." : "Finishing your check-in first...");
+    const until = Date.now() + LOGOUT_WAIT;
+    while ((voteOnItsWay() || checkInsOut) && Date.now() < until) await sleep(200);
+  }
+  const lines = [];
+  if (voteOnItsWay()) lines.push("Your vote has not reached the voting system yet. Logging out now may lose it.");
+  if (checkInsOut) lines.push("Your check-in has not reached the voting system yet. Logging out now may lose it.");
+  if (isLeader(member)) lines.push("This browser is also signed in to the Admin console. Logging out logs out the console and the projector screen too.");
+  if (lines.length) { logoutAsk = lines; logoutChanged("logout-no"); return; }
+  goOut();
+}
+function goOut() {
+  if (gone) return;
+  gone = true;
+  try { sessionStorage.setItem("mv_voter_out", "1"); } catch (e) { /* private mode */ }
+  // Signing out reloads the page (watchMember); only if it did not, reload here.
+  leaderSignOut().finally(() => { if (!reloading) reloadOnce(); });
+}
+function stayIn() {
+  leaving = false; logoutAsk = null; logoutChanged("logout");
+}
+app.addEventListener("click", (e) => {
+  const t = e.target.closest("#logout, #logout-yes, #logout-no");
+  if (!t || t.disabled) return;
+  e.preventDefault();
+  if (t.id === "logout") logOut(); else if (t.id === "logout-yes") goOut(); else stayIn();
+});
 
 // ---- the ED password ---------------------------------------------------------
 // Voting needs the ED password; Firebase remembers the sign-in for a while, per
@@ -424,7 +501,7 @@ setTimeout(() => { if (!authKnown) { authSlow = true; render(); } }, 8000);
 watchMember((u) => {
   member = u; authKnown = true;
   if (u && !started) { started = true; startData(); gate.flush(); }   // failed sign-ins noted earlier on this device
-  if (!u && started) { location.reload(); return; }   // signed out elsewhere: start clean
+  if (!u && started) { reloadOnce(); return; }   // signed out (here or elsewhere): start clean
   render();
 });
 
@@ -465,7 +542,7 @@ function render() {
   // The password screen is drawn once: a redraw would empty the box being typed in.
   if (!member) { if (lastHtml !== "gate" || !document.getElementById("edgate")) { lastHtml = "gate"; app.innerHTML = gateHTML(); wireGate(); } return; }
   if (!me) {
-    if (lastHtml === "picker" && document.getElementById("search")) { pickerChanged(); return; }
+    if (lastHtml === "picker" && document.getElementById("search")) { pickerChanged(); syncLogout(); return; }
     // Focus on a control that is now gone (Not you?, Continue) goes to the page
     // title, not the page body; not to the search box (a phone would open its keyboard).
     const f = document.activeElement, inApp = !!f && f !== app && app.contains(f);
@@ -507,7 +584,8 @@ function render() {
 }
 
 function shell(inner) {
-  return `<header class="topbar"><span class="ed-badge" aria-hidden="true">ED</span><span class="brand">MGH Emergency Department</span></header>
+  return `<header class="topbar"><span class="ed-badge" aria-hidden="true">ED</span><span class="brand">MGH Emergency Department</span>${logoutButtonHTML()}</header>
+    <div id="logout-slot" data-k="${logoutKey()}">${logoutAskHTML()}</div>
     <h1 class="ed-title page-title" tabindex="-1">Motion Voting</h1>
     <p class="lede">${ledeHTML()}</p>${updateHTML()}${inner}`;
 }
@@ -531,6 +609,7 @@ function gateHTML() {
   return `<div class="gate-screen"><div class="card gate">
     <span class="ed-badge" aria-hidden="true">ED</span>
     <h1>Motion Voting</h1>
+    ${loggedOut && !askAgain ? `<p class="ed-muted gate-note" role="status">You are logged out.</p>` : ""}
     <p class="ed-muted">${!askAgain ? "Enter the ED password to vote."
       : edRefusals() >= 2 ? "The voting database needs an update. Tell the chair, then enter the ED password again."
       : "This phone's sign-in was not accepted. Enter the ED password again."}</p>

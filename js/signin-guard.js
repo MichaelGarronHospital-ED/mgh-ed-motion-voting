@@ -42,7 +42,7 @@
 //  back. It is wiped at sign-in. Without crypto.subtle or storage the tag is
 //  skipped and only the page that tried a password remembers it, as before.
 // ============================================================================
-import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-23";
+import { isWrongPassword, signInErrorText, sendSignInReport, edSlot } from "./db.js?v=voting-24";
 
 // Seconds to wait after the nth wrong try in a row, and the wait after
 // auth/too-many-requests (also the longest wait: anything longer was a clock set

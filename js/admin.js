@@ -3,7 +3,7 @@
 //  gate, the banners, and the close / save / open / re-open flows.
 //  Each tab lives in its own module; they share state through admin-state.js.
 // ============================================================================
-import { ORG_NAME } from "./config.js?v=voting-23";
+import { ORG_NAME } from "./config.js?v=voting-24";
 import {
   onPolls, onVotesFor, onRosterOverrides, onSettings, watchAuth, leaderSignIn, leaderSignOut, isLeader,
   gateNeed, gateIsOpen, gateMissing, whenReady, classify, withTimeout, rulesNeedUpdate, DB_UPDATE_MSG,
@@ -13,16 +13,16 @@ import {
   isLimit, LIMIT_MSG, DB_SILENT_MSG, moveToMeeting, todayLocal, isBusy, draftsToMove,
   trashPoll, saveMissingNumbers, numbersToSave, passedAmendments, localDate, dayTime, pollStatusNow, resultOf,
   writesSettled,
-} from "./db.js?v=voting-23";
-import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-23";
-import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable, inTrashedMeeting, hasDrafts, hold, isVisible, reopenBlocked } from "./admin-state.js?v=voting-23";
-import { signInGuard, holdButton, watchFilled, watchCapsLock, ADMIN_WORDS } from "./signin-guard.js?v=voting-23";
-import { wireMotions } from "./admin-motions.js?v=voting-23";
-import { wireResults } from "./admin-results.js?v=voting-23";
-import { wireRoster } from "./admin-roster.js?v=voting-23";
-import { wireRecords } from "./records.js?v=voting-23";
-import { wireSettings } from "./admin-settings.js?v=voting-23";
-import { wireMeeting } from "./admin-meeting.js?v=voting-23";
+} from "./db.js?v=voting-24";
+import { toast, icon, escapeHtml, siteAnswers, watchRelease, sayIfMixedPage } from "./util.js?v=voting-24";
+import { $, S, R, infoButton, wireInfo, wireMenus, meetingLabel, niceDate, holdable, inTrashedMeeting, hasDrafts, hold, isVisible, reopenBlocked } from "./admin-state.js?v=voting-24";
+import { signInGuard, holdButton, watchFilled, watchCapsLock, ADMIN_WORDS } from "./signin-guard.js?v=voting-24";
+import { wireMotions } from "./admin-motions.js?v=voting-24";
+import { wireResults } from "./admin-results.js?v=voting-24";
+import { wireRoster } from "./admin-roster.js?v=voting-24";
+import { wireRecords } from "./records.js?v=voting-24";
+import { wireSettings } from "./admin-settings.js?v=voting-24";
+import { wireMeeting } from "./admin-meeting.js?v=voting-24";
 
 sayIfMixedPage();   // a cached page of another release running this code says so (util.js)
 document.title = ORG_NAME + " · Admin";

@@ -6,11 +6,11 @@ import {
   onScreen, setScreen, onAttendance, addAttendance, removeAttendance, findPerson, createMeeting, updateMeeting, startMeeting, endMeeting, setMeetingDeleted, purgeMeeting, currentMeetings,
   resolvedRoster, todayLocal, clockTime, localDate, tsMillis, serverTimestamp, sharedDevices, sharedDeviceWords, gateIsOpen,
   resumeMeeting, dayTime,
-} from "./db.js?v=voting-23";
-import { escapeHtml, toast, icon } from "./util.js?v=voting-23";
-import { personSlug, nameProblem } from "./roster.js?v=voting-23";
-import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, voteLeftOpenAt, pinMeeting, pinnedMeetingId, infoButton, iconBtn, setDraft, draftOf, clearDraft, draftReachable, hold, held, meetingResumable } from "./admin-state.js?v=voting-23";
-import { exportMeeting, printMeeting } from "./records.js?v=voting-23";
+} from "./db.js?v=voting-24";
+import { escapeHtml, toast, icon } from "./util.js?v=voting-24";
+import { personSlug, nameProblem } from "./roster.js?v=voting-24";
+import { $, S, R, niceDate, meetingLabel, dayOf, leftOpenFrom, voteLeftOpenAt, pinMeeting, pinnedMeetingId, infoButton, iconBtn, setDraft, draftOf, clearDraft, draftReachable, hold, held, meetingResumable } from "./admin-state.js?v=voting-24";
+import { exportMeeting, printMeeting } from "./records.js?v=voting-24";
 
 const STATUS = { planned: "Planned", open: "Open", closed: "Ended" };
 const live = () => currentMeetings().filter((m) => !m.deleted);
