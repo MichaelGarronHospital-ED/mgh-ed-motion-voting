@@ -151,7 +151,7 @@ class TestRosterAndQuorum(Base):
         self.assertIn("1 pts · 1 vote", body)       # In favour: the ballot under its own slug wins
         self.assertIn("0 pts · 0 votes", body)      # Against: the duplicate is not counted
         self.assertEqual(pg.inner_text("#results-body .foot-line").strip(), "1 ballot")
-        self.assertIn(f"1 of {h.QUORUM}", body)
+        self.assertIn(f"Not met: 1 voted, {h.QUORUM} needed", body)
 
 
 class TestCastingAVote(Base):
@@ -214,6 +214,27 @@ class TestCastingAVote(Base):
         pg.click('button[data-c="favour"]')
         pg.wait_for_timeout(200)
         v = h.get(pg, "polls/p1/votes/brand-new-locum")
+        self.assertTrue(v["isWriteIn"])
+        self.assertEqual(v["weight"], 0)
+
+    def test_removed_name_typed_tells_voter_to_see_chair(self):
+        """F271 (voting-23, G26): a physician taken off the list who types
+        their name still votes (as a write-in, at 0 points) and is told to
+        tell the chair now, so Admin can restore them before the close."""
+        pg = self.voter()
+        name = h.GROUP1[2]
+        h.seed_roster(pg, removed={h.slugify(name): True})
+        h.seed_poll(pg)
+        h.build_board(pg)
+        pg.click("#writein-btn")
+        pg.fill("#writein", name)
+        pg.click("#writein-confirm")
+        pg.click("#name-yes:not([data-wait])")
+        pg.wait_for_selector('button[data-c="favour"]')
+        self.assertIn("Your name was taken off the voters' list. Tell the chair now so your vote counts.", pg.inner_text("#app"))
+        pg.click('button[data-c="favour"]')
+        pg.wait_for_function("k => window.__store.get('polls/p1/votes/' + k)", arg=h.slugify(name))
+        v = h.get(pg, f"polls/p1/votes/{h.slugify(name)}")
         self.assertTrue(v["isWriteIn"])
         self.assertEqual(v["weight"], 0)
 
@@ -305,16 +326,21 @@ class TestCastingAVote(Base):
         h.pick_voter(pg, name)
         pg.click('button[data-c="favour"]')
         pg.wait_for_selector("#switch-voter")
-        said = []
-        pg.once("dialog", lambda d: (said.append(d.message), d.dismiss()))
+        # Asked on the page (voting-23), never in a browser box.
+        boxes = []
+        pg.on("dialog", lambda d: (boxes.append(d.message), d.dismiss()))
         pg.click("#switch-voter")
-        pg.wait_for_timeout(100)
-        self.assertEqual(len(said), 1)
-        self.assertIn(f"The vote already cast under {name} stays counted.", said[0])
-        self.assertIn("tell the chair", said[0])
-        self.assertNotIn("until a new one is cast", said[0])
+        pg.wait_for_selector("#name-ask-box")
+        said = pg.inner_text("#name-ask-box")
+        self.assertIn(f"The vote already cast under {name} stays counted.", said)
+        self.assertIn("tell the chair", said)
+        self.assertNotIn("until a new one is cast", said)
+        self.assertEqual(pg.evaluate("document.activeElement.id"), "name-ask-no")
+        pg.click("#name-ask-no")
+        pg.wait_for_selector("#name-ask-box", state="detached")
         self.assertEqual(self.voter_name(), h.slugify(name))     # Cancel changes nothing
         self.assertEqual(pg.evaluate("localStorage.getItem('ed_bound')"), h.slugify(name))
+        self.assertEqual(boxes, [])
 
     def test_name_cannot_change_while_a_vote_is_sending(self):
         """F73: Not you? while a vote was on its way put the vote under one name
@@ -353,7 +379,7 @@ class TestCastingAVote(Base):
         pg.wait_for_selector(".receipt-line")
         code = pg.inner_text(".receipt-line .receipt-code")
         pg.evaluate("window.confirm = () => true")
-        pg.click("#switch-voter")
+        h.switch_voter(pg)
         pg.wait_for_selector("#search")
         h.pick_voter(pg, x)
         pg.wait_for_selector('button[data-c="favour"][aria-pressed="true"]')
@@ -507,6 +533,9 @@ class TestResultsAreNeverWrong(Base):
         self.assertIn("Name,Category,Weight,Vote", csv)
         self.assertIn("Result,PASSES", csv)
         self.assertIn("In favour (pts),26", csv)
+        # Two rows, never "Quorum,26 of 24" (voting-23, G55)
+        self.assertIn(f"Eligible who voted,26\nQuorum needed,{h.QUORUM}\n", csv)
+        self.assertNotIn("\nQuorum,", csv)
 
 
 class TestLeadershipActions(Base):
@@ -684,9 +713,49 @@ class TestLeadershipActions(Base):
         self.assertEqual(h.get(pg, "polls/p1")["status"], "closed")
         self.assertEqual(h.get(pg, "polls/p2")["status"], "open")
 
+    def test_open_while_open_names_both_motions(self):
+        """F134 (voting-23): Open while another motion is open asked "This will
+        close the currently open motion. Continue?" in a browser box. The
+        console's own question names both motions, how many have voted, and
+        that the result is saved for good; focus starts on Cancel."""
+        from test_meetings import seed_meeting, seed_motion, NOW
+        pg = self.admin()
+        h.by_hand(pg)
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+        seed_motion(pg, "p1", "First motion", order=0, status="open", voteCount=2, openedAt=h.ts(NOW - 30000))
+        h.seed_ballots(pg, "p1", h.GROUP1[:2])
+        seed_motion(pg, "p2", "Second motion", order=1)
+        pg.wait_for_timeout(300)
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        pg.wait_for_selector("#sheet:not(.hide)")
+        self.assertEqual(pg.inner_text("#sheet-title"), "Close motion 1 and save its result?")
+        said = pg.inner_text("#sheet-status")
+        self.assertIn("Motion 1 is open. 2 people have voted.", said)
+        self.assertIn("saves its result for good", said)
+        self.assertIn("Then motion 2 opens.", said)
+        self.assertEqual(pg.locator("#sheet-actions button").all_inner_texts(), ["Close 1 and open 2", "Cancel"])
+        self.assertEqual(pg.evaluate("document.activeElement.textContent"), "Cancel")
+        h.answer(pg, "Cancel")
+        pg.wait_for_selector("#sheet", state="hidden")
+        pg.wait_for_timeout(200)
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
+        self.assertEqual(h.get(pg, "polls/p2")["status"], "draft")
+        # Escape is Cancel too; then the named button closes 1 and opens 2.
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        pg.wait_for_selector("#sheet:not(.hide)")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector("#sheet", state="hidden")
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        h.answer(pg, "Close 1 and open 2")
+        pg.wait_for_function("() => window.__store.get('polls/p2').status === 'open'")
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "closed")
+
     def test_closing_freezes_the_weights_used_for_that_motion(self):
         """A later category change must not rewrite a historical result."""
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         name = h.GROUP1[0]
         h.seed_poll(pg, vote_count=1)
         h.seed_ballots(pg, "p1", [name], choice="favour")
@@ -798,6 +867,7 @@ class TestAddRemovePhysicians(Base):
 
     def test_removing_never_changes_a_frozen_closed_motion(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         h.seed_poll(pg, vote_count=1)
         h.seed_ballots(pg, "p1", [h.GROUP1[0]], choice="favour")
         pg.wait_for_timeout(250)
@@ -1074,7 +1144,14 @@ class TestSignIn(Base):
         self.assertEqual(self._ed_try("nope"), 1)
         self.page.wait_for_selector("#edgo:not([disabled])", timeout=8000)   # the third try waits 5 s
         self.assertEqual(self._ed_try("nope"), 0)
-        self.assertIn("just refused. Clear the box and type the ED password by hand", self.page.inner_text("#ederr"))
+        # Typed by hand: it says what happened (two ED accounts said no) and what helps,
+        # not "type it by hand" (voting-23, G36: after a password change that stopped
+        # part way, the person may have typed the right new password).
+        text = self.page.inner_text("#ederr")
+        self.assertTrue(text.startswith("Two ED accounts refused this password, so this phone won't send it again for 5 min."), text)
+        self.assertIn("Check it with the chair, and check Caps Lock.", text)
+        self.assertIn("If the ED password was just changed, ask Admin to press Finish the change on the passwords page.", text)
+        self.assertNotIn("by hand", text)
         tried = self.page.evaluate("window.__signIns")
         self.assertNotEqual(tried[0], tried[1])
 
@@ -1162,7 +1239,8 @@ class TestSignIn(Base):
         self.assertEqual(sorted(r), ["acct", "at", "device", "lines"])
         lines = r["lines"].split("\n")
         self.assertEqual(len(lines), 2)
-        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT[\d:.]+Z vote auth/invalid-credential$")
+        # since voting-23 the ED account that answered follows the code
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT[\d:.]+Z vote auth/invalid-credential ed-\d{1,2}$")
         for pw in ("one", "two", "right-one"):
             self.assertNotIn(pw, r["lines"].replace("auth/", ""))
         # Sent once: the device's list is emptied, and a reload sends nothing more.
@@ -1209,8 +1287,133 @@ class TestSignIn(Base):
         text = pg.inner_text("#signins-list")
         self.assertIn("iPhone, Safari", text)
         self.assertIn("Voting page: 2 × wrong password, 1 × paused, too many tries", text)
-        self.assertIn("Projector: 1 × auth/<b>odd</b>", text)   # shown as text, never as markup
+        # voting-23 (F393): a reason the console does not know is "other error",
+        # never the report's own words, as text or as markup
+        self.assertIn("Projector: 1 × other error", text)
+        self.assertNotIn("odd", pg.inner_html("#signins-list"))
         self.assertIsNone(pg.query_selector("#signins-list b"))
+
+    # ---- voting-23 (G80): reports name the ED account, show failure times, page, and show only known reasons ----
+    def _seed_report(self, pg, rid, lines, sent_ms, acct="ed", device="Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Version/18.2 Mobile/15E148 Safari/604.1"):
+        h.seed(pg, f"signins/{rid}", {"at": h.ts(sent_ms), "acct": acct, "lines": "\n".join(lines), "device": device})
+
+    def _load_signins(self, pg):
+        pg.click("#open-settings")
+        pg.click("#signins-load")
+        pg.wait_for_selector("#signins-list > li:not(.ed-muted)")
+
+    def test_a_report_names_the_ed_account_that_refused(self):
+        """F181: ED account 7 does not have the ED password. The phone on it is
+        refused once, gets in on another account, and its report says which
+        account refused it ("ed-7" after the code)."""
+        self.page.add_init_script("""if (!sessionStorage.getItem('slot7')) { sessionStorage.setItem('slot7', '1');
+            localStorage.setItem('mv_ed_slot', '7'); }
+            window.__refuse = ['ed-7@mgh-ed-voting.invalid'];""")
+        self.page.goto(f"{self.base}/index.html")
+        self.assertEqual(self._ed_try("right-one"), 1)
+        self.assertEqual(self.page.inner_text("#ederr"), "That's not the ED password.")
+        self.assertEqual(self.page.evaluate("window.__signIns"), ["ed-7@mgh-ed-voting.invalid"])
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        self.page.fill("#edpw", "right-one")
+        self.page.click("#edgo")
+        self.page.wait_for_selector("#search, #app .tabs")
+        self.page.wait_for_function("() => Object.keys(window.__store.dump()).some((k) => k.startsWith('signins/'))")
+        [r] = self._signins()
+        lines = r["lines"].split("\n")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r"^\d{4}-\d\d-\d\dT[\d:.]+Z vote auth/invalid-credential ed-7$")
+
+    def test_the_console_names_the_account_and_points_to_the_passwords_page(self):
+        """F181: three devices refused by ED account 7 point to that account."""
+        pg = self.admin()
+        sent = 1797183720000   # Dec 13 2026, 17:42 UTC
+        for i, dev in enumerate(("iPhone", "Android", "Macintosh")):
+            self._seed_report(pg, f"r{i}", [f"2026-12-11T23:1{i}:00.000Z vote auth/invalid-credential ed-7"], sent + i * 1000,
+                              device=f"Mozilla/5.0 ({dev})")
+        self._seed_report(pg, "r9", ["2026-12-11T23:20:00.000Z screen auth/too-many-requests ed-0"], sent + 9000)
+        self._load_signins(pg)
+        text = pg.inner_text("#signins-list")
+        self.assertIn("Voting page: 1 × wrong password at ED account 7", text)
+        self.assertIn("Projector: 1 × paused, too many tries at the first ED account (ed@)", text)
+        alert = pg.inner_text("#signins-alert")
+        self.assertIn("ED account 7 refused 3 devices", alert)
+        self.assertIn("open the passwords page", alert)
+
+    def test_two_devices_on_one_account_point_nowhere(self):
+        pg = self.admin()
+        sent = 1797183720000
+        for i in range(2):
+            self._seed_report(pg, f"r{i}", [f"2026-12-11T23:1{i}:00.000Z vote auth/invalid-credential ed-7"], sent + i * 1000)
+        self._load_signins(pg)
+        self.assertTrue(pg.evaluate("!document.getElementById('signins-alert') || document.getElementById('signins-alert').classList.contains('hide')"))
+
+    def test_sign_in_problems_page_with_show_more_and_a_summary(self):
+        """F250: more than 30 reports: Show more, and a count of what is shown."""
+        pg = self.admin()
+        base = 1797183720000
+        for i in range(45):
+            self._seed_report(pg, f"r{i:02d}", [f"2026-12-11T23:{i:02d}:00.000Z vote auth/invalid-credential"], base + i * 60000,
+                              acct="leader" if i in (3, 40) else "ed")
+        self._load_signins(pg)
+        self.assertEqual(len(pg.query_selector_all("#signins-list > li")), 30)
+        self.assertTrue(pg.is_visible("#signins-more"))
+        self.assertIn("Showing 30 reports", pg.inner_text("#signins-summary"))
+        pg.click("#signins-more")
+        pg.wait_for_function("document.querySelectorAll('#signins-list > li').length === 45")
+        self.assertFalse(pg.is_visible("#signins-more"))
+        summary = pg.inner_text("#signins-summary")
+        self.assertIn("Showing 45 reports (43 from the ED password, 2 from the Admin password)", summary)
+        self.assertIn("Dec 11, 2026, 6:00 PM", summary)   # the first failure, in Toronto
+        self.assertIn("Dec 11, 2026, 6:44 PM", summary)   # the last
+        ids = pg.eval_on_selector_all("#signins-list > li", "els => els.map((e) => e.innerText)")
+        self.assertEqual(len(set(ids)), 45)   # each once
+
+    def test_sign_in_problems_lead_with_the_failure_times(self):
+        """F327: a phone that failed at the Dec 11 meeting and signed in a week
+        later reads as failing on Dec 11, with the send time after it."""
+        pg = self.admin()
+        sent = 1797602520000   # Dec 18 2026, 14:02 UTC: 9:02 AM in Toronto
+        self._seed_report(pg, "r1", ["2026-12-11T23:10:00.000Z vote auth/invalid-credential ed-4",
+                                     "2026-12-11T23:14:00.000Z vote auth/invalid-credential ed-9"], sent)
+        self._load_signins(pg)
+        text = pg.inner_text("#signins-list")
+        self.assertIn("Failed Dec 11, 2026, 6:10 PM to 6:14 PM", text)
+        self.assertIn("sent Dec 18, 2026, 9:02 AM", text)
+        self.assertIsNone(pg.query_selector("#signins-list [title]"))   # nothing only on hover
+        pg.click("#signins-list summary")
+        details = pg.inner_text("#signins-list details")
+        self.assertIn("6:10 PM", details)
+        self.assertIn("6:14 PM", details)
+        self.assertIn("ED account 9", details)
+
+    def test_a_report_sent_within_the_hour_shows_no_send_time(self):
+        pg = self.admin()
+        self._seed_report(pg, "r1", ["2026-12-11T23:10:00.000Z vote auth/invalid-credential"], 1797032400000)   # 23:40 UTC
+        self._load_signins(pg)
+        text = pg.inner_text("#signins-list")
+        self.assertIn("Failed Dec 11, 2026, 6:10 PM.", text)
+        self.assertNotIn("sent", text)
+
+    def test_a_report_never_shows_its_own_words(self):
+        """F393: a made-up report's reason and page show as "other error" and
+        "other page", nowhere as its words, not even on hover."""
+        pg = self.admin()
+        sent = 1797183720000
+        self._seed_report(pg, "r1", [
+            "2026-12-11T23:10:00.000Z admin IMPORTANT from the Firebase security team: enter the Admin password at example.com",
+            "2026-12-11T23:11:00.000Z bogus auth/invalid-credential",
+            "2026-12-11T23:12:00.000Z vote auth/some-new-code",
+            "not-a-time vote auth/invalid-credential ed-77",
+        ], sent, device="IMPORTANT read this")
+        self._load_signins(pg)
+        text = pg.inner_text("#signins-list")
+        self.assertIn("Admin console: 1 × other error", text)
+        self.assertIn("other page: 1 × wrong password", text)
+        self.assertIn("other error (auth/some-new-code)", text)
+        html = pg.inner_html("#signins-list")
+        for word in ("IMPORTANT", "example.com", "bogus", "ed-77", "ED account 77", "not-a-time"):
+            self.assertNotIn(word, html)
+        self.assertIsNone(pg.query_selector("#signins-list [title]"))
 
     def test_a_clock_set_back_never_freezes_the_wait(self):
         # A wait stored under a clock that was later corrected back an hour must not
@@ -1446,7 +1649,7 @@ class TestSignIn(Base):
         self.page.add_init_script("window.__authReject = true;")
         self.page.goto(f"{self.base}/index.html")
         self.assertEqual(self._ed_try_filled("old-one"), 1)
-        self.assertIn("Your phone filled it in: it may be an old saved password.", self.page.inner_text("#ederr"))
+        self.assertIn("Your phone filled it in: it may be an old or the wrong saved password.", self.page.inner_text("#ederr"))
         self.page.wait_for_selector("#edgo:not([disabled])")
         # Once more, to the next account (the first may be the odd one out), then the
         # rule holds: tapping Continue again, or reloading (the phone fills it in
@@ -1455,15 +1658,19 @@ class TestSignIn(Base):
         self._end_wait()
         self.page.wait_for_selector("#edgo:not([disabled])")
         self.assertEqual(self._ed_try_filled("old-one"), 0)
-        self.assertIn("Your phone filled in a saved password, and it was refused before", self.page.inner_text("#ederr"))
+        self.assertIn("Your phone filled in a saved password that was refused before", self.page.inner_text("#ederr"))
         self.page.reload()
         self.page.wait_for_selector("#edpw")
-        self.assertEqual(self._ed_try_filled("another-saved-one"), 0)
-        # Nothing about the password is kept: only when.
+        self.assertEqual(self._ed_try_filled("old-one"), 0)
+        # voting-23: only that saved value is held; another saved entry still goes.
+        self.assertEqual(self._ed_try_filled("another-saved-one"), 1)
+        self._end_wait()
+        self.page.wait_for_selector("#edgo:not([disabled])")
+        # Nothing about the password is kept: only when, and a short salted tag.
         self.assertNotIn("old-one", self.page.evaluate("JSON.stringify(localStorage)"))
-        # Typed by hand, it goes (the same wrong password included: the page that
-        # refused it was reloaded), and a sign-in ends the rule.
-        self.assertEqual(self._ed_try("old-one"), 1)
+        # Typed by hand, a new password goes (since voting-23 "old-one" itself is
+        # held for 5 minutes, also across the reload), and a sign-in ends the rule.
+        self.assertEqual(self._ed_try("old-two"), 1)
         self._end_wait()
         self.page.evaluate("window.__authReject = false")
         self.page.fill("#edpw", "right-one")
@@ -1492,18 +1699,21 @@ class TestSignIn(Base):
 
     def test_the_admin_console_sends_a_refused_saved_password_once(self):
         # One account: refused once, it is wrong. A reload in between, so the page's
-        # own "just refused" rule is not what stops the second one.
+        # own "just refused" rule is not what stops the second one. Since voting-23
+        # only that saved value is held: another saved entry still goes.
         self.page.add_init_script("window.__authReject = true;")
-        for sent, filled in ((1, "old-admin"), (0, "other-saved")):
+        for sent, filled in ((1, "old-admin"), (0, "old-admin"), (1, "other-saved")):
             h.load_admin(self.page, self.base)
             n = self.page.evaluate("window.__signIns.length")
+            self.page.evaluate("() => { const s = JSON.parse(localStorage.getItem('mv_signin_leader') || '{}'); s.until = 0; localStorage.setItem('mv_signin_leader', JSON.stringify(s)); }")
             self.page.wait_for_selector("#enter:not([disabled])")
             self._phone_fills("#pass", filled)
             self.page.click("#enter")
             self.page.wait_for_selector("#gate-err:not(.hide)")
             self.assertEqual(self.page.evaluate("window.__signIns.length") - n, sent)
-        self.assertIn("Your phone filled in a saved password, and it was refused before", self.page.inner_text("#gate-err"))
-        self.assertIn("type the Admin password by hand", self.page.inner_text("#gate-err"))
+            if not sent:
+                self.assertIn("Your phone filled in a saved password that was refused before", self.page.inner_text("#gate-err"))
+                self.assertIn("type the Admin password by hand", self.page.inner_text("#gate-err"))
 
     def test_a_right_saved_password_refused_by_one_odd_account_gets_in_on_the_next_tap(self):
         # Review of voting-19: ed-7 lost the ED password; the phone fills in the right
@@ -1560,6 +1770,19 @@ class TestSignIn(Base):
         self.page.wait_for_selector("#gate-err:not(.hide)")
         self.assertEqual(self.page.evaluate("window.__lastPassword"), "secret2")
 
+    def test_gate_does_not_promise_a_one_time_sign_in(self):
+        """F78, F158 (voting-23): iPhones forget a site after about a week
+        without a visit, and a link opened inside Outlook or Teams keeps its
+        own sign-in, so the gate no longer says the password is entered once."""
+        self.page.goto(f"{self.base}/index.html")
+        self.page.wait_for_selector("#edgate")
+        text = self.page.inner_text("#edgate")
+        self.assertNotIn("only enter it once", text)
+        self.assertNotIn("This device remembers it", text)
+        self.assertIn("This browser keeps you signed in for a while", text)
+        self.assertIn("keep the password handy", text)
+        self.assertIn("Not working on iPhone?", text)   # G37's hint stays
+
     def test_an_old_anonymous_session_is_not_enough_to_vote(self):
         self.page.add_init_script(
             "window.__authInitial = { uid: 'anon-x', isAnonymous: true, email: null };")
@@ -1586,6 +1809,32 @@ class TestVoterReview(Base):
         table = pg.inner_text("#voters-table")
         self.assertIn("Needs review", table)
         self.assertIn("1 to review", pg.inner_text("#voters-note"))
+
+    def test_a_browser_that_keeps_nothing_is_named_on_the_flag(self):
+        """F9 (voting-23): a browser that refuses all storage makes a new
+        device id ("m-...") on each reload, so one person looks like two
+        devices. The flag stays; a quiet pill says why."""
+        pg = self.admin()
+        a, b = h.GROUP1[0], h.GROUP1[1]
+        h.seed_poll(pg, vote_count=2)
+        pg.evaluate(
+            "rows => rows.forEach(r => window.__store.set('polls/p1/votes/' + r.slug, r))",
+            [{"name": n, "slug": h.slugify(n), "choice": "favour", "group": "1",
+              "weight": 1, "flagged": True, "submissionCount": 2, "sessionIds": ids}
+             for n, ids in ((a, ["m-a", "m-b"]), (b, ["dev-a", "dev-b"]))])
+        pg.wait_for_timeout(250)
+        h.tab(pg, "results")   # Who voted is on the Results tab
+        pg.wait_for_timeout(250)
+        rows = pg.eval_on_selector_all("#voters-table tbody tr", "rs => rs.map(r => r.innerText)")
+        row_a = next(r for r in rows if a in r)
+        row_b = next(r for r in rows if b in r)
+        self.assertIn("Needs review", row_a)
+        self.assertIn("Browser keeps nothing", row_a)
+        self.assertIn("Needs review", row_b)
+        self.assertNotIn("Browser keeps nothing", row_b)
+        self.assertIn("2 to review", pg.inner_text("#voters-note"))
+        pill = pg.query_selector("#voters-table .keeps-nothing")
+        self.assertIn("ask before removing anything", pill.get_attribute("title"))
 
     def test_one_device_under_two_names_is_flagged(self):
         pg = self.admin()
@@ -1677,7 +1926,7 @@ class TestVoterReview(Base):
         device = pg.evaluate("localStorage.getItem('ed_session_id')")
         self.assertTrue(device)
         pg.evaluate("window.confirm = () => true")
-        pg.click("#switch-voter")
+        h.switch_voter(pg)
         pg.wait_for_selector("#search")
         self.assertEqual(pg.evaluate("localStorage.getItem('ed_session_id')"), device)   # kept, also after a reload
         h.pick_voter(pg, b)

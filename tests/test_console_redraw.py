@@ -111,8 +111,10 @@ class WhoVotedRemove(Base):
 class PhysiciansTap(Base):
     def test_category_tap_hits_the_row_aimed_at_when_a_write_in_arrives(self):
         """F339: a write-in arriving while the pointer is on a category button
-        does not move the row under it; the toast names the person."""
+        does not move the row under it; the question (a motion is open,
+        voting-23) and the toast name the person."""
         pg = self.admin()
+        h.by_hand(pg)
         seed_open(pg, ballots=h.GROUP1[:3])
         h.build_board(pg)
         pg.wait_for_timeout(300)
@@ -129,6 +131,8 @@ class PhysiciansTap(Base):
                                                       "submissionCount": 1})
         pg.wait_for_timeout(80)
         pg.mouse.down(); pg.mouse.up()
+        self.assertIn(f"Change {target} from Full vote to Half vote?", h.asked(pg)[1])
+        h.answer(pg, "Change")
         pg.wait_for_function("() => (window.__store.get('config/roster') || {}).groups")
         self.assertEqual(h.get(pg, "config/roster")["groups"], {slug: "2"})
         pg.wait_for_function("t => document.getElementById('toast').textContent.includes(t)", arg=target)
@@ -151,6 +155,7 @@ class ClicksLand(Base):
         pg = self.browser.new_page()
         h.wire(pg, self.errors)
         h.open_admin(pg, self.base)
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=[])
         h.build_board(pg)
         if where == "motions":
@@ -179,6 +184,7 @@ class ClicksLand(Base):
             pg = self.browser.new_page()
             h.wire(pg, self.errors)
             h.open_admin(pg, self.base)
+            pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
             seed_meeting(pg)
             seed_open(pg, ballots=[], meetingId="m1", number="1")
             h.build_board(pg)

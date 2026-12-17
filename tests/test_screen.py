@@ -10,7 +10,7 @@ import unittest
 import harness as h
 from base import Base
 from test_saved_results import seed_open, NOW
-from test_voter_board import seed_closed_saved, build_board
+from test_voter_board import seed_closed_saved, build_board, STALL_BOARD_FROM_START
 
 
 class Screen(Base):
@@ -127,7 +127,7 @@ class Screen(Base):
         eligible = h.ELIGIBLE - 12
         text = pg.inner_text("#screen")
         self.assertIn(f"of {eligible} eligible voters have voted", text)
-        self.assertIn(f"Quorum: {eligible // 2 + eligible % 2} needed.", text)
+        self.assertIn(f"Quorum: {eligible // 2 + eligible % 2} ballots needed (Abstain counts).", text)
 
     def test_screen_shows_turnout_and_quorum_progress(self):
         pg = self.screen()
@@ -137,7 +137,7 @@ class Screen(Base):
         text = pg.inner_text("#screen")
         self.assertIn("17", text)
         self.assertIn(f"of {h.ELIGIBLE} eligible voters have voted", text)
-        self.assertIn(f"Quorum: {h.QUORUM} needed.", text)
+        self.assertIn(f"Quorum: {h.QUORUM} ballots needed (Abstain counts).", text)
         self.assertIn(f"{h.QUORUM - 17} more needed", text)
 
     def test_screen_shows_the_saved_result_after_close(self):
@@ -147,7 +147,10 @@ class Screen(Base):
         pg.wait_for_selector(".screen-verdict")
         text = pg.inner_text("#screen")
         self.assertIn("Passed", text)
-        self.assertIn("Quorum: 30 of 24 met.", text)
+        # One quorum phrase (voting-23, G55): never "30 of 24", which reads as
+        # more voters than could vote.
+        self.assertIn("Quorum met: 30 voted, 24 needed.", text)
+        self.assertNotIn("30 of 24", text)
         self.assertIn("Closed at", text)
 
     def test_screen_never_shows_a_verdict_before_the_result(self):
@@ -212,6 +215,24 @@ class Screen(Base):
         pg.evaluate("window.__store.offline(true)")
         pg.wait_for_selector("text=No connection. May be out of date.")
         self.assertIn("Passed", pg.inner_text("#screen"))
+
+    def test_projector_board_late_while_online_says_still_connecting(self):
+        """voting-23, G82 (F448): before the first board, an online projector says
+        it is still connecting; offline, "No connection"."""
+        pg = self.page
+        pg.add_init_script(STALL_BOARD_FROM_START)
+        pg = self.screen(clock=True)
+        pg.wait_for_selector("text=Connecting...")
+        pg.clock.run_for(16000)
+        pg.wait_for_selector("text=Still connecting... Voting will start when it connects. If this stays, switch to mobile data.")
+        self.assertNotIn("No connection", pg.inner_text("#screen"))
+        pg.context.set_offline(True)
+        pg.wait_for_selector("text=No connection. May be out of date.")
+        pg.context.set_offline(False)
+        pg.wait_for_selector("text=Still connecting...")
+        pg.evaluate("window.__store.release('config/live')")
+        pg.wait_for_selector(".screen-head")
+        self.assertNotIn("onnect", pg.inner_text("#screen"))
 
     def test_screen_logged_out_by_the_rules_says_so(self):
         pg = self.screen()
@@ -284,6 +305,20 @@ class Screen(Base):
         self.assertIsNotNone(pg.query_selector(".screen-head"))
 
 
+    def test_two_thirds_line_follows_the_rule_the_motion_opened_with(self):
+        """F273 (voting-23, G25): an old motion with no pass rule of its own,
+        opened under a two-thirds default by an older console: the board says
+        "majority", the rule copy says two-thirds, and the projector says
+        what it is counted by."""
+        pg = self.screen()
+        seed_open(pg, ballots=h.GROUP1[:3],
+                  rule={"v": 1, "weights": {"1": 1, "2": 0.5, "courtesy": 0}, "quorumPercent": 50,
+                        "threshold": "twoThirds", "tieRule": "tie"})
+        build_board(pg)
+        pg.wait_for_selector(".screen-motion")
+        self.assertIn("Needs two-thirds of the points for and against to pass.", pg.inner_text("#screen"))
+
+
 class TestConsoleControls(Base):
     def test_console_projector_controls_write_config_screen(self):
         pg = self.admin()
@@ -304,6 +339,7 @@ class TestConsoleControls(Base):
 
     def test_hide_the_live_count_on_this_screen(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:5])
         pg.wait_for_timeout(300)
         h.tab(pg, "results")

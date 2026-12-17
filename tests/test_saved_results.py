@@ -88,6 +88,7 @@ class TestClosing(Base):
         """The saved result counts the ballots the server holds, never the browser's
         own copy, which can be behind after a Wi-Fi blip."""
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:1])
         pg.wait_for_timeout(300)
         pg.evaluate("window.__store.staleCache('polls/p1/votes')")   # the cache stops at 1 ballot
@@ -104,12 +105,13 @@ class TestClosing(Base):
     def test_saved_result_matches_the_live_count(self):
         """M2: a write-in given a category who did not vote stays eligible after close."""
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         h.seed_roster(pg, groups={WRITEIN: "1"})
         seed_open(pg, ballots=h.GROUP1[:24])          # 24 of 49 eligible: quorum 25, not met
         pg.wait_for_timeout(300)
         h.tab(pg, "results")
         live = numbers(pg.inner_text("#results-body"))
-        self.assertIn("24 of 25 not met", live)
+        self.assertIn("Not met: 24 voted, 25 needed", live)
         pg.click("#r-close")
         p = wait_result(pg)
         self.assertEqual(p["result"]["eligible"], h.ELIGIBLE + 1)
@@ -131,6 +133,7 @@ class TestClosing(Base):
 
     def test_closed_motion_has_no_remove_buttons(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         h.tab(pg, "results")   # Who voted is on the Results tab
@@ -187,7 +190,7 @@ class TestCatchUp(Base):
         h.tab(pg, "results")
         pg.wait_for_function("() => document.querySelector('#results-body').innerText.includes('Result not saved')")
         before = numbers(pg.inner_text("#results-body"))
-        self.assertIn("25 of 25 met", before)
+        self.assertIn("Met: 25 voted, 25 needed", before)
         self.assertIn("not saved yet", pg.inner_text("#catchup-card"))
         pg.evaluate("window.__store.unfail('polls/p1')")
         pg.click("#catchup-retry")
@@ -290,6 +293,7 @@ class TestReopen(Base):
 
     def test_reopen_needs_a_reason(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         self.close_now(pg)
@@ -317,6 +321,7 @@ class TestReopen(Base):
     def test_reopen_after_category_fix_saves_the_live_count(self):
         """M1: re-open drops the frozen categories, so the re-close counts today's."""
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         name = h.GROUP2[0]
         h.seed_ballots(pg, "p1", [name], choice="favour", group="2", weight=0.5)
         seed_open(pg, ballots=[])
@@ -389,7 +394,7 @@ class TestBallotsLoading(Base):
         pg.evaluate("window.__store.release('config/roster')")
         pg.wait_for_function("() => document.querySelector('#results-body').innerText.includes('Quorum')")
         need = (h.ELIGIBLE - 12) // 2 + (h.ELIGIBLE - 12) % 2
-        self.assertIn(f"12 of {need}", pg.inner_text("#results-body"))
+        self.assertIn(f"Not met: 12 voted, {need} needed", pg.inner_text("#results-body"))
         self.assertEqual(pg.locator("#voters-table td.who").count(), 12)
 
 
@@ -417,6 +422,7 @@ class TestFailurePaths(Base):
 
     def test_save_result_offline_retries_when_back(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         h.tab(pg, "results")
@@ -425,9 +431,14 @@ class TestFailurePaths(Base):
         pg.wait_for_function("() => window.__store.get('polls/p1').status === 'closed'")
         pg.evaluate("window.__store.offline(true); window.__store.release('polls/p1/votes')")
         pg.wait_for_function("() => document.querySelector('#sheet-status').textContent.includes('It saves by itself')")
+        # Only while a console stays open (voting-23, G56, F91): Log out and
+        # closing the tab ask first until it is saved.
+        self.assertEqual(pg.inner_text("#sheet-status"), "Result not saved yet: no connection. It saves by itself "
+                                                         "when the connection is back, if this page stays open.")
         pg.click("#sheet-actions button:nth-child(2)")      # Hide this message
         h.tab(pg, "results")
         self.assertIn("Result not saved yet.", pg.inner_text("#results-body"))
+        self.assertTrue(pg.evaluate("() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; }"))
         pg.evaluate("window.__store.offline(false)")
         wait_result(pg)
         pg.wait_for_timeout(200)
@@ -435,6 +446,7 @@ class TestFailurePaths(Base):
 
     def test_save_says_saved_only_when_a_result_exists(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         h.tab(pg, "results")
@@ -450,6 +462,7 @@ class TestFailurePaths(Base):
 
     def test_leaving_while_saving_asks_first(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         h.tab(pg, "results")
@@ -468,6 +481,7 @@ class TestFailurePaths(Base):
     def test_close_offline_shows_not_closed_with_focus(self):
         """From step 2 the close is a transaction: offline it fails at once, never queues."""
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         pg.evaluate("window.__store.offline(true)")
@@ -482,6 +496,37 @@ class TestFailurePaths(Base):
         pg.evaluate("window.__store.offline(false)")
         pg.click("#sheet-actions button:first-child")                     # Try again
         wait_result(pg)
+
+    def test_close_failing_on_a_page_error_does_not_say_no_connection(self):
+        """F433 (voting-23, G88): an error with no connection code (a fault in
+        the page, such as an odd stored value) is not "no connection"."""
+        pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
+        seed_open(pg, ballots=h.GROUP1[:3])
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.failTx(null)")
+        h.tab(pg, "results")
+        pg.click("#r-close")
+        pg.wait_for_function("() => document.querySelector('#sheet-status').textContent.includes('Not closed')")
+        status = pg.inner_text("#sheet-status")
+        self.assertNotIn("no connection", status.lower())
+        self.assertIn("Not closed: this page hit an error. Voting is still open.", status)
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "open")
+        pg.click("#sheet-actions button:first-child")                     # Try again
+        self.assertEqual(wait_result(pg)["status"], "closed")
+
+    def test_close_while_the_database_is_busy_says_busy(self):
+        pg = self.admin()
+        pg.evaluate("window.confirm = () => true")
+        seed_open(pg, ballots=h.GROUP1[:3])
+        pg.wait_for_timeout(300)
+        pg.evaluate("window.__store.failTx('aborted')")
+        h.tab(pg, "results")
+        pg.click("#r-close")
+        pg.wait_for_function("() => document.querySelector('#sheet-status').textContent.includes('Not closed')")
+        self.assertIn("Not closed: the database is busy with the room's votes. Voting is still open.", pg.inner_text("#sheet-status"))
+        pg.click("#sheet-actions button:first-child")                     # Try again
+        self.assertEqual(wait_result(pg)["status"], "closed")
 
     def test_purge_keeps_a_log_entry(self):
         pg = self.admin()
@@ -525,6 +570,7 @@ class TestFailurePaths(Base):
 
     def test_close_at_daily_limit_points_to_paper(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         seed_open(pg, ballots=h.GROUP1[:3])
         pg.wait_for_timeout(300)
         pg.evaluate("window.__store.fail('polls/p1', 'resource-exhausted', 'w')")

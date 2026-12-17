@@ -12,8 +12,9 @@ from test_saved_results import seed_open
 class TestAfterAnUpdate(Base):
     def test_pages_say_starting_until_the_code_runs(self):
         html = (h.REPO / "index.html").read_text()
-        self.assertIn("Starting... If this message stays, reload the page.", html)
-        self.assertIn("Starting... If this message stays, reload the page.", (h.REPO / "admin-9f4k2x7q.html").read_text())
+        # The reload advice comes from js/boot.js since voting-23 (tests/test_boot.py).
+        self.assertIn('<p class="boot-note">Starting...</p>', html)
+        self.assertIn('<p id="boot-note" class="boot-note">Starting...</p>', (h.REPO / "admin-9f4k2x7q.html").read_text())
         pg = self.voter()
         self.assertNotIn("Starting...", pg.inner_text("#app"))
         h.load_admin(pg, self.base)
@@ -138,7 +139,7 @@ class TestAfterAnUpdate(Base):
     def test_new_code_on_an_old_cached_page_does_not_fail(self):
         """A page from before this version (no "Starting..." line) with the new code."""
         old = (h.REPO / "admin-9f4k2x7q.html").read_text().replace(
-            '<p id="boot-note" class="boot-note">Starting... If this message stays, reload the page.</p>', "")
+            '<p id="boot-note" class="boot-note">Starting...</p>', "")
         self.page.route("**/admin-9f4k2x7q.html", lambda r: r.fulfill(status=200, content_type="text/html", body=old))
         h.open_admin(self.page, self.base)
         self.page.wait_for_selector("#console:not(.hide)")
@@ -198,7 +199,7 @@ class TestConsoleListeners(Base):
         self.assertEqual(sorted(set(pg.evaluate("window.__store.listenerPaths()"))), sorted(EXPECTED_PROJECTOR))
 
     def test_projector_says_starting_and_a_newer_version(self):
-        self.assertIn("Starting... If this message stays, reload the page.", (h.REPO / "screen.html").read_text())
+        self.assertIn('<p class="boot-note">Starting...</p>', (h.REPO / "screen.html").read_text())
         pg = self.page
         pg.add_init_script(h.auth_init(h.ED_EMAIL))
         pg.route("**/version.txt", lambda r: r.fulfill(status=200, body="voting-99\n"))

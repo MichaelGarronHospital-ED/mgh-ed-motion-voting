@@ -39,6 +39,12 @@ def live(path):
         raise AssertionError(f"cannot read {LIVE}:{path} (run: git fetch origin main): {e.stderr.strip()}")
 
 
+def live_has(path):
+    """Whether the live release has this file at all (a file new in this release has no live copy)."""
+    return subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{LIVE}:{path}"],
+                          capture_output=True).returncode == 0
+
+
 def snapshot():
     return json.loads((h.HERE / "previous-imports.json").read_text())
 
@@ -132,6 +138,8 @@ class TestVersionFiles(unittest.TestCase):
         prev = snapshot()["imports"]
         n = 0
         for f in sorted((ROOT / "js").glob("*.js")):
+            if not live_has(f"js/{f.name}"):
+                continue   # new in this release (voting-23: boot.js): no browser has a live copy of it
             for target in re.findall(r'export\s*\*\s*from\s*["\']\./([a-z0-9-]+\.js)', live(f"js/{f.name}")):
                 n += 1
                 missing = sorted(set(set_version.exports_of(live(f"js/{target}"))) - set(prev.get(target, [])))
@@ -150,6 +158,7 @@ class TestVersionFiles(unittest.TestCase):
         also asks gstatic for each one). The tests stub Firebase whatever the
         version, so a typo would otherwise pass everything and stop every page."""
         texts = [f.read_text() for f in sorted((ROOT / "js").glob("*.js"))] + [(h.HERE / "base.py").read_text()]
+        texts += [(ROOT / p).read_text() for p in PAGES]   # the pages' modulepreload links (voting-23)
         found = sdk_versions(texts)
         self.assertGreaterEqual(len(found), 4)   # db.js three times, base.py once
         self.assertEqual(len(set(found)), 1, f"more than one Firebase version: {sorted(set(found))}")

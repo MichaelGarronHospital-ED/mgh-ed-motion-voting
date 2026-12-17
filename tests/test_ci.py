@@ -54,6 +54,8 @@ class TestWorkflow(unittest.TestCase):
         wf = WORKFLOW.read_text()
         self.assertIn("npm test", wf)
         self.assertIn("node stress.mjs --check", wf)
+        self.assertIn("node admin.mjs --check", wf)
+        self.assertIn("node mutants.mjs", wf)
         self.assertIn("python -m unittest discover -s tests", wf)
 
     def test_ci_knows_the_live_release_and_the_firebase_version_exists(self):

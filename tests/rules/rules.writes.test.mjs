@@ -316,6 +316,35 @@ describe("physicians, meetings, projector and board (the real page code)", () =>
     const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).filter((e) => e.action === "roster");
     assert.equal(logs.length, 3);
   });
+  it("addWritein, dismissWritein and undoDismiss (voting-23, G26): one roster write each, status kept", async () => {
+    const { a } = await console_();
+    await seed("config/roster", { writeins: {
+      "zed-locum": { name: "Zed Locum", firstPollId: "p1", status: "new" },
+      "kim-guest": { name: "Kim Guest", firstPollId: "p1", status: "new" },
+      "zz-temp": { name: "Someone Else", firstPollId: "p1", status: "new" } } });
+    // The listener brings the stored write-ins in.
+    await new Promise((res) => { const off = a.onRosterOverrides(() => { if (a.rosterWriteins()["zz-temp"]) { off(); res(); } }); });
+    assert.equal(await a.addWritein("zz-temp", "Someone Else", "1"), "mismatch");
+    assert.equal(await a.addWritein("zed-locum", "Zed Locum", "2"), "added");
+    let r = await readRaw("config/roster");
+    assert.deepEqual([r.groups["zed-locum"], r.added["zed-locum"].name, r.writeins["zed-locum"].status, r.writeins["zed-locum"].name],
+      ["2", "Zed Locum", "added", "Zed Locum"]);
+    assert.equal(r.added["zz-temp"], undefined);
+    assert.equal(await a.dismissWritein("kim-guest"), "dismissed");
+    r = await readRaw("config/roster");
+    assert.equal(r.writeins["kim-guest"].status, "dismissed");
+    assert.ok(r.writeins["kim-guest"].dismissedAt);
+    await new Promise((res) => { const off = a.onRosterOverrides(() => { if ((a.rosterWriteins()["kim-guest"] || {}).status === "dismissed") { off(); res(); } }); });
+    assert.equal(await a.undoDismiss("kim-guest"), "new");
+    r = await readRaw("config/roster");
+    assert.equal(r.writeins["kim-guest"].status, "new");
+    assert.equal(r.writeins["kim-guest"].name, "Kim Guest");
+    const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data()).filter((e) => e.action === "writein");
+    assert.equal(logs.length, 3);
+    // The page module is shared by the tests that follow: leave it with an empty list.
+    await seed("config/roster", { groups: {} });
+    await new Promise((res) => { const off = a.onRosterOverrides(() => { if (!Object.keys(a.rosterWriteins()).length) { off(); res(); } }); });
+  });
   it("updateMeeting: details saved, logged, and the board's meeting title follows", async () => {
     const { a } = await console_();
     await assertSucceeds(a.updateMeeting("m1", { title: "December meeting", date: "2026-12-04", chair: "Pat Example",
@@ -326,6 +355,14 @@ describe("physicians, meetings, projector and board (the real page code)", () =>
     assert.deepEqual([live.meeting.title, live.meeting.checkIn], ["December meeting", false]);
     const logs = (await getDocs(collection(leader(), "log"))).docs.map((d) => d.data());
     assert.ok(logs.some((e) => e.action === "meeting" && e.meetingId === "m1"));
+  });
+  it("writesSettled (Log out's wait, voting-23): true once a queued write has reached the server", async () => {
+    const { a } = await console_();
+    const w = a.updateMeeting("m1", { notes: "Minutes to follow." });   // not awaited: Log out pressed at once
+    assert.equal(await a.writesSettled(10000), true);
+    await w;
+    assert.equal((await readRaw("meetings/m1")).notes, "Minutes to follow.");
+    assert.equal(await a.writesSettled(10000), true);                  // nothing queued: at once
   });
   it("setScreen: the projector controls and its timer", async () => {
     const { a } = await console_();

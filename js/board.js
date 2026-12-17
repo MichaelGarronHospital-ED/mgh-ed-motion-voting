@@ -8,19 +8,25 @@
 //  Both are built from the motions alone (never from a laptop's selections or
 //  roster names), so two consoles always build the same board.
 // ============================================================================
-import { sortMotions, tsMillis, localDate, agendaOrder } from "./count.js?v=voting-22";
+import { sortMotions, tsMillis, localDate, agendaOrder } from "./count.js?v=voting-23";
 
 const SIZE_CAP = 600000;   // characters of JSON; Firestore's limit is 1 MiB per document
 
+// The named time fields. They change nothing voters act on, and the server
+// fills them in later, so board compares and patches leave them out. Only
+// these names (voting-23): a motion id or option id that happens to end in
+// "At" (a random id does about 1 in 3,844) is compared like any other key.
+const TIME_KEYS = new Set(["changedAt", "closedAt", "savedAt", "openedAt", "startedAt", "endedAt", "createdAt"]);
+const isTimeKey = (k) => TIME_KEYS.has(k);
+
 // Canonical form for comparing two boards: keys sorted, undefined dropped, and
-// every time field left out (any key ending in "At"), because times change
-// nothing voters act on and the server fills them in later.
+// the named time fields left out.
 export function canonical(v) {
   if (Array.isArray(v)) return v.map(canonical);
   if (v && typeof v === "object") {
     const out = {};
     Object.keys(v).sort().forEach((k) => {
-      if (/At$/.test(k) || v[k] === undefined) return;
+      if (isTimeKey(k) || v[k] === undefined) return;
       out[k] = canonical(v[k]);
     });
     return out;
@@ -191,7 +197,7 @@ export function boardPatch(cur, next, timeFor) {
     }
     const a = cr[id] || {}, b = nr[id];
     new Set([...Object.keys(a), ...Object.keys(b)]).forEach((key) => {
-      if (/At$/.test(key)) return;
+      if (isTimeKey(key)) return;
       if (!sameBoard(a[key] === undefined ? null : a[key], b[key] === undefined ? null : b[key])) {
         out.push([["results", id, key], b[key] === undefined ? undefined : b[key]]);
       }

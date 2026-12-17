@@ -46,6 +46,7 @@ class TestLostReplies(Console):
         is in test_end_meeting_reports_ended_when_its_answer_is_lost and the
         tests after it."""
         pg = self.console(self.open_meeting)
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         watch(pg)
         h.tab(pg, "meeting")
         pg.evaluate("window.__store.applyThenFail('permission-denied')")
@@ -96,6 +97,7 @@ class TestLostReplies(Console):
             self.open_meeting(pg)
             seed_open(pg, ballots=h.GROUP1[:30], meetingId="m1")
         pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         watch(pg)
         h.tab(pg, "meeting")
         pg.evaluate("window.__store.loseReply()")
@@ -135,6 +137,7 @@ class TestLostReplies(Console):
             self.open_meeting(pg)
             seed_open(pg, ballots=h.GROUP1[:30], meetingId="m1")
         pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         h.tab(pg, "meeting")
         pg.evaluate("window.__store.offline(true)")
         pg.click("#meeting-end")
@@ -149,6 +152,7 @@ class TestLostReplies(Console):
             self.open_meeting(pg)
             seed_open(pg, ballots=h.GROUP1[:30], meetingId="m1")
         pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         watch(pg)
         h.tab(pg, "meeting")
         pg.evaluate("window.__store.offline(true)")
@@ -201,12 +205,17 @@ class TestLostReplies(Console):
             seed_motion(pg, "d1", "Approve the winter schedule.")
         pg = self.console(seed)
         watch(pg)
+        pg.evaluate("() => { window.__asked = []; window.confirm = (q) => { window.__asked.push(q); return true; }; }")
         h.tab(pg, "motions")
         pg.evaluate("window.__store.holdTxRead('config/live')")      # the Open is on its way
         pg.click('#motion-list button[data-act="open"][data-id="d1"]')
         h.tab(pg, "meeting")
         pg.click("#meeting-end")
         pg.wait_for_timeout(200)
+        # End asks first (voting-23), naming the vote still on its way.
+        q = pg.evaluate("() => window.__asked")
+        self.assertEqual(len(q), 1, q)
+        self.assertIn("Voting on motion 1 closes now", q[0])
         pg.evaluate("window.__store.releaseTxRead('config/live')")
         pg.wait_for_function("() => window.__store.get('meetings/m1').status === 'closed'")
         p = wait_result(pg, "d1")
@@ -217,6 +226,7 @@ class TestLostReplies(Console):
     # ---- F447: a save slower than 20 s ----
     def test_slow_save_says_saved_when_it_lands(self):
         pg = self.console(lambda pg: seed_open(pg, ballots=h.GROUP1[:3]), clock=True)
+        pg.evaluate("window.confirm = () => true")   # Close before the ballots arrive asks first (voting-23)
         watch(pg)
         h.tab(pg, "results")
         pg.evaluate("window.__store.stall('polls/p1/votes')")
@@ -236,6 +246,7 @@ class TestLostReplies(Console):
 
     def test_try_again_while_a_slow_save_runs_reuses_it(self):
         pg = self.console(lambda pg: seed_open(pg, ballots=h.GROUP1[:3]), clock=True)
+        pg.evaluate("window.confirm = () => true")   # Close before the ballots arrive asks first (voting-23)
         watch(pg)
         h.tab(pg, "results")
         pg.evaluate("window.__store.stall('polls/p1/votes')")
@@ -284,6 +295,7 @@ class TestLostReplies(Console):
     # This laptop did it, so it says so, and the change history has one entry.
     def test_end_meeting_reports_ended_when_its_answer_is_lost(self):
         pg = self.console(self.open_meeting)
+        pg.evaluate("window.confirm = () => true")   # End meeting asks first (voting-23)
         watch(pg)
         h.tab(pg, "meeting")
         pg.evaluate("window.__store.loseReply()")

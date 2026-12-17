@@ -205,9 +205,19 @@ class TestCountingRules(Base):
         db.js openPoll), Close and re-vote. No number is ever shown twice in
         the meeting, no saved number ever moves (one in the Trash keeps it),
         and opening a draft saves the number it showed and moves no other."""
-        fails = self.unit("""
-            let seed = 12345;
-            const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+        self.assertEqual(self.random_chair(2, 12345), [])
+
+    def test_deeper_amendments_are_never_dropped(self):
+        """The same chair on older data (voting-23, G67): amendments three
+        levels down. No motion outside the Trash is ever left off the agenda,
+        and the same rules hold: no number twice, no saved number moves."""
+        self.assertEqual(self.random_chair(3, 777), [])
+
+    def random_chair(self, max_depth, first_seed):
+        return self.unit("""
+            const MAXD = %d;
+            let seed = %d;
+            const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed %% n; };
             const fails = [];
             for (let run = 0; run < 300 && fails.length < 5; run++) {
               const polls = []; let nid = 0, t = 0;
@@ -226,7 +236,7 @@ class TestCountingRules(Base):
                 const a = rnd(11);
                 let opened = null;
                 if (a === 0) add();
-                else if (a === 1 && live.length) { const p = pick(live.filter((x) => !x.archived)); if (!p) continue; if (depth(p) < 2 && p.status !== 'closed') add(p.id); }
+                else if (a === 1 && live.length) { const p = pick(live.filter((x) => !x.archived)); if (!p) continue; if (depth(p) < MAXD && p.status !== 'closed') add(p.id); }
                 else if (a === 2 && live.length) {            // Up/Down, as db.js movePoll
                   const p = pick(live.filter((x) => !x.archived)); if (!p) continue;
                   const rows = c.agendaOrder(polls.map((x) => (x.archived ? { ...x, archived: false } : x))); const me = rows.find((r) => r.poll.id === p.id); if (!me) continue;
@@ -253,6 +263,7 @@ class TestCountingRules(Base):
                 const after = nums();
                 const shown = Object.values(after);
                 if (new Set(shown).size !== shown.length) fails.push(['duplicate', run, step, shown]);
+                polls.forEach((p) => { if (!p.deleted && !p.archived && !(p.id in after)) fails.push(['dropped', run, step, p.id]); });
                 polls.forEach((p) => { if (p.number && p.id in after && after[p.id] !== p.number) fails.push(['moved', run, step, p.id, p.number, after[p.id]]); });
                 if (opened && !opened[2]) {
                   if (before[opened[0]] !== undefined && before[opened[0]] !== opened[1] && !byId(opened[0]).archived) fails.push(['open-label', run, step, opened, before[opened[0]]]);
@@ -260,8 +271,7 @@ class TestCountingRules(Base):
                 }
               }
             }
-            return fails;""")
-        self.assertEqual(fails, [])
+            return fails;""" % (max_depth, first_seed))
 
     def test_own_ballot_state(self):
         """What a phone says about its own ballot (voting-21): gone, changed
@@ -281,6 +291,49 @@ class TestCountingRules(Base):
               c.ownBallotState({ choice: 'abstain', picks: [] }, { choice: 'abstain', picks: [], sessionIds: ['me'] }, 'me'),
             ];""")
         self.assertEqual(got, ["ok", "missing", "changed", "shared", "shared", "ok", "changed", "ok", "ok"])
+
+    def test_clean_roster_keeps_what_the_console_writes_and_drops_odd_values(self):
+        """config/roster as it arrives (voting-23, G88): every value the console
+        writes passes unchanged; a value of the wrong kind (written by hand) is
+        left out, so one bad entry never breaks the list, a count or a close.
+        The maps have no built-in keys ("constructor" is not in them)."""
+        got = self.unit("""
+            const good = {
+              groups: { 'pat-example': '1', 'sam-sample': '2', 'lee-locum': 'courtesy' },
+              added: { 'zed-newdoc': { name: 'Zed Newdoc' } },
+              removed: { 'pat-example': true, 'sam-sample': false },
+              writeins: { 'jo-visitor': { name: 'Jo Visitor', firstPollId: 'p1', status: 'new' },
+                          'al-guest': { name: 'Al Guest', firstPollId: 'p2', status: 'dismissed' } },
+            };
+            const same = JSON.stringify(c.cleanRoster(good)) === JSON.stringify(good);
+            const bad = c.cleanRoster({
+              groups: { 'pat-example': '1', 'x-num': 2, 'x-obj': { a: 1 }, 'x-long': 'y'.repeat(21), 'x-null': null },
+              added: { 'zz-new': { name: 5 }, 'zz-empty': { name: '  ' }, 'zz-none': {}, 'zz-str': 'Zed', 'zed-newdoc': { name: '  Zed Newdoc ' },
+                       'zz-long': { name: 'Q'.repeat(250) } },
+              removed: { 'pat-example': true, 'x-str': 'yes', 'x-one': 1 },
+              writeins: { 'jo-visitor': { name: 'Jo Visitor', status: 'new' }, 'x-str': 'Jo', 'x-num-name': { name: 7, status: 'new' },
+                          'x-no-name': { status: 'dismissed' } },
+            });
+            const empty = c.cleanRoster(null), arr = c.cleanRoster({ groups: ['1'], added: 'x' });
+            return { same, bad: JSON.parse(JSON.stringify(bad)), longName: bad.added['zz-long'].name.length,
+              protoless: [bad.groups, bad.added, bad.removed, bad.writeins].every((m) => Object.getPrototypeOf(m) === null),
+              ctor: [bad.groups.constructor, bad.added.constructor, bad.removed.constructor, bad.writeins.constructor],
+              empty: JSON.parse(JSON.stringify(empty)), arr: JSON.parse(JSON.stringify(arr)) };""")
+        self.assertTrue(got["same"])
+        self.assertEqual(got["bad"]["groups"], {"pat-example": "1"})
+        self.assertEqual(sorted(got["bad"]["added"]), ["zed-newdoc", "zz-long"])
+        self.assertEqual(got["bad"]["added"]["zed-newdoc"], {"name": "Zed Newdoc"})
+        self.assertEqual(got["longName"], 200)
+        self.assertEqual(got["bad"]["removed"], {"pat-example": True})
+        self.assertEqual(got["bad"]["writeins"], {
+            "jo-visitor": {"name": "Jo Visitor", "status": "new"},
+            "x-num-name": {"name": "7", "status": "new"},
+            "x-no-name": {"name": "x-no-name", "status": "dismissed"}})
+        self.assertTrue(got["protoless"])
+        self.assertEqual(got["ctor"], [None, None, None, None])
+        empty = {"groups": {}, "added": {}, "removed": {}, "writeins": {}}
+        self.assertEqual(got["empty"], empty)
+        self.assertEqual(got["arr"], empty)
 
 
 if __name__ == "__main__":

@@ -69,6 +69,16 @@ jobs:
         working-directory: tests/sim
         run: node stress.mjs --check --seeds 10
 
+      # The one Admin account: a guesser held back, right-password laptops get in (voting-23).
+      - name: Admin sign-in stress test
+        working-directory: tests/sim
+        run: node admin.mjs --check
+
+      # Deliberate breaks of the sign-in code must fail the stress check (voting-23).
+      - name: Stress check catches deliberate breaks
+        working-directory: tests/sim
+        run: node mutants.mjs
+
   browser:
     name: Browser tests (Playwright, Firebase stubbed)
     runs-on: ubuntu-24.04

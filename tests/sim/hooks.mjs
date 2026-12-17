@@ -13,6 +13,12 @@ const FAKES = {
   "firebase-auth.js": "./fake-auth.mjs",
 };
 const PAGE = /\/js\/[a-z0-9-]+\.js(\?|$)/;
+// SIM_MUTANT=name: a deliberate break in the page code (one line each), to show the
+// stress check catches it (mutants.mjs). Never set in a normal run.
+const MUTANTS = {
+  slot0: ["db.js", "k = Math.floor(Math.random() * ED_ACCOUNTS.length);", "k = 0;"],   // every phone starts on ed@
+  memonly: ["signin-guard.js", "const h = await tagOf(typed);", "const h = null;"],      // refusals forgotten on reload
+};
 // The one Firebase version the pages may ask for: js/db.js names it (three
 // times; test_versions.py checks they agree). Any other version is refused.
 const SDK = [...new Set(readFileSync(new URL("../../js/db.js", import.meta.url), "utf8")
@@ -42,8 +48,15 @@ export async function load(url, ctx, next) {
       return { format: "module", source: String(r.source) + more, shortCircuit: true };
     }
     if (!dev) return r;
+    let source = String(r.source);
+    const mutant = process.env.SIM_MUTANT && MUTANTS[process.env.SIM_MUTANT];
+    if (process.env.SIM_MUTANT && !mutant) throw new Error("stress test: no such mutant: " + process.env.SIM_MUTANT);
+    if (mutant && new URL(url).pathname.endsWith("/js/" + mutant[0])) {
+      if (!source.includes(mutant[1])) throw new Error(`stress test: mutant ${process.env.SIM_MUTANT} no longer matches js/${mutant[0]}`);
+      source = source.replace(mutant[1], mutant[2]);
+    }
     const head = `const localStorage = globalThis.__simStorage(${JSON.stringify(dev)});`;
-    return { format: "module", source: head + String(r.source), shortCircuit: true };
+    return { format: "module", source: head + source, shortCircuit: true };
   }
   return next(url, ctx);
 }

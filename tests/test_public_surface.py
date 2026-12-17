@@ -11,8 +11,11 @@ The repo is public and every page is served to anyone with the address, so:
 - Every page asks search engines not to list it.
 - The notes never call the Admin console's address a protection: it is linked
   publicly, and the Admin password and the rules are the only fences.
+- A limit still open is stated without how to use it (voting-23): the steps
+  and the repair live in the private workspace RUNBOOK.
 """
 import pathlib
+import hashlib
 import re
 import subprocess
 import unittest
@@ -94,6 +97,27 @@ class TestPublicSurface(unittest.TestCase):
             for word in ("unguessable", "obscure"):
                 self.assertFalse(word in text, f"{name} says {word!r}")
 
+    def test_open_limits_carry_no_method(self):
+        # Phrases that once spelled out an open sign-in limit (HONEST LIMITS in
+        # firestore.rules, CLAUDE.md). Kept only as SHA-256 hashes, so this public
+        # file does not repeat them; each file's 3- and 4-word runs are compared.
+        banned = {
+            "9d6c1d5936a0e8019d0f1e86250eef5c89483b4bd92771e0d4c1a64dd4586126",
+            "c2a1a0af1fc487b06ada1f8238dcce65b38df2aa59177bd4edf226f93dda49c4",
+            "31d0213d79dffdaf67cd20e460e709ace3eebb9fcca21be02c5206217cdf790a",
+            "84a7a1f979906c70b416be1598e2d240fb89ad422ba138c11d3ba3aacd6cac47",
+            "b49f20a4464c93066b8b42d699e0b13be85dcf3d8f1738d5775a6ef613666073",
+            "1aa9596718f582ef505e397f699bf734b424d129d7a3f2c88f4ea844991ce97f",
+        }
+        for f in tracked():
+            if not f.endswith((".md", ".rules", ".js", ".mjs", ".html", ".py")):
+                continue
+            words = re.findall(r"[a-z0-9]+", (REPO / f).read_text(errors="ignore").lower())
+            for n in (3, 4):
+                for i in range(len(words) - n + 1):
+                    run = " ".join(words[i:i + n])
+                    self.assertNotIn(hashlib.sha256(run.encode()).hexdigest(), banned,
+                                     f"{f} carries an open-limit method near word {i}")
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,9 @@ const user = {
   },
 };
 export function getAuth() { return { get currentUser() { return user; } }; }
+// db.js starts sign-in with initializeAuth since voting-23 (G82).
+export function initializeAuth() { return getAuth(); }
+export const indexedDBLocalPersistence = {}, browserLocalPersistence = {}, browserSessionPersistence = {};
 export function onAuthStateChanged() { return () => {}; }
 export async function signInWithEmailAndPassword() { throw new Error("no sign-in in rules tests"); }
 export async function signOut() {}

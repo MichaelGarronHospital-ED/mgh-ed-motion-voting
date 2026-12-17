@@ -248,5 +248,24 @@ class TestSignInAfterTheMove(Base):
         self.assertIsNone(pg.query_selector("#search"))
 
 
+class TestSignInStartsWithoutGoogleHelper(unittest.TestCase):
+    """voting-23, G82: sign-in starts without Google's popup helper, which a
+    password-only page never uses (tests/test_real_auth_init.py runs the real
+    SDK). The pages no longer let that helper's script or frame load."""
+
+    def test_db_js_starts_auth_without_the_popup_helper(self):
+        src = (ROOT / "js/db.js").read_text()
+        self.assertNotIn("getAuth(", src)
+        self.assertNotIn("popupRedirectResolver", src)
+        self.assertRegex(src, r"initializeAuth\(app, \{ persistence: \[indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence\] \}\)")
+
+    def test_pages_allow_no_helper_script_or_frame(self):
+        for name in ("index.html", "screen.html", "admin-9f4k2x7q.html"):
+            csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', (ROOT / name).read_text()).group(1)
+            self.assertNotIn("apis.google.com", csp, name)
+            self.assertNotIn("frame-src", csp, name)
+            self.assertIn("script-src 'self' https://www.gstatic.com;", csp, name)
+
+
 if __name__ == "__main__":
     unittest.main()

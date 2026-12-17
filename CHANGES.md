@@ -4,6 +4,73 @@ Running log of what changed and why, newest first.
 
 ---
 
+## Names, counts you can trust, and safer sign-in (voting-23, Dec 2026)
+
+Rules first, then the page. The rules accept a sign-in report labelled Admin password
+only from the Admin account, and a report holds at most 30 failures (what a device
+keeps). They answer `rulesVersion/N` up to 23. The live voting-22 page already obeys
+both, so it keeps working under them. Tag the publish `rules-voting-23-<date>`.
+
+This release also carries the serious fixes first planned for voting-24 and voting-25
+(a wrong or lost result, a blocked vote, exposed data). Their smaller wording and
+layout items are left for later.
+
+**Names**
+- Accents, titles, commas and order no longer make two people: "Hélène Côté",
+  "Helene Cote", "Dr. Côté, Hélène" are one person. The phone's search matches each
+  word, and a name that only looks like a listed one asks "Is this you?". Before, a
+  physician could vote under a new name worth 0 points.
+- The console refuses a name already listed however it is written, asks before adding
+  a look-alike, and the Write-ins card offers "Same person as". A removed physician who
+  comes back keeps their old category.
+- Write-ins have one status each; a category tap adds them properly, and Full plus Half
+  equals the eligible count everywhere. A write-in given a category before this release
+  is still found.
+- Paste a list reads CSV, the exported roster file, notes columns, titles and
+  credentials, and asks "same person?" about near matches before anything is removed.
+- Name boxes no longer autocorrect, and a page translator leaves names and wording as
+  written. Names the database cannot take are refused at once with a plain reason.
+
+**Results and records**
+- A run-off includes everyone tied for second place.
+- A vote that arrives in the last second is saved at the points it had when voting
+  stopped; changing a category during a vote asks first.
+- The pass rule resets after each Add, and a motion from before motions had their own
+  rule is counted the way its screens always said ("more in favour").
+- Re-open works only while the motion's own meeting is open, so a later meeting never
+  changes an earlier meeting's count or minutes. Printed minutes show a re-open.
+- Records, the meeting Excel and Print stop with a message when the laptop is offline or
+  a list cannot be read, instead of leaving out ballots, attendance or history. Every
+  record uses the saved result. The meeting Excel has a Roster sheet for a paper count,
+  and every download with names says to clear it from a shared computer.
+- Receipts have a two-part code (the first part is the old code), and "Check my
+  recorded vote" also checks the picks.
+- Every motion is on the agenda, however deep an amendment; the board check sees every
+  motion. Elections refuse an Abstain option and a candidate typed twice; an option
+  named "No vote" in a question is a real answer.
+
+**The console**
+- Every question appears in the console's own box (a browser can block pop-ups). A
+  double tap does one thing; Close below quorum and End meeting ask first.
+- Settings lists what Save will change and refuses blanks. Results wording for quorum is
+  the same everywhere ("Quorum met: 30 voted, 24 needed").
+- Log out lists what it would leave behind, waits for saves, and never sticks.
+- The Results tab follows the motion just opened; the picker groups by meeting.
+- A "Not saved" line stays until that same item saves.
+- Sign-in problem reports show when failures happened and which ED account refused,
+  with paging, and show only known reasons.
+
+**Sign-in and startup**
+- A password two ED accounts refused is not sent again from that device for 5 minutes,
+  and the phone says why. The device id survives more browsers. The voting page no
+  longer loads an unused Google helper that could stall iPhones, and a slow start says
+  what to do.
+
+Checks: 866 browser tests, 252 rules tests, the sign-in stress test (10 seeds) and the
+Admin sign-in stress test all pass.
+
+---
+
 ## Two laptops, slow answers and typed details (voting-22, Dec 2026)
 
 Rules first, then the page. The rules refuse three things: opening a motion while the

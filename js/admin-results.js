@@ -2,13 +2,13 @@
 // the same motion), and the one-motion CSV.
 import {
   onVotesFor, clearVote, weightForVote, groupForVote, resultOf, outcomeWords, outcomeKind, clockTime,
-  classify, rulesNeedUpdate, DB_UPDATE_MSG, sortMotions, getVotesFor, getLogFor, currentMeetings,
+  classify, rulesNeedUpdate, DB_UPDATE_MSG, sortMotions, getVotesFromServer, getLogFor, currentMeetings,
   passedAmendments, dayTime,
-} from "./db.js?v=voting-22";
-import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords } from "./util.js?v=voting-22";
-import { ballotReceipt, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-22";
-import { $, S, R, STATUS_WORD, statusPill, groupLabel, download, infoButton, iconBtn, meetingLabel, redrawKeeping, inTrashedMeeting, voteLeftOpenAt } from "./admin-state.js?v=voting-22";
-import { tsMillis } from "./count.js?v=voting-22";
+} from "./db.js?v=voting-23";
+import { escapeHtml, labelOf, fmt, csv, toast, icon, verdictHTML, stackedBar, choiceBars, voteWords, quorumWords } from "./util.js?v=voting-23";
+import { ballotReceiptFull, sharedDevices, sharedDeviceWords } from "./count.js?v=voting-23";
+import { $, S, R, STATUS_WORD, statusPill, groupLabel, ballotCategory, download, namedFileToast, infoButton, iconBtn, meetingLabel, redrawKeeping, inTrashedMeeting, voteLeftOpenAt, held, reopenBlocked } from "./admin-state.js?v=voting-23";
+import { tsMillis, agendaOrder, runoffPick, andList } from "./count.js?v=voting-23";
 
 let hideLive = false;
 try { hideLive = localStorage.getItem("mv_hide_live") === "1"; } catch (e) { /* private mode */ }
@@ -31,7 +31,12 @@ const HIDE_WORDS = "Hide the count (for when this screen is on the projector)";
 
 // Which motion the Results tab (and its Who voted) shows: an explicit selection, else the
 // open motion, else the most recent (non-archived, non-deleted) closed one.
+// Open and Re-open on this laptop pick the motion they opened (voting-23); once
+// the motion list has it open, that pick becomes "the open motion" again, so a
+// motion opened next, here or on another laptop, is followed as before.
 function displayPoll() {
+  if (S.openedHere && S.openedHere !== S.selectedPollId) S.openedHere = null;
+  if (S.openedHere && S.activePoll && S.activePoll.id === S.openedHere) { S.selectedPollId = null; S.openedHere = null; }
   if (S.selectedPollId) {
     const p = S.polls.find((x) => x.id === S.selectedPollId);
     if (p && !p.deleted) return p;
@@ -42,17 +47,59 @@ function displayPoll() {
   const t = (p) => tsMillis(p.closedAt) ?? tsMillis(p.createdAt) ?? -1;
   return closed.reduce((best, p) => (!best || t(p) >= t(best) ? p : best), null);
 }
+// A motion's agenda number: the one saved when it opened, else the one its
+// meeting's agenda gives it now (as the phones and the Motions tab show it).
+function numberOf(p, nums) {
+  return (typeof p.number === "string" && p.number) || (nums[p.id] && nums[p.id].number) || "";
+}
+// "Motion 3", or "" for a motion with no number (made before meetings).
+function motionNum(p, nums) {
+  const n = numberOf(p, nums);
+  return n ? `Motion ${n}` : "";
+}
+// What sets a motion apart from one with the same wording (voting-23).
+function linkWords(p) {
+  const out = [];
+  if (p.revoteOf) out.push(/^run-off/i.test(p.revoteReason || "") ? "Run-off" : "Re-vote");
+  if (p.supersededBy) out.push("Replaced");
+  return out;
+}
+// The picker, grouped by meeting (newest first), each meeting's motions in
+// agenda order; motions with no meeting last, under "Earlier motions". Each
+// line starts with its agenda number, as on the phones (voting-23).
 function motionSelectorHTML() {
   // A meeting in the Trash takes its motions with it (voting-22), except one still open.
   const ms = currentMeetings();
-  const choosable = sortMotions(S.polls.filter((p) => !p.deleted && (p.status === "open" || !inTrashedMeeting(p, ms))));
+  const choosable = S.polls.filter((p) => !p.deleted && (p.status === "open" || !inTrashedMeeting(p, ms)));
   if (!choosable.length) return "";
-  const opts = [`<option value="">The open motion, or the latest one</option>`].concat(
-    choosable.map((p) => {
-      const tag = p.archived ? "Archived" : STATUS_WORD[p.status] || escapeHtml(p.status);
-      const short = p.text.length > 60 ? p.text.slice(0, 60) + "…" : p.text;
-      return `<option value="${escapeHtml(p.id)}" ${p.id === S.selectedPollId ? "selected" : ""}>${tag} · ${escapeHtml(short)}</option>`;
-    })).join("");
+  const byId = new Map(ms.map((m) => [m.id, m]));
+  const groups = new Map();         // meeting id ("" for none) -> motions
+  sortMotions(choosable, Object.fromEntries(byId)).forEach((p) => {
+    const k = p.meetingId && byId.has(p.meetingId) ? p.meetingId : "";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
+  });
+  const nums = {}, rank = {}, all = {};
+  S.polls.forEach((p) => { if (groups.has(p.meetingId)) (all[p.meetingId] = all[p.meetingId] || []).push(p); });
+  groups.forEach((list, k) => {
+    if (!k) return;
+    agendaOrder(all[k]).forEach((r, i) => { nums[r.poll.id] = r; rank[r.poll.id] = i; });
+    // Agenda order; a motion the agenda leaves out keeps its place after them.
+    const at = (p) => (p.id in rank ? rank[p.id] : Infinity);
+    list.sort((a, b) => at(a) - at(b));
+  });
+  const newest = (a, b) => String(b.date || "").localeCompare(String(a.date || ""))
+    || (tsMillis(b.createdAt) ?? 0) - (tsMillis(a.createdAt) ?? 0);
+  const order = [...groups.keys()].filter(Boolean).map((k) => byId.get(k)).sort(newest).map((m) => m.id);
+  if (groups.has("")) order.push("");
+  const option = (p) => {
+    const tag = p.archived ? "Archived" : STATUS_WORD[p.status] || p.status;
+    const short = p.text.length > 60 ? p.text.slice(0, 60) + "…" : p.text;
+    const words = [numberOf(p, nums), tag, short, ...linkWords(p)].filter(Boolean).join(" · ");
+    return `<option value="${escapeHtml(p.id)}" ${p.id === S.selectedPollId ? "selected" : ""}>${escapeHtml(words)}</option>`;
+  };
+  const opts = [`<option value="">The open motion, or the latest one</option>`].concat(order.map((k) =>
+    `<optgroup label="${escapeHtml(k ? meetingLabel(byId.get(k)) : "Earlier motions")}">${groups.get(k).map(option).join("")}</optgroup>`)).join("");
   return `<label class="ed-label">Motion
     <select class="ed-field motion-select">${opts}</select></label>`;
 }
@@ -80,7 +127,24 @@ function renderSelector() {
 let displayUnsub = null, displayId = null, displayVotes = [], displayLoaded = false;
 const closedCache = new Map();     // "id@closedAt" -> ballots
 const closedLoading = new Set();
+const closedRetry = new Map();     // "id@closedAt" -> when a failed read may run again
 const cacheKey = (p) => `${p.id}@${tsMillis(p.closedAt)}`;
+// A closed motion's ballots come only from the server (voting-23): offline the
+// cache may hold none or a few, and a list kept from it read as "No votes yet."
+// all session. A failed read keeps nothing (Who voted stays "Loading ballots…"),
+// says so once unless `quiet`, and is tried again 10 seconds later.
+function loadClosed(p, key, done, quiet = false) {
+  if (closedLoading.has(key) || (closedRetry.get(key) || 0) > Date.now()) return;
+  closedLoading.add(key);
+  getVotesFromServer(p.id).then((vs) => { closedRetry.delete(key); closedCache.set(key, vs); done(vs); })
+    .catch((e) => {
+      console.warn(quiet ? "shared-phone check" : "closed ballots", e && e.code);
+      if (!quiet && !closedRetry.has(key)) toast("Could not load the ballots. Check your connection and try again.");
+      closedRetry.set(key, Date.now() + 10000);
+      setTimeout(() => { R.results(); R.voters(); }, 10050);
+    })
+    .finally(() => closedLoading.delete(key));
+}
 function ensureDisplay(needVotes = true) {
   const poll = displayPoll();
   const stopListener = () => { if (displayUnsub) { displayUnsub(); displayUnsub = null; } displayId = null; displayLoaded = false; };
@@ -93,13 +157,7 @@ function ensureDisplay(needVotes = true) {
     stopListener();
     const key = cacheKey(poll);
     if (closedCache.has(key)) return { poll, votes: closedCache.get(key), loaded: true };
-    if (needVotes && !closedLoading.has(key)) {
-      closedLoading.add(key);
-      getVotesFor(poll.id).then((vs) => {
-        closedCache.set(key, vs); R.collectWriteins(vs); R.results(); R.voters();
-      }).catch((e) => { console.warn(e); toast("Could not load the ballots. Check your connection and try again."); })
-        .finally(() => closedLoading.delete(key));
-    }
+    if (needVotes) loadClosed(poll, key, (vs) => { R.collectWriteins(vs); R.results(); R.voters(); });
     return { poll, votes: [], loaded: false };
   }
   if (poll.id !== displayId) {                          // a draft (or an archived open motion): listen
@@ -112,9 +170,9 @@ function ensureDisplay(needVotes = true) {
 
 export function renderResults() {
   renderCatchUp();
+  const shown = displayPoll();      // first: it may hand a pick back to the open motion
   renderSelector();
   const el = $("results-body");
-  const shown = displayPoll();
   renderRecords();
   const d = ensureDisplay(!(shown && shown.status === "closed" && shown.result));
   if (!d) { el.innerHTML = `<p class="ed-hint">No results yet. Open a motion on the Motions tab.</p>`; return; }
@@ -127,6 +185,8 @@ export function renderResults() {
     keep.forEach(([id, v]) => { if ($(id) && v) $(id).value = v; });
   });
   if (histOpen && $("motion-history")) { $("motion-history").open = true; loadMotionHistory(d.poll.id); }
+  const so = $("show-open");
+  if (so) so.addEventListener("click", () => { S.selectedPollId = null; renderResults(); renderVoters(); });
 }
 
 // "Records of this meeting": the meeting of the motion picked above, else the
@@ -143,9 +203,10 @@ function renderRecords() {
   $("meeting-records").classList.toggle("hide", !has);
   $("records-meeting").textContent = m ? meetingLabel(m) : "";
 }
-// "Passed, 21.5 to 6 points, quorum 29 of 24."
+// "Passed, 21.5 to 6 points, quorum met: 29 voted, 24 needed."
 export function resultLine(r) {
-  return `${outcomeWords(r, "voter")}, ${fmt(r.weight.favour)} to ${fmt(r.weight.against)} points, quorum ${r.quorumCount} of ${r.quorumNeeded}`;
+  const q = quorumWords(r.quorumCount, r.quorumNeeded);
+  return `${outcomeWords(r, "voter")}, ${fmt(r.weight.favour)} to ${fmt(r.weight.against)} points, ${q[0].toLowerCase()}${q.slice(1)}`;
 }
 function ruleHint(rule, r) {
   if (r && r.kind === "choice") {
@@ -153,17 +214,43 @@ function ruleHint(rule, r) {
   }
   const pass = rule && rule.threshold === "twoThirds"
     ? "Passes with at least two-thirds of the weighted votes for or against; abstentions count only toward quorum."
-    : "Passes when weighted In favour beats weighted Against; abstentions count only toward quorum.";
+    : "Passes when weighted In favour beats weighted Against; abstentions count only toward quorum. A tie does not pass. If your rules give the chair a casting vote, write it in the motion's Details, Notes (it prints in the minutes).";
   return pass;
 }
 const rosterReady = () => !R.rosterKnown || R.rosterKnown();
+// Quorum counts ballots, never check-ins (voting-23). When enough people with
+// points have checked in to the open motion's meeting but too few have voted,
+// say so before Close. A hint only: Close is not blocked, and attendance never
+// enters the count.
+function roomHint(poll, voted, needed) {
+  const att = poll.meetingId && R.attendanceFor ? R.attendanceFor(poll.meetingId) : null;
+  if (!att || !att.loaded) return "";
+  const here = att.list.filter((a) => weightForVote({ slug: a.slug }, poll) > 0).length;
+  if (here < needed) return "";
+  return `<p class="notice">${icon("warn", 20)}<span>${here} checked in but only ${voted} voted. Ask everyone present to vote or tap Abstain before you close.</span></p>`;
+}
+// A motion picked above is on screen while another one is open (voting-23):
+// say so, with the way back to the open one. Not for one just opened here,
+// while the list still has the motion it closed as open.
+function otherOpenHTML(poll, nums) {
+  const open = S.activePoll;
+  if (!open || open.id === poll.id || poll.id !== S.selectedPollId || poll.id === S.openedHere) return "";
+  const text = open.text.length > 80 ? open.text.slice(0, 80) + "…" : open.text;
+  const which = [motionNum(open, nums), text].filter(Boolean).join(", ");
+  return `<div class="notice" id="other-open">${icon("warn", 20)}<span>Another motion is open now: ${escapeHtml(which)}${/[.?!…]$/.test(which) ? "" : "."}</span>
+    <button type="button" class="ed-btn ed-btn-tinted btn-sm" id="show-open">Show the open motion</button></div>`;
+}
 function paintResults(el, poll, votes, loaded) {
   // An empty tally scores as "No quorum: cannot pass". Shown before the
   // ballots arrive that is a wrong result on a shared screen, so hold off.
   // The eye shows for a draft or open motion: the count can be hidden before it opens.
   const eye = poll.status === "closed" ? ""
     : iconBtn(hideLive ? "eye-off" : "eye", HIDE_WORDS, `id="hide-live" aria-pressed="${hideLive}"`, "ed-btn-plain eye-toggle");
-  const top = `<div class="result-head">${statusPill(poll.status)}${eye}</div><h2 class="motion-text">${escapeHtml(poll.text)}</h2>`;
+  // Its agenda number and meeting, as the phones show them (voting-23).
+  const nums = R.numbers ? R.numbers() : {};
+  const m = poll.meetingId ? currentMeetings().find((x) => x.id === poll.meetingId) : null;
+  const where = [motionNum(poll, nums), m ? meetingLabel(m) : ""].filter(Boolean).join(" · ");
+  const top = `${otherOpenHTML(poll, nums)}<div class="result-head"><span class="result-id">${statusPill(poll.status)}${where ? `<span class="ed-muted">${escapeHtml(where)}</span>` : ""}</span>${eye}</div><h2 class="motion-text">${escapeHtml(poll.text)}</h2>`;
   // A draft has no count yet: no verdict, just the way to open it.
   if (poll.status === "draft") {
     // As on its Motions row (voting-22): a passed amendment goes into the wording first.
@@ -178,15 +265,22 @@ function paintResults(el, poll, votes, loaded) {
   const saved = poll.status === "closed" && poll.result ? poll.result : null;
   // The same until the list of who votes has arrived (voting-22): the built-in
   // list would count with the wrong categories.
+  // A closed motion not saved yet says so even before its ballots are read
+  // (offline they are not counted from the laptop's copy, voting-23).
+  const unsaved = () => S.saving.has(poll.id)
+    ? `<p class="saved-line">${icon("clock", 18)}<span>Saving the result...</span></p>`
+    : `<div class="saved-line warn">${icon("alert", 18)}<span>Result not saved yet.</span><button type="button" class="ed-btn ed-btn-tinted btn-sm" id="r-save" ${R.canOpenClose() ? "" : "disabled"}>Save result now</button></div>`;
+  const wireSave = () => { const sv = $("r-save"); if (sv) sv.addEventListener("click", () => { R.saveFlow(poll.id).then(() => R.fixBoard()); }); };
   if (!saved && (!loaded || !rosterReady())) {
-    el.innerHTML = `${top}<p class="ed-hint">Counting votes…</p>`;
+    el.innerHTML = `${top}<p class="ed-hint">Counting votes…</p>${poll.status === "closed" ? unsaved() : ""}`;
     if ($("hide-live")) $("hide-live").addEventListener("click", toggleHideLive);
+    wireSave();
     return;
   }
   if (poll.status === "open" && hideLive) {
     el.innerHTML = `${top}<p class="ed-hint">The live count is hidden on this screen. Tap the eye to show it.</p>
-      <div class="row"><button type="button" class="ed-btn ed-btn-filled" id="r-close" ${R.canOpenClose() && !(poll._pending || poll.openedAt === null) ? "" : "disabled"}>Close voting</button></div>`;
-    $("r-close").addEventListener("click", () => R.closeFlow(poll.id));
+      <div class="row"><button type="button" class="ed-btn ed-btn-filled" id="r-close" ${R.canOpenClose() && !(poll._pending || poll.openedAt === null) && !held("close:" + poll.id) ? "" : "disabled"}>Close voting</button></div>`;
+    $("r-close").addEventListener("click", () => R.askClose(poll.id));
     $("hide-live").addEventListener("click", toggleHideLive);
     return;
   }
@@ -200,34 +294,34 @@ function paintResults(el, poll, votes, loaded) {
   if (saved) {
     savedLine = `<p class="saved-line has-info">${icon("lock", 18)}<span>Result saved at ${escapeHtml(clockTime(saved.savedAt))}.</span>${infoButton("A saved result can't be changed. If it was closed by mistake, use Re-open. To vote again from the start, use Re-vote.", "the saved result")}</p>`;
     if (saved.quorumNote) savedLine += `<p class="notice">${icon("warn", 20)}<span>Quorum may have been counted too low when this closed (a write-in given a vote may have been left out). Shown as recorded.</span></p>`;
-  } else if (poll.status === "closed") {
-    savedLine = S.saving.has(poll.id)
-      ? `<p class="saved-line">${icon("clock", 18)}<span>Saving the result...</span></p>`
-      : `<div class="saved-line warn">${icon("alert", 18)}<span>Result not saved yet.</span><button type="button" class="ed-btn ed-btn-tinted btn-sm" id="r-save" ${ready ? "" : "disabled"}>Save result now</button></div>`;
-  }
+  } else if (poll.status === "closed") savedLine = unsaved();
   const replacedBy = poll.supersededBy ? S.polls.find((x) => x.id === poll.supersededBy) : null;
   let links = "";
   if (poll.supersededBy) links += `<p class="saved-line">${icon("alert", 18)}<span><span class="ed-pill ed-pill-quiet">Replaced by a re-vote</span> ${replacedBy ? `The re-vote is "${escapeHtml(replacedBy.text.slice(0, 80))}" (${escapeHtml(STATUS_WORD[replacedBy.status] || replacedBy.status)}).` : "The re-vote was deleted."}</span></p>`;
   if (poll.revoteOf) links += `<p class="ed-hint"><span class="ed-pill ed-pill-info">Re-vote</span> ${S.polls.some((x) => x.id === poll.revoteOf) ? "Re-vote of an earlier motion." : "Re-vote of a motion that was later deleted."} Reason: ${escapeHtml(poll.revoteReason || "")}</p>`;
   const prior = (poll.priorResults || []);
   const priorLine = prior.length ? `<p class="ed-hint">Re-opened ${prior.length === 1 ? "once" : prior.length + " times"}. Earlier count: ${escapeHtml(outcomeWords(prior[prior.length - 1], "voter"))} (${fmt(prior[prior.length - 1].weight.favour)} to ${fmt(prior[prior.length - 1].weight.against)} points).</p>` : "";
+  // A run-off takes everyone level in second place (F27, voting-23).
+  const pick = saved ? runoffPick({ ...poll, result: saved }) : null;
+  const ended = poll.status === "closed" ? reopenBlocked(poll, currentMeetings()) : "";
   let actions;
   if (poll.status === "open") {
-    actions = `<button type="button" class="ed-btn ed-btn-filled" id="r-close" ${ready && !pendingOpen ? "" : "disabled"}>Close voting</button>`;
+    actions = `<button type="button" class="ed-btn ed-btn-filled" id="r-close" ${ready && !pendingOpen && !held("close:" + poll.id) ? "" : "disabled"}>Close voting</button>`;
   } else if (poll.status === "draft") {
     actions = `<button type="button" class="ed-btn ed-btn-filled" id="r-open" ${ready ? "" : "disabled"}>Open voting</button>`;
   } else if (poll.supersededBy) {
     actions = `<p class="ed-hint">Re-open the re-vote instead.</p>`;
   } else {
-    actions = `<button type="button" class="ed-btn ed-btn-tinted" id="r-open" aria-expanded="${S.reopenFor === poll.id}" aria-controls="reopen-form" ${ready ? "" : "disabled"}>Re-open voting</button>`
+    // Its meeting has ended (voting-23, F438): Re-vote, never Re-open.
+    actions = (ended ? "" : `<button type="button" class="ed-btn ed-btn-tinted" id="r-open" aria-expanded="${S.reopenFor === poll.id}" aria-controls="reopen-form" ${ready ? "" : "disabled"}>Re-open voting</button>`)
       + (saved ? `<button type="button" class="ed-btn ed-btn-tinted" id="r-revote" aria-expanded="${S.revoteFor === poll.id}" aria-controls="revote-form" ${ready ? "" : "disabled"}>Re-vote</button>` : "")
-      + (saved && saved.outcome === "noMajority" ? `<button type="button" class="ed-btn ed-btn-tinted" id="r-runoff" ${ready ? "" : "disabled"}>Run-off with the top two</button>` : "");
+      + (pick ? `<button type="button" class="ed-btn ed-btn-tinted" id="r-runoff" ${ready ? "" : "disabled"}>Run-off with the top ${pick.ids.length === 2 ? "two" : pick.ids.length}</button>` : "");
   }
   if (S.revoteReady && S.revoteReady === poll.supersededBy && replacedBy && replacedBy.status === "draft") {
     actions += `<button type="button" class="ed-btn ed-btn-filled" id="revote-open" ${ready ? "" : "disabled"}>Open the re-vote now</button>`;
   }
-  const form = poll.status === "closed" && S.reopenFor === poll.id ? `
-    <form class="card-inset stack-sm" id="reopen-form">
+  const form = poll.status === "closed" && S.reopenFor === poll.id && !ended ? `
+    <form class="card-inset stack-sm" id="reopen-form" data-guard>
       <p><strong>Re-open this motion?</strong> Ballots already cast stay and people can vote or change their vote again. The earlier totals are kept as the earlier count.</p>
       <label class="ed-label" for="reopen-reason">Reason
         <textarea class="ed-field" id="reopen-reason" rows="2" maxlength="1000" aria-required="true"></textarea>
@@ -238,7 +332,7 @@ function paintResults(el, poll, votes, loaded) {
         <button type="button" class="ed-btn ed-btn-plain btn-sm" id="reopen-cancel">Cancel</button></div>
     </form>` : "";
   const revoteForm = poll.status === "closed" && saved && !poll.supersededBy && S.revoteFor === poll.id ? `
-    <form class="card-inset stack-sm" id="revote-form">
+    <form class="card-inset stack-sm" id="revote-form" data-guard>
       <p><strong>Start a clean re-vote?</strong> The original result stays on record, marked "Replaced by a re-vote". Everyone votes again from the start.</p>
       <label class="ed-label" for="revote-reason">Reason (voters see this)
         <textarea class="ed-field" id="revote-reason" rows="2" maxlength="1000" aria-required="true"></textarea>
@@ -253,17 +347,17 @@ function paintResults(el, poll, votes, loaded) {
     ${r.kind === "choice" ? choiceBars(r) : bars(r)}
     <div class="quorum ${quorumMet ? "met" : "short"}">
       <div class="spread"><span class="q-label">Quorum${poll.status === "closed" ? `${icon("lock", 16)}<span class="ed-muted">frozen at close</span>` : ""}</span>
-        <span class="q-state">${icon(quorumMet ? "check" : "alert", 18)}${r.quorumCount} of ${quorum} ${quorumMet ? "met" : "not met"}</span></div>
+        <span class="q-state">${icon(quorumMet ? "check" : "alert", 18)}${escapeHtml(quorumWords(r.quorumCount, quorum, true))}</span></div>
       <div class="bar" aria-hidden="true"><span class="${quorumMet ? "favour" : "short"}" style="width:${quorum > 0 ? Math.min(100, (r.quorumCount / quorum) * 100) : 0}%"></span></div>
-      ${!quorumMet && poll.status === "open" ? `<p class="ed-hint">${need} more eligible ${need === 1 ? "voter is" : "voters are"} needed before this motion can be decided.</p>` : ""}
+      ${!quorumMet && poll.status === "open" ? `<p class="ed-hint">${need} more eligible ${need === 1 ? "voter is" : "voters are"} needed before this motion can be decided.${infoButton("Only ballots count toward quorum, Abstain included. Anyone present who does not tap is not counted.", "what counts toward quorum")}</p>${roomHint(poll, r.quorumCount, quorum)}` : ""}
     </div>
     <p class="ed-hint foot-line">${[`${r.totalVotes} ${r.totalVotes === 1 ? "ballot" : "ballots"}`, r.writeIns > 0 ? `${r.writeIns} write-in${r.writeIns === 1 ? "" : "s"}` : "", r.flags > 0 ? `${r.flags} flagged` : ""].filter(Boolean).join(" · ")}${infoButton(ruleHint(r.rule, r), "the pass rule")}</p>
     ${savedLine}${links}${priorLine}
-    <div class="row">${actions}</div>${form}${revoteForm}${history}`;
-  const c = $("r-close"), o = $("r-open"), sv = $("r-save");
+    ${ended && !poll.supersededBy ? `<p class="ed-hint" id="r-ended">${escapeHtml(ended)}</p>` : ""}<div class="row">${actions}</div>${form}${revoteForm}${history}`;
+  const c = $("r-close"), o = $("r-open");
   if ($("hide-live")) $("hide-live").addEventListener("click", toggleHideLive);
-  if (c) c.addEventListener("click", () => R.closeFlow(poll.id));
-  if (sv) sv.addEventListener("click", () => { R.saveFlow(poll.id).then(() => R.fixBoard()); });
+  if (c) c.addEventListener("click", () => R.askClose(poll.id));
+  wireSave();
   const rv = $("r-revote");
   if (rv) rv.addEventListener("click", () => {
     S.revoteFor = S.revoteFor === poll.id ? null : poll.id; S.reopenFor = null;
@@ -272,10 +366,12 @@ function paintResults(el, poll, votes, loaded) {
   });
   const rr = $("r-runoff");
   if (rr) rr.addEventListener("click", async () => {
-    const top = saved.options.slice(0, 2).map((o) => o.label).join(" and ");
-    if (!confirm(`Start a run-off between ${top}? It is a new question, linked to this one; this result stays on record, marked "Replaced by a re-vote".`)) return;
+    const label = (id) => (saved.options.find((o) => o.id === id) || {}).label || id;
+    const tied = pick.tiedFor.length ? ` ${andList(pick.tiedFor.map(label))} are tied for second.` : "";
+    if (!(await R.ask({ title: "Start a run-off?", yes: "Start the run-off",
+      text: `Start a run-off between ${andList(pick.ids.map(label))}?${tied} It is a new question, linked to this one; this result stays on record, marked "Replaced by a re-vote".` }))) return;
     rr.disabled = true;
-    const id = await R.runoffFlow(poll.id, "Run-off: no option had more than half of the points.");
+    const id = await R.runoffFlow(poll.id, `Run-off: no option had more than half of the points.${tied}`);
     if (!id) rr.disabled = false;
     renderResults();
   });
@@ -439,13 +535,11 @@ function meetingDeviceEntries(meetingId, { except = null, load = false } = {}) {
     else if (p.status === "closed") {
       const key = cacheKey(p);
       if (closedCache.has(key)) vs = closedCache.get(key);
-      else if (load && !closedLoading.has(key)) {
-        closedLoading.add(key);
-        getVotesFor(p.id).then((got) => {
-          closedCache.set(key, got); R.collectWriteins(got); R.voters();
+      else if (load) {
+        loadClosed(p, key, (got) => {
+          R.collectWriteins(got); R.voters();
           if (R.attendanceCard) R.attendanceCard();
-        }).catch((e) => console.warn("shared-phone check", e && e.code))
-          .finally(() => closedLoading.delete(key));
+        }, true);
       }
     }
     const where = motionWhere(p, nums);
@@ -458,6 +552,11 @@ function meetingDeviceEntries(meetingId, { except = null, load = false } = {}) {
   return out;
 }
 R.meetingDeviceEntries = meetingDeviceEntries;
+
+// A device id starting "m-" came from a browser that keeps nothing between
+// visits (db.js getSessionId): each reload looks like a new device (F9).
+const KEEPS_NOTHING = "This phone's browser keeps nothing between visits, so each reload looks like a new device. Probably the same phone: ask before removing anything.";
+const keepsNothing = (v) => (v.sessionIds || []).some((id) => String(id).startsWith("m-"));
 
 function paintVoters(poll, votes) {
   // One phone (device id) used under MORE THAN ONE name: on this motion, on
@@ -485,13 +584,13 @@ function paintVoters(poll, votes) {
   // before Close.
   const late = !!voteLeftOpenAt(poll);
   const rows = sorted.map((v, i) => {
-    const g = v.isWriteIn ? "Write-in" : groupLabel(groupForVote(v, poll));
+    const g = escapeHtml(ballotCategory(v, groupForVote(v, poll), weightForVote(v, poll)));
     const same = sharedDevice.has(v.slug) ? sharedDeviceWords(shared.get(v.slug)) : "";
     // The receipt code a phone showed: the vote's hover text, and a tap on the vote shows it (iPad).
-    const receipt = ballotReceipt(poll.id, v);
+    const receipt = ballotReceiptFull(poll.id, v);
     const open = receiptOpen.has(`${poll.id}/${v.id}`);
     return `<tr class="${v.flagged || same ? "flagged" : ""}">
-      <td class="who">${escapeHtml(v.name)}${v.flagged ? ' <span class="ed-pill ed-pill-warn">Needs review</span>' : ""}${same ? ` <span class="ed-pill ed-pill-warn same-phone">Same phone as ${escapeHtml(same)}</span>` : ""}${v.isWriteIn ? ' <span class="ed-pill ed-pill-info">New</span>' : ""}${remote.has(v.slug) ? ' <span class="ed-pill ed-pill-quiet">Remote</span>' : ""}</td>
+      <td class="who">${escapeHtml(v.name)}${v.flagged ? ' <span class="ed-pill ed-pill-warn">Needs review</span>' : ""}${v.flagged && keepsNothing(v) ? ` <span class="ed-pill ed-pill-quiet keeps-nothing" title="${escapeHtml(KEEPS_NOTHING)}">Browser keeps nothing</span>${infoButton(KEEPS_NOTHING, "Browser keeps nothing")}` : ""}${same ? ` <span class="ed-pill ed-pill-warn same-phone">Same phone as ${escapeHtml(same)}</span>` : ""}${v.isWriteIn && !(weightForVote(v, poll) > 0) ? ' <span class="ed-pill ed-pill-info">New</span>' : ""}${remote.has(v.slug) ? ' <span class="ed-pill ed-pill-quiet">Remote</span>' : ""}</td>
       <td class="cat">${g}</td>
       <td class="choice" title="Receipt code: ${escapeHtml(receipt)}"><button type="button" class="vote-btn" id="vr-${escapeHtml(v.id)}" data-receipt="${escapeHtml(v.id)}" aria-expanded="${open}" aria-controls="rc-${i}">${escapeHtml(voteWords(v, poll))}<span class="sr">, receipt code</span></button><span class="receipt-inline${open ? "" : " hide"}" id="rc-${i}">Receipt <code>${escapeHtml(receipt)}</code></span></td>
       ${anyFlag ? `<td class="num subs">${(v.flagged || same) ? escapeHtml(v.submissionCount || 1) : ""}</td>` : ""}
@@ -510,15 +609,16 @@ function paintVoters(poll, votes) {
     $(b.getAttribute("aria-controls")).classList.toggle("hide", !open);
   }));
   $("voters-table").querySelectorAll("button[data-del]").forEach((b) =>
-    b.addEventListener("click", () => {
+    b.addEventListener("click", async () => {
       // The ballot of the row clicked, as it is now: the question names the
       // person and their vote (voting-22), so a click that landed on another
       // row is seen before anything is removed.
       const now = S.activePoll && S.activePoll.id === poll.id ? S.activeVotes : poll.id === displayId ? displayVotes : votes;
       const v = now.find((x) => x.id === b.dataset.del) || votes.find((x) => x.id === b.dataset.del);
       const name = v && v.name;
-      if (!confirm(name ? `Remove ${name}'s vote (${voteWords(v, poll)})? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
-        : "Remove this vote? This changes the result for this motion.")) return;
+      if (!(await R.ask({ title: "Remove this vote?", yes: "Remove vote",
+        text: name ? `Remove ${name}'s vote (${voteWords(v, poll)})? This changes the result for this motion. ${name}'s phone will ask them to vote again.`
+          : "Remove this vote? This changes the result for this motion." }))) return;
       // The X stays off and the row says "Removing…" until the answer (voting-21),
       // shown on the row itself: the other rows stay where they are.
       const key = `${poll.id}/${b.dataset.del}`;
@@ -529,7 +629,7 @@ function paintVoters(poll, votes) {
         b.insertAdjacentHTML("beforebegin", '<span class="ed-muted removing" role="status">Removing…</span> ');
       } else renderVoters();
       clearVote(poll.id, b.dataset.del, v && v.name)
-        .catch((e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked."))
+        .then(() => R.actionDone(`ballot:${key}`), (e) => R.actionFailed(e, "Not allowed: ballots of a closed motion are locked.", `ballot:${key}`))
         .finally(() => { removing.delete(key); R.voters(); });
     }));
 }
@@ -546,8 +646,8 @@ function exportCsv() {
   const lines = [header.join(",")];
   [...list].sort((a, b) => a.name.localeCompare(b.name)).forEach((v) => {
     lines.push([
-      csv(v.name), v.isWriteIn ? "write-in" : groupLabel(groupForVote(v, poll)), weightForVote(v, poll),
-      csv(v.choice === "pick" ? voteWords(v, poll) : v.choice), v.submissionCount || 1, v.flagged ? "YES" : "", v.isWriteIn ? "YES" : "", ballotReceipt(poll.id, v),
+      csv(v.name), v.isWriteIn && !(weightForVote(v, poll) > 0) ? "write-in" : csv(ballotCategory(v, groupForVote(v, poll), weightForVote(v, poll))), weightForVote(v, poll),
+      csv(v.choice === "pick" ? voteWords(v, poll) : v.choice), v.submissionCount || 1, v.flagged ? "YES" : "", v.isWriteIn ? "YES" : "", ballotReceiptFull(poll.id, v),
     ].join(","));
   });
   lines.push("");
@@ -558,10 +658,12 @@ function exportCsv() {
     lines.push(`Against (pts),${t.weight.against}`);
   }
   lines.push(`Abstain (pts),${t.weight.abstain}`);
-  lines.push(`Quorum,${t.quorumCount} of ${t.quorumNeeded}`);
+  lines.push(`Eligible who voted,${t.quorumCount}`);
+  lines.push(`Quorum needed,${t.quorumNeeded}`);
   const words = outcomeWords(t, "console").toUpperCase().replace("NO QUORUM: CANNOT PASS", "NO QUORUM");
   lines.push(`Result,${t.kind === "choice" ? csv(words) : words}`);
   download(new Blob([lines.join("\n")], { type: "text/csv" }), "motion-result.csv");
+  namedFileToast();
 }
 
 R.results = renderResults;

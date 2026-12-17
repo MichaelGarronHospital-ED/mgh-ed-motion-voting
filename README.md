@@ -14,6 +14,13 @@ only; quorum is **50% of eligible voters**, rounded up. They can be changed in t
 console's **Settings** (they apply to motions opened afterwards; closed motions keep
 their saved results).
 
+Quorum counts **ballots**, Abstain included: someone in the room who taps nothing is not
+counted, even if they checked in. Near the quorum line, ask the room to vote or tap
+**Abstain**; the console says so when enough people checked in but too few voted. A tie
+does not pass. If your rules give the chair a casting vote, write it in the motion's
+**Details, Notes** (it prints in the minutes). Screens and records say "Quorum met: 30
+voted, 24 needed"; points show up to two decimals (4.05).
+
 ## Where it lives
 
 | | |
@@ -123,6 +130,10 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    a 1, 2 or 5 minute timer (it never closes the vote). Voters see the meeting's name
    and its results. If the console itself is projected, tick **Hide the live count on
    this screen** (Results tab).
+   Run the console on your own laptop, not the shared room computer: the room computer
+   runs only the projector screen. Records you download (the Excel files, a motion's CSV,
+   the physician list) hold names and votes and land in Downloads; the console says so
+   each time.
 3. For each motion: **Open** → say "voting is open" aloud, in the room and on the call →
    let people vote → watch the quorum meter fill and turnout settle → **Close**. A phone
    with the voting page behind another app (Zoom, say) cannot be alerted; a laptop tab in
@@ -133,7 +144,9 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    A saved result never changes, even if someone's category is changed later.
 5. Move to the next motion. If a motion was closed by mistake, **Re-open** it (on its
    motion card or the Results tab) and type the reason (kept in the change history; no health or private
-   details). The earlier count is kept. If a result is contested after it was announced,
+   details). The earlier count is kept. Re-open works only while that motion's meeting is
+   open; once the meeting has ended, use **Re-vote** (it starts a fresh vote in today's
+   meeting). If a result is contested after it was announced,
    use **Re-vote** (same two places) instead: everyone votes again on a copy, the original stays on record
    marked "Replaced by a re-vote", and voters see the reason. **Settings** (top right)
    has the change history and your name for it.
@@ -148,19 +161,34 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    Settings say "no connection" at once and save nothing, so nothing lands later); "needs a database update" means the live rules are older
    than the page (not published yet, or rolled back; see below): some phones may not be
    able to vote, and Open and Close stay off until the right rules are published.
+   **Phones cannot vote?** Carry on on paper, counted with the same weighted rule. Before
+   the meeting, Physicians tab → **Export the list (CSV)** and print it (names with
+   categories and points). On paper, write each voter's name and vote, give each the
+   points of their category (Full vote 1, Half vote 0.5, No vote 0, unless Settings says
+   otherwise), and check quorum: the Full and Half members who voted must reach half of
+   all Full and Half members, rounded up (the percent is in Settings). A show of hands counts everyone as one, No vote members
+   included: use it only when the result is clear whatever the weights. Afterwards the
+   meeting's Excel has a **Roster** sheet (each person's category and points as frozen
+   when the meeting's last motion closed, or today's list if none closed, with the
+   eligible count and quorum), so a paper count can be checked from the records.
    **Check-in:** when a meeting is open, phones ask "In the room or Remote?" (one tap,
-   optional, never needed to vote; turn it off in Settings or for one meeting). While a
+   optional, never needed to vote; turn it off for one meeting in Edit details, or for
+   meetings added later in Settings). While a
    motion is open the question sits under the vote buttons. A phone can change its answer,
    or check in after Skip, but only Admin can take a name off. The
    Meeting tab's **Attendance** card lists who checked in; **Add someone** for a person
    without a phone, **Remove** for a mistake or when someone asks to come off. After each vote a phone shows a short
-   **receipt** code; Results → **Who voted** shows the same code (hover over the vote), and
+   **receipt** code; Results → **Who voted** shows the same code (hover over the vote; pick
+   the motion by the number the phone shows: the Results picker groups motions by meeting
+   and starts each line with its number), and
    a voter can tap **Check my recorded vote** while the motion is open. Once it closes,
    only Admin can read the ballots (names and choices; everyone sees the saved result), so
-   a voter who wants a check then shows Admin the code. A receipt shows what was recorded
+   a voter who wants a check then shows Admin the code. Since voting-23 the code has two
+   parts (`7F3KQ-M2XHC`); a phone that voted before that update shows only the first five
+   characters, which are the same as the first five of the code on the console. A receipt shows what was recorded
    under a name, not who tapped. While a motion is open, a phone that voted also says by
    itself if its vote was removed, changed from another device, or if the name was also
-   used from another device or browser (the same person in two browsers looks the same). **Removing a vote** (Who voted, the x on a row) names the person in its confirm,
+   used from another device or browser (the same person in two browsers looks the same). **Removing a vote** (Who voted, the x on a row) names the person in its question,
    is kept in the change history ("Vote removed"), and that person's phone asks them to
    vote again. A phone says "Sending your vote..." until the vote is saved; the last tap
    is the one that counts, so a quick correction is safe. If the whole room taps at the
@@ -174,7 +202,10 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    second, so a double tap on a name does not answer the question.
 7. **At the end:** Meeting tab → **End meeting** (it closes any open motion first), then
    **Download this meeting (Excel)** for the record, or **Print this meeting** (minutes,
-   without names). The ended meeting stays on screen for the rest of the day. If End was
+   without names). Both need the connection: if a ballot, the attendance list or the
+   change history cannot be read, no file is made and a message says which; try again
+   once the Wi-Fi is back. Save the file to OneDrive; on a shared computer then delete it
+   from Downloads and from the browser's download list. The ended meeting stays on screen for the rest of the day. If End was
    forgotten, the Meeting tab says "Still open from" that day; adding a motion then asks
    to end it and start a meeting for today (saying first if a vote in it is open: ending
    closes that vote and saves its result), and opening a motion moves it there with its
@@ -187,6 +218,12 @@ Trash on its own keeps its number reserved there until it is deleted permanently
    day), Results → **Who voted** shows when each vote last changed, so a late vote can be
    removed before you close it, and Start, Open and Add motion name that vote before they
    end its meeting (ending it saves its result from every vote it has then).
+   A vote still open after its meeting ended shows on
+   the Meeting tab with a **Close voting** button, Log out names it first, and Start
+   meeting offers to close it and save its result before the new meeting starts.
+   **Log out** asks first about anything it would leave behind (a vote or meeting open, a
+   result or typing not saved). With no connection it waits up to 8 seconds for changes
+   to reach the database, then says "Not saved yet: no connection" and lets you Stay.
    **Ended too early or by mistake?** The same day, Meeting tab → **Resume meeting**: phones
    and the projector show it open again (check-in comes back), it keeps its first start
    time, and saved results do not change. An earlier day's meeting cannot be resumed,
@@ -205,23 +242,44 @@ Trash on its own keeps its number reserved there until it is deleted permanently
 ## Changing the rules or the list (no code needed)
 
 - **Settings** (top right of the console) → **Voting rules**: points per vote for each
-  category, quorum percent, the default pass rule for new motions, how a tie is shown,
-  and how long the change history is kept (7 years at least). A change applies only to
-  motions opened afterwards; closed motions keep their results. If another laptop saved
-  the rules after your form was filled in, Save says so, shows their values and saves
-  nothing: make your change again.
+  category, quorum percent, the default pass rule for new motions, how a tie is shown
+  ("Tie" or "Tie: does not pass"; either way a tie does not pass), and how long the
+  change history is kept (7 years at least). A change applies only to motions opened
+  afterwards; closed motions keep their results. The Add a motion form goes back to the
+  default pass rule after each motion is added, so pick "At least two-thirds" again for
+  each motion that needs it. "New meetings ask phones to check in"
+  is for meetings added afterwards (a meeting already added keeps its own
+  setting: Meeting tab, Edit details). Save lists what changes ("Quorum 50% to 60%") and
+  asks first; with nothing changed it saves nothing. A blank box, or 0 points for every
+  category, is refused. Leaving Settings with changes not saved asks, and OK throws them
+  away. If another laptop saved the rules after your form was filled in, Save says so,
+  shows their values and saves nothing: make your change again.
 - **Physicians** tab → **Write-ins to review**: people who typed their own name. Add them
-  with a category, or mark "Not a physician" (their votes stay at 0 points). That phone
-  then says the name is not on the list, with a **Find my name** button. A phone whose
-  name you remove asks its owner to find their name again.
+  with a category (**Add as**, or a category in the list), match them to a listed physician
+  with **Same person**, or mark "Not a physician" (their votes stay at 0 points). That phone
+  then says the name is not on the list, with a **Find my name** button. Names marked
+  "Not a physician" fold under **Marked not a physician**, each with **Undo**; one that
+  votes again on a later day comes back to the card ("voted again on ..."). A physician
+  you removed who votes by typing their name comes to the card too ("Taken off the list,
+  voted at 0 points"), with **Restore** or **Keep off the list**; their phone tells them
+  to tell the chair. A write-in whose name does not match its record is shown with a
+  warning and is never added. A phone whose name you remove asks its owner to find their
+  name again.
 - **Physicians** tab → **Update the list by pasting**: paste the voting sheet from Excel
   (name and category columns), check the preview, then **Apply changes**. Nobody is removed
-  unless you tick the box.
+  unless you tick the box, and the question before a removal names them. Titles like Dr.
+  and MD are left out, and the roster file you export can be pasted back. A name spelled
+  a little differently asks "same person?"; until you answer, that physician is kept. If
+  you change the box after Preview, press Preview again. Lines with a problem are not
+  applied and stay in the box for you to fix.
 - **Questions and elections:** on the Motions tab choose **Question** or **Election**,
   type the options (or candidates), one per line, and how many each person can pick (or
-  how many seats). The winner is the option with the most points; for a one-pick
+  how many seats). Do not type an Abstain line: every ballot has Abstain already. The
+  form refuses one candidate typed twice ("Dr. Smith" and "Dr Smith"). The winner is the option with the most points; for a one-pick
   question you can require more than half, and if nobody gets it, the Results tab offers
-  **Run-off with the top two**. Ties are reported, never broken by the app.
+  **Run-off with the top two**. If two or more are level in second place, all of them
+  go into the run-off, and the button and the question before it say so. Ties are
+  reported, never broken by the app.
   On a phone, a one-pick question is voted with one tap. When people can pick more
   than one, they tick their choices (or Abstain) and then tap **Submit vote**; until
   they do, the ticks are marked "Not sent".
@@ -233,9 +291,15 @@ Trash on its own keeps its number reserved there until it is deleted permanently
   votes are not silently blocked, so a genuine vote change still works. One phone
   used for more than one name anywhere in the meeting (a vote on any motion, or a
   check-in) shows "Same phone as" in Who voted, on the Attendance card and in the
-  meeting's Excel file. A flag is a reason to ask, not proof.
+  meeting's Excel file. A flag is a reason to ask, not proof. A browser that keeps
+  nothing between visits (Safari "Block All Cookies", some in-app browsers) gets a new
+  device id on each reload; its flag also shows "Browser keeps nothing": probably the
+  same phone, so ask before removing anything.
 - **Write-ins:** new/unlisted members can add their name; they're recorded with
-  **0 weight** and a *NEW* tag until a weight is assigned in the Admin console's Voters tab.
+  **0 weight** and a *NEW* tag until they are added with a category on the Admin console's
+  Physicians tab. A write-in added there is on the list everywhere (the table with Remove,
+  the roster file, the Excel Roster and Summary sheets); Who voted and the records then
+  say "Full vote (write-in)".
 - Identity is trust-based (anyone with the link can pick a name). Appropriate for
   a known group; the structure supports adding per-person PINs later if wanted.
 - **Device lock:** once someone votes on a device, it's locked to that name. "Switch
@@ -250,7 +314,7 @@ Firestore only answers two shared accounts (see `firestore.rules`):
 
 | Account | uid (`js/config.js`) | Signs in with (`js/config.js`) | Password |
 |---|---|---|---|
-| ED | `ED_UID` = `CXyo7yciWpc78J1TQYRzrPpu77C3` | `ED_EMAIL_NEW` | the **ED password**. Voters enter it once on the voting page; Firebase remembers the sign-in on that device. |
+| ED | `ED_UID` = `CXyo7yciWpc78J1TQYRzrPpu77C3` | `ED_EMAIL_NEW` | the **ED password**. Voters enter it on the voting page; Firebase remembers the sign-in for a while, in that browser only. iPhones forget after about 7 days without a visit, and a link opened inside Outlook, Teams or Gmail keeps its own sign-in, so most voters type it again at each meeting. |
 | Admin | `LEADER_UID` = `3eigCLaK0RQ5PmVhxfDgI0qoYzQ2` | `LEADER_EMAIL_NEW` | the **Admin password**. Opens the Admin console (`admin-9f4k2x7q.html`). |
 
 - **"Admin" was called "Leadership" until voting step 11 (Oct 2026).** Only the words
@@ -337,3 +401,10 @@ the new rules, so nothing breaks in between.
   whose code is of another release says "This page is a mix of two versions. Reload."
   and keeps working. To check a new version straight away, use a private window, or
   wait 10 minutes.
+- What the "Starting..." line means (since voting-23): "Still loading. ... Keep this page
+  open." is a slow connection (a reload starts over and takes longer); after 45 seconds it
+  adds to reload or switch to mobile data. "Could not load this page" means the phone
+  could not fetch the Firebase files: switch from Wi-Fi to mobile data, or turn off a
+  content blocker or VPN. Once the page is running, "Still connecting..." means it is
+  online and waiting for the voting database, and "No connection" means the phone is
+  offline or lost the connection.

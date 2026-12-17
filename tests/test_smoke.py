@@ -64,6 +64,7 @@ class TestSmoke(Base):
         self.page.wait_for_selector("#console:not(.hide)")
         h.seed_poll(self.page)
         h.tab(self.page, "motions")
+        self.page.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         self.page.click('#motion-list button[data-act="close"]')
         self.page.wait_for_function("() => window.__store.get('polls/p1').status === 'closed'")
 

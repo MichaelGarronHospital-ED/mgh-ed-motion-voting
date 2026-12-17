@@ -55,7 +55,7 @@ class TestWhoVoted(Base):
         self.assertNotIn("Submissions", head)                  # nobody flagged
         slug = h.slugify(h.GROUP1[0])
         ballot = h.get(pg, f"polls/p1/votes/{slug}")
-        code = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceipt('p1', v)", ballot)
+        code = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceiptFull('p1', v)", ballot)
         row = pg.locator("#voters-table tr", has_text=h.GROUP1[0])
         self.assertEqual(row.locator("td.choice").get_attribute("title"), f"Receipt code: {code}")
 
@@ -85,6 +85,7 @@ class TestWhoVoted(Base):
 class TestNameChip(Base):
     def test_name_chip_saves_the_name_the_change_log_uses(self):
         pg = self.admin()
+        pg.evaluate("window.confirm = () => true")   # Close below quorum asks first (voting-23)
         self.assertEqual(pg.locator("#log-name").count(), 1)       # one name field, never two
         self.assertEqual(pg.locator("#name-card, #ask-form").count(), 0)
         self.assertEqual(pg.inner_text("#name-chip-text"), "Add your name")
@@ -315,7 +316,7 @@ class TestRoundThree(Console):
         pg.select_option("#results-selector .motion-select", "c1")
         pg.wait_for_selector("#voters-table button.vote-btn")
         slug = h.slugify(h.GROUP1[0])
-        code = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceipt('c1', v)", h.get(pg, f"polls/c1/votes/{slug}"))
+        code = pg.evaluate("async (v) => (await import('./js/count.js?v=' + window.__V)).ballotReceiptFull('c1', v)", h.get(pg, f"polls/c1/votes/{slug}"))
         btn = f'#voters-table button[data-receipt="{slug}"]'
         self.assertEqual(pg.get_attribute(btn, "aria-expanded"), "false")
         box = "#" + pg.get_attribute(btn, "aria-controls")
@@ -491,6 +492,354 @@ class TestFinalNits(Console):
         pg.wait_for_function("() => !document.querySelector('#motion-list button[data-act=\"revote\"]')")
         self.assertFalse(pg.evaluate("document.querySelector('details.row-more[data-id=\"c1\"]').open"))
         self.assertEqual(pg.evaluate("document.activeElement.getAttribute('aria-label')"), "More actions for motion 1")
+
+
+class TestAskOnThePage(Console):
+    """F298, F160 (voting-23): the console asks on its own sheet, never with the
+    browser's confirm() (which a browser can be told to stop showing, after which
+    every question silently answers No), and a refused action stays on screen."""
+
+    def seed(self, pg):
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+        seed_motion(pg, "p1", "First motion", order=0, status="open", openedAt=h.ts(NOW - 30000))
+        seed_motion(pg, "p2", "Second motion", order=1)
+        seed_motion(pg, "p3", "Third motion", order=2)
+        seed_motion(pg, "p3a", "Its amendment", order=3, amends="p3")
+
+    def test_actions_work_with_dialogs_blocked(self):
+        pg = self.console(self.seed)
+        h.by_hand(pg)
+        pg.evaluate("window.confirm = () => false")      # the browser stopped showing questions
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        h.answer(pg, "Close 1 and open 2")
+        pg.wait_for_function("() => window.__store.get('polls/p2').status === 'open'")
+        self.assertEqual(h.get(pg, "polls/p1")["status"], "closed")
+        # Trash with amendments: one question, three answers.
+        h.motion_act(pg, "del", "p3")
+        self.assertEqual(h.asked(pg)[2], ["Move it and its 1 amendment", "Move the motion only", "Cancel"])
+        h.answer(pg, "Move it and its 1 amendment")
+        pg.wait_for_function("() => window.__store.get('polls/p3').deleted === true")
+        self.assertTrue(h.get(pg, "polls/p3a")["deleted"])
+
+    def test_a_double_tap_never_answers_the_question(self):
+        """The sheet opens over the button that asked: the second tap of a
+        double tap lands on it. For 0.4 s a tap there (or outside the box) is
+        ignored; the keyboard is not held up."""
+        pg = self.console(self.seed)
+        h.by_hand(pg)
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        pg.wait_for_selector("#sheet:not(.hide)")
+        tap = """(sel) => document.querySelector(sel).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))"""
+        pg.evaluate(tap, "#sheet-actions button")         # Close 1 and open 2, at once
+        pg.evaluate(tap, "#sheet")                        # outside the box, at once
+        pg.wait_for_timeout(500)
+        self.assertTrue(pg.is_visible("#sheet"))
+        self.assertEqual(h.get(pg, "polls/p2")["status"], "draft")
+        pg.evaluate(tap, "#sheet")                        # outside the box, later: Cancel
+        pg.wait_for_selector("#sheet", state="hidden")
+        pg.wait_for_timeout(200)
+        self.assertEqual((h.get(pg, "polls/p1")["status"], h.get(pg, "polls/p2")["status"]), ("open", "draft"))
+
+    def test_unarchive_asks_once_and_cancel_unarchives_nothing(self):
+        """Unarchive of a motion with amendments asked "Also unarchive its
+        amendments?", and Cancel still unarchived the motion. One question,
+        three answers; Cancel (or Escape) changes nothing."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_motion(pg, "d2", "Tabled", order=1, archived=True)
+            seed_motion(pg, "d2a", "Its amendment", order=0, amends="d2", archived=True)
+        pg = self.console(seed)
+        h.by_hand(pg)
+        h.tab(pg, "motions")
+        pg.click("#arch-header")
+        pg.click('#motion-list button[data-act="unarchive"][data-id="d2"]')
+        self.assertEqual(h.asked(pg)[2], ["Unarchive it and its 1 amendment", "Unarchive the motion only", "Cancel"])
+        h.answer(pg, "Cancel")
+        pg.wait_for_selector("#sheet", state="hidden")
+        pg.wait_for_timeout(300)
+        self.assertTrue(h.get(pg, "polls/d2")["archived"])
+        pg.click('#motion-list button[data-act="unarchive"][data-id="d2"]')
+        h.answer(pg, "Unarchive the motion only")
+        pg.wait_for_function("() => window.__store.get('polls/d2').archived === false")
+        self.assertTrue(h.get(pg, "polls/d2a")["archived"])
+
+    def test_refused_open_leaves_a_banner(self):
+        pg = self.console(self.seed)
+        h.by_hand(pg)
+        pg.evaluate("window.__store.fail('polls/p2', 'permission-denied', 'w')")
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        h.answer(pg, "Close 1 and open 2")
+        pg.wait_for_selector('#banners [data-banner="action"]')
+        pg.wait_for_timeout(6000)                        # long after a toast would have gone
+        said = pg.inner_text('#banners [data-banner="action"]')
+        self.assertIn("cannot be opened", said)
+        pg.click('#banners [data-banner="action"] button:text-is("Dismiss")')
+        pg.wait_for_selector('#banners [data-banner="action"]', state="detached")
+        # Refused again, then an Open that works: the line goes by itself.
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        pg.wait_for_selector('#banners [data-banner="action"]')
+        pg.evaluate("window.__store.unfail('polls/p2')")
+        pg.click('#motion-list button[data-act="open"][data-id="p2"]')
+        pg.wait_for_function("() => window.__store.get('polls/p2').status === 'open'")
+        pg.wait_for_selector('#banners [data-banner="action"]', state="detached")
+
+    def test_toast_live_region_and_time(self):
+        """F160: the console's toast was display:none until its words changed (a
+        screen reader may not read a region hidden at that moment) and went after
+        about 2 s (voting-21 kept long ones longer; a short refusal still went in
+        about 3 s). It is always there, and every message stays at least 5 s."""
+        pg = self.console()
+        self.assertEqual(pg.inner_text("#toast"), "")                   # nothing said yet
+        self.assertNotEqual(pg.evaluate("getComputedStyle(document.getElementById('toast')).display"), "none")
+        self.assertEqual(pg.get_attribute("#toast", "role"), "status")
+        said = "Not allowed: this motion cannot be opened."
+        pg.evaluate("async (w) => (await import('./js/util.js?v=' + window.__V)).toast(w)", said)
+        pg.wait_for_timeout(4500)
+        self.assertEqual(pg.inner_text("#toast"), said)
+        self.assertTrue(pg.is_visible("#toast"))
+        words = " ".join(["word"] * 22) + "."
+        pg.evaluate("async (w) => (await import('./js/util.js?v=' + window.__V)).toast(w)", words)
+        pg.wait_for_timeout(4000)
+        self.assertEqual(pg.inner_text("#toast"), words)
+
+    def test_page_code_never_uses_browser_dialogs(self):
+        import re
+        call = re.compile(r"(?<![\w$.])(window\.)?(confirm|alert|prompt)\s*\(")
+        for f in sorted((h.TOOL / "js").glob("*.js")):
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                code = line.split("// ", 1)[0]               # comments may name it
+                self.assertIsNone(call.search(code), f"{f.name}:{n}: {line.strip()}")
+
+
+class TestFailureLineClears(Console):
+    """The "Not saved" line at the top of the console (F160) goes when the
+    same action on the same item is tried again and saves, so it never says a
+    change failed once it is saved. Another kind of action saving leaves it,
+    and so does the same action saving for another item (another person's
+    category, another ballot): the line names no item, and the first one is
+    still not saved."""
+    allowed_errors = ("permission-denied", "unavailable")
+    LINE = '#banners [data-banner="action"]'
+
+    def half(self, pg, slug):
+        pg.click(f'#roster-table button[data-setgrp="2"][data-slug="{slug}"]')
+
+    def test_a_category_that_saves_on_a_retry_takes_the_line_away(self):
+        pg = self.console(lambda pg: seed_meeting(pg))
+        slug = h.slugify(h.GROUP1[0])
+        h.tab(pg, "roster")
+        pg.wait_for_selector("#roster-table button[data-setgrp]")
+        pg.evaluate("window.__store.fail('config/roster', 'unavailable', 'w')")
+        self.half(pg, slug)
+        pg.wait_for_selector(self.LINE)
+        self.assertIn("Not saved: no connection", pg.inner_text(self.LINE))
+        pg.evaluate("window.__store.unfail('config/roster')")
+        pg.wait_for_selector(f'#roster-table button[data-setgrp="2"][data-slug="{slug}"]')
+        self.half(pg, slug)
+        pg.wait_for_function("k => ((window.__store.get('config/roster') || {}).groups || {})[k] === '2'", arg=slug)
+        pg.wait_for_selector(self.LINE, state="detached")
+
+    def test_another_kind_of_action_leaves_the_line(self):
+        pg = self.console(lambda pg: seed_meeting(pg))
+        slug = h.slugify(h.GROUP1[0])
+        h.tab(pg, "roster")
+        pg.wait_for_selector("#roster-table button[data-setgrp]")
+        pg.evaluate("window.__store.fail('config/roster', 'unavailable', 'w')")
+        self.half(pg, slug)
+        pg.wait_for_selector(self.LINE)
+        h.tab(pg, "motions")
+        h.open_add_motion(pg)
+        pg.fill("#new-motion", "Motion to approve the winter schedule.")
+        pg.click("#add-motion")
+        pg.wait_for_function("() => Object.keys(window.__store.dump()).some(k => /^polls\\/[^/]+$/.test(k))")
+        pg.wait_for_timeout(300)
+        self.assertIn("Not saved: no connection", pg.inner_text(self.LINE))
+
+    def test_a_category_saved_for_someone_else_leaves_the_line(self):
+        """The line is about one person: another person's category saving
+        does not take it away, since the first one is still not saved."""
+        pg = self.console(lambda pg: seed_meeting(pg))
+        first, other = h.slugify(h.GROUP1[0]), h.slugify(h.GROUP1[1])
+        h.tab(pg, "roster")
+        pg.wait_for_selector("#roster-table button[data-setgrp]")
+        pg.evaluate("window.__store.fail('config/roster', 'unavailable', 'w')")
+        self.half(pg, first)
+        pg.wait_for_selector(self.LINE)
+        pg.evaluate("window.__store.unfail('config/roster')")
+        pg.wait_for_selector(f'#roster-table button[data-setgrp="2"][data-slug="{other}"]')
+        self.half(pg, other)
+        pg.wait_for_function("k => ((window.__store.get('config/roster') || {}).groups || {})[k] === '2'", arg=other)
+        pg.wait_for_timeout(300)
+        self.assertIn("Not saved: no connection", pg.inner_text(self.LINE))
+        self.assertNotEqual(((h.get(pg, "config/roster") or {}).get("groups") or {}).get(first), "2")
+        # The first person's category saved on a retry: now it goes.
+        self.half(pg, first)
+        pg.wait_for_function("k => ((window.__store.get('config/roster') || {}).groups || {})[k] === '2'", arg=first)
+        pg.wait_for_selector(self.LINE, state="detached")
+
+    def test_removing_another_ballot_leaves_the_line(self):
+        """A ballot not removed stays counted: removing a different one does
+        not take the line about it away; removing it on a retry does."""
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+            seed_open(pg, ballots=h.GROUP1[:2], meetingId="m1")
+        pg = self.console(seed)
+        pg.evaluate("window.confirm = () => true")
+        first, other = h.slugify(h.GROUP1[0]), h.slugify(h.GROUP1[1])
+        h.tab(pg, "results")
+        pg.wait_for_selector(f"#rm-{first}")
+        pg.evaluate("window.__store.failTx('unavailable', 1)")
+        pg.click(f"#rm-{first}")
+        pg.wait_for_selector(self.LINE)
+        self.assertIsNotNone(h.get(pg, f"polls/p1/votes/{first}"))
+        pg.wait_for_selector(f"#rm-{other}:not([disabled])")
+        pg.click(f"#rm-{other}")
+        pg.wait_for_function("k => !window.__store.get('polls/p1/votes/' + k)", arg=other)
+        pg.wait_for_timeout(300)
+        self.assertIn("Not saved: no connection", pg.inner_text(self.LINE))
+        pg.wait_for_selector(f"#rm-{first}:not([disabled])")
+        pg.click(f"#rm-{first}")
+        pg.wait_for_function("k => !window.__store.get('polls/p1/votes/' + k)", arg=first)
+        pg.wait_for_selector(self.LINE, state="detached")
+
+    def test_a_motion_added_on_a_retry_takes_the_line_away(self):
+        pg = self.console(lambda pg: seed_meeting(pg))
+        pg.evaluate("window.__store.fail('polls', 'unavailable', 'w')")
+        h.tab(pg, "motions")
+        h.open_add_motion(pg)
+        pg.fill("#new-motion", "Motion to approve the winter schedule.")
+        pg.click("#add-motion")
+        pg.wait_for_selector(self.LINE)
+        pg.evaluate("window.__store.unfail('polls')")
+        pg.wait_for_timeout(500)
+        pg.click("#add-motion")
+        pg.wait_for_function("() => Object.keys(window.__store.dump()).some(k => /^polls\\/[^/]+$/.test(k))")
+        pg.wait_for_selector(self.LINE, state="detached")
+
+
+class TestResultsPicker(Console):
+    """F129, F130 (voting-23): the Results tab follows the motion just opened,
+    says so when it shows another one while a motion is open, and its picker
+    tells a re-vote, its original and repeat wordings apart."""
+
+    def seed(self, pg, open_d1=False):
+        seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000))
+        seed_closed_saved(pg, "c1", NOW - 60000, meetingId="m1", ballots=3, text="Adopt the holiday schedule.", order=0, number="1")
+        if open_d1:
+            seed_open(pg, "d1", ballots=h.GROUP1[3:5], meetingId="m1", order=1, text="Adopt the parking plan.", number="2")
+        else:
+            seed_motion(pg, "d1", "Adopt the parking plan.", order=1)
+
+    def test_results_follows_opened_motion(self):
+        pg = self.console(self.seed)
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="view-results"][data-id="c1"]')
+        self.assertIn("Adopt the holiday schedule.", pg.inner_text("#results-body h2"))
+        h.tab(pg, "motions")
+        pg.click('#motion-list button[data-act="open"][data-id="d1"]')
+        pg.wait_for_function("() => window.__store.get('polls/d1').status === 'open'")
+        h.tab(pg, "results")
+        pg.wait_for_selector("#r-close")
+        self.assertEqual(pg.inner_text("#results-body h2"), "Adopt the parking plan.")
+        self.assertEqual(pg.locator("#other-open").count(), 0)
+        # Once it is seen open, the tab follows the open motion again: another
+        # laptop closing it and opening the next one is followed, as before.
+        self.assertEqual(pg.input_value("#results-selector .motion-select"), "")
+        pg.evaluate("""() => {
+            const d1 = window.__store.get('polls/d1');
+            window.__store.set('polls/d1', { ...d1, status: 'closed', closedAt: d1.openedAt });
+            window.__store.set('polls/d2', { text: 'Adopt the budget.', order: 2, status: 'open', voteCount: 0, archived: false,
+              deleted: false, meetingId: 'm1', threshold: 'majority', number: '3', openedAt: d1.openedAt, createdAt: d1.openedAt, rule: d1.rule });
+        }""")
+        pg.wait_for_function("() => document.querySelector('#results-body h2').textContent === 'Adopt the budget.'")
+        # The motion can show "Counting votes..." for a moment until its
+        # ballots arrive; then Close voting is there.
+        pg.wait_for_selector("#r-close")
+        self.assertEqual(pg.locator("#r-close").count(), 1)
+
+    def test_reopen_follows_too(self):
+        pg = self.console(self.seed)
+        h.tab(pg, "results")
+        pg.select_option("#results-selector .motion-select", "c1")
+        pg.click("#r-open")
+        pg.fill("#reopen-reason", "Counted too early.")
+        pg.click("#reopen-go")
+        pg.wait_for_function("() => window.__store.get('polls/c1').status === 'open'")
+        pg.wait_for_selector("#r-close")
+        self.assertEqual(pg.inner_text("#results-body h2"), "Adopt the holiday schedule.")
+        pg.wait_for_function("() => document.querySelector('#results-selector .motion-select').value === ''")
+        self.assertEqual(pg.locator("#other-open").count(), 0)
+
+    def test_results_notice_when_other_motion_open(self):
+        pg = self.console(lambda pg: self.seed(pg, open_d1=True))
+        h.tab(pg, "results")
+        pg.wait_for_selector("#r-close")
+        self.assertEqual(pg.locator("#other-open").count(), 0)       # the open motion: no notice
+        pg.select_option("#results-selector .motion-select", "c1")
+        pg.wait_for_selector("#other-open")
+        said = pg.inner_text("#other-open")
+        self.assertIn("Another motion is open now: Motion 2, Adopt the parking plan.", said)
+        self.assertEqual(pg.locator("#r-close").count(), 0)
+        pg.click("#show-open")
+        pg.wait_for_selector("#r-close")
+        self.assertEqual(pg.inner_text("#results-body h2"), "Adopt the parking plan.")
+        self.assertEqual(pg.locator("#other-open").count(), 0)
+        self.assertEqual(pg.input_value("#results-selector .motion-select"), "")
+        pg.wait_for_function("() => document.querySelectorAll('#voters-table td.who').length === 2")
+
+    def test_results_picker_tells_twins_apart(self):
+        same = "Adopt the holiday schedule."
+        def seed(pg):
+            seed_meeting(pg, mid="m0", status="closed", date="2026-09-15", title="September meeting")
+            seed_closed_saved(pg, "o1", NOW - 900000, meetingId="m0", ballots=2, text=same, number="1")
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000), title="December meeting")
+            seed_closed_saved(pg, "a1", NOW - 300000, meetingId="m1", ballots=2, text="Approve the minutes.", order=0, number="1")
+            seed_closed_saved(pg, "c1", NOW - 200000, meetingId="m1", ballots=2, text=same, order=1, number="2", supersededBy="r1")
+            seed_closed_saved(pg, "r1", NOW - 100000, meetingId="m1", ballots=3, text=same, order=1.5, number="3",
+                              revoteOf="c1", revoteReason="Counted on the wrong list.")
+            seed_motion(pg, "u1", "Election: ED site lead", order=2, revoteOf="x1",
+                        revoteReason="Run-off: no option had more than half of the points.")
+            seed_closed_saved(pg, "e1", NOW - 9000000, ballots=2, text=same)      # made before meetings
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        pg.wait_for_selector("#results-selector optgroup", state="attached")
+        label = lambda pid: pg.eval_on_selector(f'#results-selector option[value="{pid}"]', "o => o.textContent")
+        labels = [label(p) for p in ("o1", "c1", "r1", "e1")]
+        self.assertEqual(len(set(labels)), 4, labels)
+        self.assertTrue(label("c1").startswith("2 · Closed · "), label("c1"))
+        self.assertIn("Replaced", label("c1"))
+        self.assertTrue(label("r1").startswith("3 · Closed · "), label("r1"))
+        self.assertTrue(label("r1").endswith("· Re-vote"), label("r1"))
+        self.assertTrue(label("u1").endswith("· Run-off"), label("u1"))
+        groups = pg.eval_on_selector_all("#results-selector optgroup", "els => els.map(e => e.label)")
+        self.assertEqual(len(groups), 3, groups)
+        self.assertIn("December meeting", groups[0])
+        self.assertIn("September meeting", groups[1])
+        self.assertEqual(groups[2], "Earlier motions")
+        # Agenda order inside a meeting.
+        ids = pg.eval_on_selector_all("#results-selector optgroup:first-of-type option", "els => els.map(e => e.value)")
+        self.assertEqual(ids, ["a1", "c1", "r1", "u1"])
+        pg.select_option("#results-selector .motion-select", "r1")
+        head = pg.inner_text("#results-body .result-head")
+        self.assertIn("Motion 3", head)
+        self.assertIn("December meeting", head)
+        pg.select_option("#results-selector .motion-select", "e1")
+        self.assertNotIn("Motion", pg.inner_text("#results-body .result-head"))
+
+    def test_picker_labels_are_escaped(self):
+        def seed(pg):
+            seed_meeting(pg, status="open", startedAt=h.ts(NOW - 60000), title='Q4 "<b>x</b>" & co')
+            seed_motion(pg, "d1", "<img src=x onerror=window.__pwn=1>", order=0)
+        pg = self.console(seed)
+        h.tab(pg, "results")
+        pg.wait_for_selector("#results-selector optgroup", state="attached")
+        self.assertEqual(pg.eval_on_selector("#results-selector optgroup", "e => e.label").split(",")[0], 'Q4 "<b>x</b>" & co')
+        self.assertIn("<img src=x", pg.eval_on_selector('#results-selector option[value="d1"]', "o => o.textContent"))
+        pg.select_option("#results-selector .motion-select", "d1")
+        self.assertIsNone(pg.evaluate("window.__pwn"))
 
 
 class TestCatchUpQuiet(Base):

@@ -9,7 +9,11 @@
 //   node stress.mjs --pool 40                  (what if the ED password opened 40 accounts)
 //   node stress.mjs --check                    (fails if anyone with the right
 //                                               password stays locked out with the
-//                                               page as it is now)
+//                                               page as it is now, or if accounts
+//                                               get paused where they should not:
+//                                               the bounds below)
+//   SIM_MUTANT=slot0 node stress.mjs --check   (a deliberate break, see hooks.mjs;
+//                                               mutants.mjs checks each one fails)
 import { spawn } from "node:child_process";
 import { availableParallelism } from "node:os";
 import { writeFileSync } from "node:fs";
@@ -19,11 +23,12 @@ const argv = process.argv.slice(2);
 const opt = (name, d) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : d; };
 const SEEDS = Number(opt("--seeds", 30));
 const CHECK = argv.includes("--check");
-const SCENARIOS = (opt("--scenarios", "normal,change,rush,change+2,change+5")).split(",");
+const SCENARIOS = (opt("--scenarios", "normal,change,rush,change+2,change+5,early+2,mis")).split(",");
 const GOOGLES = (opt("--google", CHECK ? "measured" : "measured,harsh")).split(",");
 if (opt("--pool", null)) process.env.SIM_POOL = opt("--pool");   // what-if: N ED accounts
 const CODES = CHECK ? ["now"] : (opt("--code", "before,now")).split(",");
 const here = fileURLToPath(new URL(".", import.meta.url));
+const EARLY_MOST = 8;   // early+2, most accounts paused at once: 4 to 6 with voting-23
 
 function runOne(a) {
   return new Promise((ok, bad) => {
@@ -74,5 +79,29 @@ if (CHECK) {
   // password gets in, in every meeting, even with people hammering wrong guesses.
   const bad = results.filter((r) => r.google === "measured" && r.in < r.people);
   if (bad.length) { console.error(`FAIL: someone stayed locked out in ${bad.length} meetings`, bad.slice(0, 3)); process.exit(1); }
-  console.log("OK: everyone got in, in every meeting");
+  // And no account is paused where none needs to be (voting-23, review F349, F113,
+  // F53): a page that starts every phone on one account, or forgets a refused
+  // password on reload, still lets everyone in but pauses accounts on the way.
+  const of = (sc) => results.filter((r) => r.google === "measured" && r.scenario === sc);
+  const fails = [];
+  for (const sc of ["normal", "change", "rush"]) {
+    const rs = of(sc);
+    if (!rs.length) continue;
+    const paused = mean(rs.map((r) => r.accountsPaused)), p95 = median(rs.map((r) => r.p95));
+    if (paused > 0.3) fails.push(`${sc}: ${paused.toFixed(1)} accounts paused on average (at most 0.3)`);
+    if (p95 > 4 * 60e3) fails.push(`${sc}: 95% in by ${min(p95)} min (at most 4)`);
+  }
+  if (of("mis").length) {
+    const paused = mean(of("mis").map((r) => r.accountsPaused));
+    if (paused > 3) fails.push(`mis: ${paused.toFixed(1)} accounts paused on average (at most 3)`);
+  }
+  if (of("early+2").length) {
+    const most = Math.max(...of("early+2").map((r) => r.maxPausedAtOnce));
+    if (most > EARLY_MOST) fails.push(`early+2: ${most} accounts paused at once (at most ${EARLY_MOST})`);
+  }
+  // Every sign-in report the page sent is one the rules take (voting-23, G80).
+  const badReports = results.reduce((a, r) => a + (r.badReports || 0), 0);
+  if (badReports) fails.push(`${badReports} sign-in reports the rules would refuse (over 30 lines or 3000 characters)`);
+  if (fails.length) { console.error("FAIL:\n  " + fails.join("\n  ")); process.exit(1); }
+  console.log("OK: everyone got in, in every meeting, and no account was paused beyond the bounds");
 }
