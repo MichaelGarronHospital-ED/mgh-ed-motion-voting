@@ -2,7 +2,7 @@
 //  COUNTING. Pure functions, no Firebase: how ballots become a result.
 //  db.js re-exports these and supplies who is in which category.
 // ============================================================================
-import { slugify, personSlug, foldName, nameProblem } from "./roster.js?v=voting-23";
+import { slugify, personSlug, foldName, nameProblem } from "./roster.js?v=voting-24";
 
 export const CHOICES = ["favour", "against", "abstain"];
 

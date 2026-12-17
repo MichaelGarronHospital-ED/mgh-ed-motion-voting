@@ -7,10 +7,10 @@ import {
   addPoll, addPolls, updatePoll, trashPoll, restorePoll, purgePoll, setArchived, currentSettings, currentMeetings,
   movePoll, moveToMeeting, agendaOrder, parseAgenda, localDate, tsMillis, groupIds, groupOpened, gateIsOpen,
   passedAmendments, currentLive, dayTime,
-} from "./db.js?v=voting-23";
-import { escapeHtml, toast, icon } from "./util.js?v=voting-23";
-import { checkChoiceOptions } from "./count.js?v=voting-23";
-import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting, setDraft, draftOf, clearDraft, draftReachable, hold, held, noWheelChange, reopenBlocked } from "./admin-state.js?v=voting-23";
+} from "./db.js?v=voting-24";
+import { escapeHtml, toast, icon } from "./util.js?v=voting-24";
+import { checkChoiceOptions } from "./count.js?v=voting-24";
+import { $, S, R, collapsibleCard, statusPill, meetingLabel, niceDate, iconBtn, inTrashedMeeting, setDraft, draftOf, clearDraft, draftReachable, hold, held, noWheelChange, reopenBlocked } from "./admin-state.js?v=voting-24";
 
 let editingId = null;          // motion currently being edited (only allowed before first vote)
 let amendingId = null;         // motion getting a new amendment

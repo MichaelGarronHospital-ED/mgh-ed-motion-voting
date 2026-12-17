@@ -5,16 +5,16 @@
 // motion (not just the one on screen), so the file is complete. Every read is
 // from the server (voting-23): offline or refused, the file is not made and a
 // message says so, never a file with ballots, attendance or changes left out.
-import { ORG_NAME } from "./config.js?v=voting-23";
+import { ORG_NAME } from "./config.js?v=voting-24";
 import {
   weightForVote, groupForVote, getVotesFromServer, resolvedRoster, eligibleCount, quorumThreshold, listedPeople,
   resultOf, outcomeWords, sortMotions, currentRule, liveEligible, quorumNeededFor, weightIn,
   currentMeetings, agendaOrder, getLogForMeeting, tsMillis, getAttendanceOnce, ballotReceiptFull,
   sharedDevices, sharedDeviceWords, todayLocal, personName,
-} from "./db.js?v=voting-23";
-import { escapeHtml, labelOf, fmt, toast, voteWords, quorumWords } from "./util.js?v=voting-23";
-import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-23";
-import { $, S, R, catLabel, groupLabel, download, namedFileToast, meetingLabel, niceDate, ballotCategory } from "./admin-state.js?v=voting-23";
+} from "./db.js?v=voting-24";
+import { escapeHtml, labelOf, fmt, toast, voteWords, quorumWords } from "./util.js?v=voting-24";
+import { buildXlsx, XLSX_MIME } from "./xlsx.js?v=voting-24";
+import { $, S, R, catLabel, groupLabel, download, namedFileToast, meetingLabel, niceDate, ballotCategory } from "./admin-state.js?v=voting-24";
 
 export function wireRecords() {
   $("export-all").addEventListener("click", () => { closeMenu(); exportAll(); });

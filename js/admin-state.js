@@ -4,8 +4,8 @@
 //  admin-roster.js and records.js; they share state through S and redraw each
 //  other through R, so no module imports another (no import cycles).
 // ============================================================================
-import { escapeHtml, icon, toast } from "./util.js?v=voting-23";
-import { todayLocal, tsMillis, localDate } from "./count.js?v=voting-23";
+import { escapeHtml, icon, toast } from "./util.js?v=voting-24";
+import { todayLocal, tsMillis, localDate } from "./count.js?v=voting-24";
 
 export const $ = (id) => document.getElementById(id);
 
